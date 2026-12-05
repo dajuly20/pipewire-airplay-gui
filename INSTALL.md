@@ -2,8 +2,8 @@
 
 Es gibt zwei Stände:
 
-- **[A] Jetzt:** klonen, alte Einrichtung entfernen, Entwicklungsstand von `airplayctl` installieren
-  (kann bisher anzeigen und Altlasten entfernen).
+- **[A] Jetzt:** klonen, `make install` (prüft, entfernt Altlasten, installiert). Kann bisher anzeigen und
+  Altlasten entfernen.
 - **[B] Wenn es fertig ist:** ein normales Paket plus `airplayctl install`, Tray und Fenster.
 
 Voraussetzung in beiden Fällen: Linux mit **PipeWire ab 1.0** und **Avahi**. Prüfen:
@@ -22,12 +22,12 @@ Der heutige Stand kann AirPlay-Lautsprecher **anzeigen** (`airplayctl status`) u
 entfernen** (`airplayctl uninstall`). Der neue Suchdienst, der die Lautsprecher als Ausgänge anlegt, kommt mit
 Phase 1. PipeWire wird bei keinem dieser Schritte neu gestartet, Ton und Mikro laufen weiter.
 
-### A1. Klonen, Altlasten entfernen, installieren
+### A1. Klonen und `make install`
 
 **1. Voraussetzungen** (Linux Mint 22 / Ubuntu 24.04; meist schon vorhanden):
 
 ```bash
-sudo apt install git pipx python3-gi python3-yaml gir1.2-glib-2.0 avahi-daemon pulseaudio-utils pipewire-bin
+sudo apt install git make pipx python3-gi python3-yaml gir1.2-glib-2.0 avahi-daemon pulseaudio-utils pipewire-bin libpipewire-0.3-modules
 ```
 
 **2. Klonen und in den Ordner wechseln:**
@@ -37,56 +37,68 @@ git clone https://github.com/dajuly20/pipewire-airplay-gui ~/git/pipewire-airpla
 cd ~/git/pipewire-airplay-gui
 ```
 
-**3. Altlasten entfernen.** Hast du früher `setup-airplay.sh` oder eine eigene `raop-discover.conf` benutzt, räumt
-das der Deinstaller ab. Er läuft direkt aus dem Ordner, ohne Installation. Erst ansehen, was passieren würde:
+**3. Installieren – ein Befehl:**
 
 ```bash
-PYTHONPATH=src python3 -m pwairplay.cli uninstall
+make install
 ```
 
-Erwartet: eine Liste mit `[würde] …`-Zeilen, es wird nichts geändert. Steht dort „nichts zu tun“, gibt es keine
-Altlasten, weiter mit Schritt 4. Sonst ausführen:
+`make install` macht nacheinander:
+1. **Prüfen** (`make check`): PipeWire läuft, AirPlay-Modul, Avahi, `pactl`, `pw-dump`, `pipx`, Python-Pakete.
+   Fehlt etwas, bricht es ab und zeigt den passenden `apt`-Befehl.
+2. **Altlasten entfernen:** eine alte Einrichtung aus `setup-airplay.sh` (`raop-discover.conf`, alter
+   Music-Assistant-Dienst) wird gesichert und entfernt. Nichts da → nichts passiert. Die alten Ausgänge verschwinden
+   erst beim nächsten Neustart des Rechners, PipeWire wird **nicht** neu gestartet.
+3. **Installieren** mit pipx, nur für deinen Benutzer, verknüpft mit dem geklonten Ordner.
+4. **Einrichten und starten** (`airplayctl install`): kommt mit Phase 1/2; bis dahin meldet `make install`, dass
+   nur die Kommandozeile installiert ist.
+
+**4. Ausprobieren:**
 
 ```bash
-PYTHONPATH=src python3 -m pwairplay.cli uninstall --yes
+airplayctl --version
+airplayctl status
 ```
 
-Vorher wird alles gesichert. Die Ausgabe nennt den Sicherungsordner und den Befehl zum Zurückholen
-(`… uninstall --restore <sicherung> --yes`).
+Erwartet: `airplayctl 0.1.0.dev0`, danach eine Liste der AirPlay-Lautsprecher im Netz mit Adresse und Zustand.
+Meldet die Shell `command not found`, fehlt `~/.local/bin` im Pfad: einmal `pipx ensurepath` ausführen und ein
+neues Terminal öffnen.
 
-Gut zu wissen:
-- Die alten AirPlay-Ausgänge verschwinden erst beim **nächsten Neustart des Rechners** (bei abgeschaltetem
-  „Linger“ schon bei der nächsten Anmeldung). Bis dahin laufen sie weiter; das Programm startet PipeWire absichtlich
-  nicht neu.
-- Danach gibt es keine AirPlay-Ausgänge mehr, bis der neue Suchdienst (Phase 1) fertig ist, oder bis du mit
-  `--restore` zurückgehst.
-- Tote Einträge, die sich WirePlumber gemerkt hat, werden nur als „harmlos“ angezeigt und nicht verändert.
-- Läuft gerade Ton über einen alten AirPlay-Ausgang, bricht der Deinstaller ab. Erst die Wiedergabe beenden.
-
-**4. Installieren** (nur für deinen Benutzer, verknüpft mit dem geklonten Ordner):
+**Aktualisieren:**
 
 ```bash
+git -C ~/git/pipewire-airplay-gui pull
+```
+
+Wegen der Verknüpfung (pipx `--editable`) ist danach sofort die neue Version aktiv, ohne Neuinstallation.
+
+**Entfernen – ein Befehl:**
+
+```bash
+make uninstall
+```
+
+Entfernt die Einrichtung (mit Sicherung, ohne PipeWire-Neustart) und danach das Programm. Zurückholen geht mit
+dem Befehl, den die Ausgabe nennt (`airplayctl uninstall --restore <sicherung> --yes`).
+
+**Weitere Ziele:** `make check` (nur prüfen), `make status` (Lautsprecher anzeigen), `make test` (Tests, braucht
+pytest), `make help`.
+
+<details><summary>Ohne make (einzelne Schritte)</summary>
+
+```bash
+PYTHONPATH=src python3 -m pwairplay.cli uninstall          # Probelauf: zeigt nur, was entfernt würde
+PYTHONPATH=src python3 -m pwairplay.cli uninstall --yes    # Altlasten entfernen
 pipx install --editable --system-site-packages .
 ```
 
-`--system-site-packages` ist nötig, damit das Programm die Python-GObject-Bibliothek des Systems benutzt.
-`--editable` heißt: Der Befehl läuft direkt aus dem geklonten Ordner.
-
-**5. Ausprobieren:**
-
-```bash
-airplayctl --version          # airplayctl 0.1.0.dev0
-airplayctl status             # alle AirPlay-Ziele, reparierte Adressen, Zustand
-airplayctl status --json      # dasselbe maschinenlesbar
-```
-
-Meldet die Shell `command not found`: einmal `pipx ensurepath` ausführen und ein neues Terminal öffnen.
+</details>
 
 ### A2. Aktualisieren und entfernen
 
 ```bash
-git -C ~/git/pipewire-airplay-gui pull      # neue Version, wirkt sofort (wegen --editable)
-pipx uninstall pipewire-airplay-gui         # Programm entfernen
+git -C ~/git/pipewire-airplay-gui pull      # neue Version, wirkt sofort
+cd ~/git/pipewire-airplay-gui && make uninstall   # Einrichtung + Programm entfernen
 ```
 
 ### A3. Alte Übergangslösung (nur noch zum Nachlesen)
@@ -94,11 +106,14 @@ pipx uninstall pipewire-airplay-gui         # Programm entfernen
 Bis zum 05.12.2026 liefen die Lautsprecher über `setup-airplay.sh` aus
 `~/BashScripts/claudeProjects/musicAssistantStreamToByAirPLay` (nicht in diesem Repo). Diese Lösung nimmt je
 Lautsprecher nur die zuerst gemeldete Adresse und verliert dadurch Music Assistant, sobald es sich mit einer
-Docker-Adresse meldet. Sie wird von Schritt 3 entfernt und durch Phase 1 ersetzt.
+Docker-Adresse meldet. `make install` entfernt sie automatisch; Phase 1 ersetzt sie.
 
 ---
 
-## B) Wenn es fertig ist (geplant)
+## B) Wenn es fertig ist (geplant – diese Befehle gibt es noch nicht)
+
+> **Noch nicht verfügbar.** `airplayctl check` und `airplayctl install` kommen mit Phase 1/2. Heute gibt es nur
+> `airplayctl status` und `airplayctl uninstall` – und `make install` / `make uninstall` (siehe Teil A).
 
 ### B1. Paket installieren
 

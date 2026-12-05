@@ -12,6 +12,8 @@ Status: `offen` · `läuft` · `Review` · `fertig` · `blockiert`
 
 | P-3b | Lücken in guard_argv schließen (Review 05.12.): *.slice/exit.target/shutdown.target/--job-mode=isolate sperren oder Positivliste; systemd-D-Bus (busctl/gdbus/dbus-send/qdbus) grundsätzlich sperren außer lesend; Shells/Interpreter als Programm sperren, `env -S…`; pw-cli d/um/q, killall5, fuser -k, pactl suspend-*; Permit-Referenzen statisch verbieten; asyncio/Gio.AppInfo/ctypes-Prozessstarts; Restore prüft Unit-Inhalt; `-p MainPID show` nicht sperren; sec.pid bevorzugen | backend-entwickler | offen (vor apply/recover/emergency) |
 | A-1 | Automatisch starten (Julian): `airplayctl install` → eigener Dienst `enable --now` + Tray sofort + Autostart; Pakete: globale Aktivierung + XDG-Autostart, Sofortstart in laufender Sitzung klären; Flatpak/Snap: Background-Portal. Live-Test: nach install ohne Abmelden sind Dienst + Tray da, nach Neuanmeldung ebenfalls | release-paketierer + backend-entwickler | offen (mit Phase 1/2) |
+| M-1 | ✅ Makefile: `make install` (check → uninstall Altlasten → pipx → airplayctl install, sobald vorhanden), `make uninstall`, `check`, `status`, `test`; getestet mit Wegwerf-pipx, PipeWire unberührt | Koordinator | fertig |
+| M-2 | `make check` an `airplayctl check` übergeben, sobald es existiert; Spaltenausrichtung bei Umlauten | backend-entwickler | offen (Phase 1) |
 | P-4 | ADR-0005 an Julians Entscheidung anpassen: Notfall-Neustart nur nach Rückfrage als einziger gekapselter Codepfad (+ danach Reparatur mit Rückfrage); Test erlaubt Neustart nur dort | architekt | offen |
 
 **Bis P-1–P-3 erledigt sind: keine Live-Schritte, die PipeWire neu starten.**

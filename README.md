@@ -1,6 +1,6 @@
 # PipeWire AirPlay GUI (RAOP) – `pipewire-airplay-gui`
 
-> **Jetzt installieren:** siehe [Jetzt installieren](#jetzt-installieren-entwicklungsstand) · Ausführlich, auch für später: [INSTALL.md](INSTALL.md).
+> **Jetzt installieren:** klonen, dann `make install` – siehe [Jetzt installieren](#jetzt-installieren-entwicklungsstand) · Ausführlich, auch für später: [INSTALL.md](INSTALL.md).
 
 > **Stand: Entwicklungsversion 0.1.0.dev0.** Heute gibt es `airplayctl status` und `airplayctl uninstall`.
 > Alles Weitere in dieser README (Tray, Pakete, `install`) ist geplant und kann sich bis zur ersten Version ändern.
@@ -49,7 +49,7 @@ Es wird nur für deinen Benutzer installiert, nichts systemweit, und PipeWire wi
 **1. Voraussetzungen** (Linux Mint 22 / Ubuntu 24.04; meist schon vorhanden):
 
 ```bash
-sudo apt install git pipx python3-gi python3-yaml gir1.2-glib-2.0 avahi-daemon pulseaudio-utils pipewire-bin
+sudo apt install git make pipx python3-gi python3-yaml gir1.2-glib-2.0 avahi-daemon pulseaudio-utils pipewire-bin libpipewire-0.3-modules
 ```
 
 **2. Klonen und in den Ordner wechseln:**
@@ -59,27 +59,23 @@ git clone https://github.com/dajuly20/pipewire-airplay-gui ~/git/pipewire-airpla
 cd ~/git/pipewire-airplay-gui
 ```
 
-**3. Altlasten entfernen** (falls du früher `setup-airplay.sh` oder eine eigene `raop-discover.conf` benutzt hast).
-Läuft direkt aus dem Ordner; erst der Probelauf, dann mit `--yes` ausführen:
+**3. Installieren – ein Befehl:**
 
 ```bash
-PYTHONPATH=src python3 -m pwairplay.cli uninstall
-PYTHONPATH=src python3 -m pwairplay.cli uninstall --yes
+make install
 ```
 
-Alles wird vorher gesichert. Die alten Ausgänge verschwinden erst beim nächsten Neustart des Rechners, PipeWire
-wird nicht neu gestartet. Details: [INSTALL.md](INSTALL.md), Schritt A1.3.
+`make install` macht nacheinander:
+1. **Prüfen** (`make check`): PipeWire läuft, AirPlay-Modul, Avahi, `pactl`, `pw-dump`, `pipx`, Python-Pakete.
+   Fehlt etwas, bricht es ab und zeigt den passenden `apt`-Befehl.
+2. **Altlasten entfernen:** eine alte Einrichtung aus `setup-airplay.sh` (`raop-discover.conf`, alter
+   Music-Assistant-Dienst) wird gesichert und entfernt. Nichts da → nichts passiert. Die alten Ausgänge verschwinden
+   erst beim nächsten Neustart des Rechners, PipeWire wird **nicht** neu gestartet.
+3. **Installieren** mit pipx, nur für deinen Benutzer, verknüpft mit dem geklonten Ordner.
+4. **Einrichten und starten** (`airplayctl install`): kommt mit Phase 1/2; bis dahin meldet `make install`, dass
+   nur die Kommandozeile installiert ist.
 
-**4. Installieren** (mit pipx, verknüpft mit dem geklonten Ordner):
-
-```bash
-pipx install --editable --system-site-packages .
-```
-
-`--system-site-packages` ist nötig, damit das Programm die Python-GObject-Bibliothek des Systems benutzt.
-`--editable` heißt: Der Befehl läuft direkt aus dem geklonten Ordner.
-
-**5. Ausprobieren:**
+**4. Ausprobieren:**
 
 ```bash
 airplayctl --version
@@ -96,13 +92,29 @@ neues Terminal öffnen.
 git -C ~/git/pipewire-airplay-gui pull
 ```
 
-Wegen `--editable` ist danach sofort die neue Version aktiv, ohne Neuinstallation.
+Wegen der Verknüpfung (pipx `--editable`) ist danach sofort die neue Version aktiv, ohne Neuinstallation.
 
-**Entfernen:**
+**Entfernen – ein Befehl:**
 
 ```bash
-pipx uninstall pipewire-airplay-gui
+make uninstall
 ```
+
+Entfernt die Einrichtung (mit Sicherung, ohne PipeWire-Neustart) und danach das Programm. Zurückholen geht mit
+dem Befehl, den die Ausgabe nennt (`airplayctl uninstall --restore <sicherung> --yes`).
+
+**Weitere Ziele:** `make check` (nur prüfen), `make status` (Lautsprecher anzeigen), `make test` (Tests, braucht
+pytest), `make help`.
+
+<details><summary>Ohne make (einzelne Schritte)</summary>
+
+```bash
+PYTHONPATH=src python3 -m pwairplay.cli uninstall          # Probelauf: zeigt nur, was entfernt würde
+PYTHONPATH=src python3 -m pwairplay.cli uninstall --yes    # Altlasten entfernen
+pipx install --editable --system-site-packages .
+```
+
+</details>
 
 Getestet am 05.12.2026 auf Linux Mint 22.3 mit PipeWire 1.0.5.
 

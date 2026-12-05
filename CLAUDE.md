@@ -13,6 +13,7 @@ zu Hause auf Cinnamon. Music Assistant ist nur ein Ziel, keine Integration.
 | `KONZEPT-GUI.md` | **Konzept 2.1**, verbindlich. Abschnitt 0 = Julians Entscheidungen, 0a = Review-Änderungen |
 | `KONZEPT-GUI-v1.md`, `REVIEW-2026-12-05.md` | Vorgeschichte, Review von setup-airplay.sh |
 | `BACKLOG.md` | Product Backlog + aktueller Sprint |
+| `Makefile` | `make install` (check → Altlasten entfernen → pipx → airplayctl install), `make uninstall`, `check`, `status`, `test` |
 | `README.md`, `INSTALL.md` | Nutzer-Doku; die alte Übergangslösung `setup-airplay.sh` liegt in BashScripts, nicht hier |
 | `docs/linux-audio-stapel.html` | Erklärseite Linux-Audio (Artifact) |
 | `src/`, `tests/`, `packaging/`, `pyproject.toml` | Code (Python-Paket `pwairplay`, Tests, Paketierung) |
@@ -55,3 +56,7 @@ Der alte Extra-Dienst `raop-music-assistant` wurde auf .197 umgestellt (Beweis, 
 Seit 05.12.2026 abends: `raop-discover.conf` hat `stream.rules` (nur 192.168.x, fe80 nur pi4remoteAudioSink); damit
 kommen die MA-Eingänge mit .197 an (Hörtest Onkyo über MA ok). Extra-Dienst `raop-music-assistant` deaktiviert,
 `setup-airplay.sh` richtet ihn nur noch mit `--with-ma` ein. Standard-Ausgang: `raop_sink.music.local.192.168.188.197.7331`.
+
+## Doku-Regel
+Jede Änderung an Bedienung, Befehlen oder Installation **sofort** in README.md, INSTALL.md, CLAUDE.md und
+BACKLOG.md nachziehen (Julian 05.12.: „überall dran denken“). Prüfen: `grep -rn` nach alten Befehlen.

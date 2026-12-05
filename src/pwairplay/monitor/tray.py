@@ -15,6 +15,7 @@ Rein (ohne System, getestet): :func:`sinks_from`, :func:`streams_from`, :func:`n
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import shutil
@@ -32,7 +33,9 @@ from pwairplay.errors import PipeWireUnavailable, PwairplayError
 from pwairplay.i18n import _
 from pwairplay.model import Label, OutputState, StatusReport, StrEnum, Target, TargetId
 from pwairplay.services import program_state
+from pwairplay.services import visibility as vis
 from pwairplay.services.discover import parse_show, show_argv
+from pwairplay.services.visibility import TargetVisibility
 from pwairplay.state import Snapshot, collect_snapshot, read_graph, report_from_snapshot
 from pwairplay.state.graph import PwGraph, PwNode
 from pwairplay.state.messages import LABEL_TEXTS, text
@@ -148,6 +151,12 @@ class TrayState:
     pipewire_error: str | None = None
     #: zuletzt gesehener Nicht-AirPlay-Standardausgang (Ziel für „Trennen“)
     local_hint: str | None = None
+    #: Ziel-ID → Sichtbarkeit (S2-9: Häkchen „anzeigen“, über Music Assistant, schreibgeschützt)
+    visibility: Mapping[str, TargetVisibility] = field(default_factory=dict)
+    #: config.yaml/settings.yaml nicht lesbar → Häkchen gesperrt
+    visibility_error: bool = False
+    #: Ausgang (Node-ID) → Programme, die ihn mitlesen (Stream/Input am Monitor, z. B. pavucontrol, S2-7)
+    readers: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
 
     def sink(self, node_id: int | None) -> SinkInfo | None:
         return next((s for s in self.sinks if s.node_id == node_id), None)
@@ -338,6 +347,21 @@ def streams_from(graph: PwGraph) -> tuple[StreamInfo, ...]:
             )
         )
     return tuple(out)
+
+
+def readers_from(graph: PwGraph) -> dict[int, tuple[str, ...]]:
+    """Ausgang → Programme, die seinen Monitor mitlesen (Pegelanzeigen wie pavucontrol wecken AirPlay-Ausgänge)."""
+    sinks = {n.id for n in graph.nodes.values() if n.media_class == "Audio/Sink"}
+    out: dict[int, list[str]] = {}
+    for src, dst in graph.links:
+        node = graph.nodes.get(dst)
+        if src not in sinks or node is None or not node.media_class.startswith("Stream/Input"):
+            continue
+        client = graph.clients.get(node.client_id or -1, {})
+        name = str(node.props.get("application.name") or client.get("application.name") or node.name or "?")
+        if name not in out.setdefault(src, []):
+            out[src].append(name)
+    return {k: tuple(v) for k, v in out.items()}
 
 
 # ---------------------------------------------------------------- Auswertung (rein)
@@ -611,6 +635,75 @@ def build_menu(state: TrayState) -> MenuModel:
     )
 
 
+# ---------------------------------------------------------------- Ergebnis von airplayctl hide/show --json
+
+
+@dataclass(frozen=True, slots=True)
+class VisibilityOutcome:
+    """Auswertung von ``airplayctl hide|show … --yes --json`` für das Fenster (nie über Textstellen).
+
+    Erwartetes Schema (backend-entwickler, S2-9): ``written`` (bool), ``apply`` (null oder
+    ``{ok, error, busy}``), ``locked`` ({id: Grund}), ``error`` (Text oder null) und der Exit-Code.
+    """
+
+    ok: bool
+    written: bool
+    busy: bool
+    message: str | None  # Hinweis im Fenster (None = alles gut)
+
+
+def visibility_outcome(res: CommandResult) -> VisibilityOutcome:
+    try:
+        data = json.loads(res.stdout) if res.stdout.strip() else None
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        tail = " / ".join((res.stderr or res.stdout).strip().splitlines()[-3:]) or f"Exit {res.returncode}"
+        return VisibilityOutcome(
+            False, False, False, _("Anzeigen/Ausblenden fehlgeschlagen: {detail}").format(detail=tail)
+        )
+    written = bool(data.get("written"))
+    applied = data.get("apply") if isinstance(data.get("apply"), dict) else None
+    error = data.get("error")
+    busy = bool((applied or {}).get("busy") or data.get("busy"))
+    if not busy and written and applied is None and error:
+        busy = True  # gespeichert, apply wegen laufendem Ton nicht gestartet (BusyStreaming)
+    locked = data.get("locked") if isinstance(data.get("locked"), dict) else {}
+    if busy:
+        return VisibilityOutcome(
+            False,
+            written,
+            True,
+            _(
+                "Gespeichert; wird angewendet, sobald nichts mehr über AirPlay spielt („Neu einlesen“) "
+                "oder sofort mit: airplayctl apply --yes --force"
+            ),
+        )
+    if applied is not None and not applied.get("ok", True):
+        detail = clean_text(str(applied.get("error") or "?"), 200)
+        msg = (
+            _("Gespeichert, aber Anwenden fehlgeschlagen: {detail}")
+            if written
+            else _("Anwenden fehlgeschlagen: {detail}")
+        )
+        return VisibilityOutcome(False, written, False, msg.format(detail=detail))
+    if locked and res.returncode != 0:
+        return VisibilityOutcome(
+            False,
+            written,
+            False,
+            _("Nicht änderbar: in config.yaml bzw. per Muster ausgeblendet ({ids})").format(
+                ids=", ".join(sorted(str(k) for k in locked))
+            ),
+        )
+    if res.returncode != 0 or error:
+        detail = clean_text(str(error or res.stderr.strip() or f"Exit {res.returncode}"), 200)
+        return VisibilityOutcome(
+            False, written, False, _("Anzeigen/Ausblenden fehlgeschlagen: {detail}").format(detail=detail)
+        )
+    return VisibilityOutcome(True, written, False, None)
+
+
 # ---------------------------------------------------------------- airplayctl finden
 
 
@@ -651,6 +744,8 @@ class TrayMonitor:
         #: von „Trennen“ stumm geschaltete Streams (Stream-ID, serial); „Ausgang wählen“ schaltet sie wieder laut
         self._muted: set[tuple[int, int]] = set()
         self._full_wanted = False
+        self._visible: dict[str, TargetVisibility] | None = None
+        self._visible_error = False
 
     # -- Einlesen
     def refresh(self, *, full: bool = False) -> Op[TrayState]:
@@ -668,7 +763,8 @@ class TrayMonitor:
         ctx = self.ctx
         now = ctx.loop.now()
         snap = self._snap
-        if full or snap is None or now - self._last_full >= FULL_REFRESH_S:
+        computed_full = full or snap is None or now - self._last_full >= FULL_REFRESH_S
+        if computed_full or snap is None:
             # Config bei jedem vollen Einlesen neu laden (geändert seit dem Start?, Review S3).
             self.cfg, self.cfg_issues = status_config(ctx.paths)
             known = program_state.load(ctx.paths).targets
@@ -703,7 +799,18 @@ class TrayMonitor:
         if default is not None and not default.airplay:
             self._local_hint = default.name
         chains = {s.node_id: ancestors(ctx.proc, s.owner_pid) for s in streams if s.owner_pid}
+        if computed_full or self._visible is None:
+            # Nur beim vollen Einlesen (liest config.yaml/settings.yaml), nicht bei jedem 5-s-Takt.
+            try:
+                self._visible = {v.id: v for v in vis.visibility(ctx, report.targets)}
+                self._visible_error = False
+            except PwairplayError:
+                # config.yaml/settings.yaml fehlerhaft: Häkchen werden im Fenster gesperrt (locked="invalid").
+                self._visible, self._visible_error = {}, True
         self.state = TrayState(
+            visibility=self._visible,
+            visibility_error=self._visible_error,
+            readers=readers_from(graph),
             sinks=sinks,
             streams=streams,
             players=players,
@@ -792,6 +899,17 @@ class TrayMonitor:
         if not self.airplayctl:
             return Op.failed(PwairplayError(_("airplayctl nicht gefunden")))
         return self.ctx.runner.run([self.airplayctl, "apply", "--yes", "--quiet"], timeout=APPLY_TIMEOUT_S)
+
+    def change_visibility(self, args: Sequence[str]) -> Op[CommandResult]:
+        """Ziele aus-/einblenden (S2-9) als Prozess: ``airplayctl hide|show … --yes`` (speichert in settings.yaml,
+        danach apply = nur der eigene Suchdienst). Nicht im GTK-Loop rechnen."""
+        if not self.airplayctl:
+            return Op.failed(PwairplayError(_("airplayctl nicht gefunden")))
+        if not args or args[0] not in ("hide", "show"):
+            return Op.failed(PwairplayError("hide/show erwartet"))
+        return self.ctx.runner.run([self.airplayctl, *args, "--yes", "--json"], timeout=APPLY_TIMEOUT_S)
+
+    # (Auswertung des Ergebnisses: :func:`visibility_outcome`)
 
     def status_text(self) -> Op[str]:
         """Text von ``airplayctl status`` (nur lesend)."""

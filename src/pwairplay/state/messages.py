@@ -26,6 +26,12 @@ ISSUE_TEXTS: Mapping[str, str] = {
     "identity_recognized": N_("Ziel {service_name} wiedererkannt, Merkmale geändert: {changes}."),
     "config_not_loaded": N_("{path} wird von dieser Version noch nicht ausgewertet (Standardwerte aktiv)."),
     "config_invalid": N_("Konfiguration ungültig: {detail}"),
+    "config_too_new": N_(
+        "{file} hat Version {version}, unterstützt ist {supported}: nur lesen, apply und Speichern gesperrt."
+    ),
+    "config_version_missing": N_("{file}: version fehlt, wird als 1 gelesen."),
+    "unknown_key": N_("{file}: unbekannter Schlüssel {key} (wird ignoriert)."),
+    "overridden_by_config": N_("{path} aus settings.yaml wird durch config.yaml überstimmt."),
 }
 
 REASON_TEXTS: Mapping[str, str] = {

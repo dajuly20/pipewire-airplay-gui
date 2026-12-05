@@ -396,7 +396,7 @@ pwairplay.control.play_pause(ctx, bus_name) -> Op[None]
   | `pipewire_unavailable` | global | pw-dump scheitert (Exit 3) |
   | `avahi_unavailable` | global | avahi-daemon fehlt/Fehler (Exit 5) |
   | `config_invalid` | global | Config-Fehler, Standardwerte benutzt (Exit 78); `path`, `source` |
-  | `config_not_loaded` | global | Config-Datei vorhanden, wird aber (noch) nicht ausgewertet – Standardwerte aktiv (Sprint 1, solange `config.load` fehlt); `path`. Ob die erzeugte Discover-Config geladen ist, steht in `discover.config_current`, nicht als Issue |
+  | `config_not_loaded` | global | Config-Datei vorhanden, wird aber (noch) nicht ausgewertet – Standardwerte aktiv (Sprint 1, solange `config.load` fehlte; seit S2-9 nicht mehr erzeugt, stattdessen `config_invalid`, `config_too_new`, `config_version_missing`, `unknown_key`, `overridden_by_config`); `path`. Ob die erzeugte Discover-Config geladen ist, steht in `discover.config_current`, nicht als Issue |
   | `legacy_main_discover` | global | raop-discover im Haupt-PipeWire aktiv |
   | `legacy_service` | global | Altdienst aktiv (`raop-music-assistant.service`); `unit` |
   | `unmapped_output` | global | RAOP-Ausgang ohne Ziel; `node_name` |

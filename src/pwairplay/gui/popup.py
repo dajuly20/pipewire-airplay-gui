@@ -1,7 +1,7 @@
 """Steuerfeld (Popup von Variante A und oberer Teil des Statusfensters), ADR-0004 Abschnitt 3.
 
 Inhalt: „Jetzt läuft“, Knöpfe Play/Pause und Trennen nebeneinander, Lautstärkeregler bis 100 % (Deckel),
-Ziele als Auswahl (gewählt = System-Standardausgang), unten „Neu einlesen“ und „Status anzeigen …“.
+Ziele als Auswahl (gewählt = System-Standardausgang), unten „Neu einlesen“ und „Fenster öffnen …“.
 Fremde Texte nur über ``set_text`` (nie Markup).
 """
 
@@ -18,7 +18,7 @@ from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 from pwairplay.gui.tray import TrayActions  # noqa: E402
 from pwairplay.i18n import _  # noqa: E402
-from pwairplay.monitor.tray import ICON_EJECT, ICON_INFO, ICON_REFRESH, MenuModel, OutputEntry  # noqa: E402
+from pwairplay.monitor.tray import ICON_EJECT, ICON_REFRESH, MenuModel, OutputEntry  # noqa: E402
 
 VOLUME_DEBOUNCE_MS = 150
 #: Klick aufs Symbol kurz nach dem Schließen durch Fokusverlust soll das Popup nicht gleich wieder öffnen.
@@ -86,8 +86,8 @@ class ControlPanel(Gtk.Box):  # type: ignore[misc]
             foot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, homogeneous=True)
             again = _button(_("Neu einlesen"), ICON_REFRESH)
             again.connect("clicked", lambda _b: actions.reapply())
-            status = _button(_("Status anzeigen …"), ICON_INFO)
-            status.connect("clicked", lambda _b: actions.show_status())
+            status = _button(_("Fenster öffnen …"), "window-new-symbolic")
+            status.connect("clicked", lambda _b: actions.open_window())
             foot.pack_start(again, True, True, 0)
             foot.pack_start(status, True, True, 0)
             self.pack_start(foot, False, False, 0)

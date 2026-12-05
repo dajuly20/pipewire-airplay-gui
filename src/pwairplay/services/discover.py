@@ -247,6 +247,29 @@ def candidates_from_report(report: StatusReport, legacy: Iterable[LegacyServed] 
     return out
 
 
+def hidden_offline_patterns(
+    hide_ids: Iterable[str], known: Iterable[KnownTarget], present: Iterable[str]
+) -> list[str]:
+    """ERE-Alternativen für per ID ausgeblendete Ziele, die gerade **nicht** gefunden werden (Standby, offline).
+
+    Ohne sie bekäme ein solches Ziel beim Wiederauftauchen über Regel 2 oder die Auffangregel doch einen Ausgang,
+    weil sein Dienstname nicht unter den bekannten ist. Quelle: ``state.json`` (ID → Dienstname). Fehlt der
+    Dienstname (ältere state.json), wird er aus dem Fingerabdruck gebaut (Präfix@Anzeigename, ohne
+    Groß/Klein-Unterschied)."""
+    wanted = set(hide_ids) - {str(i) for i in present}
+    out: list[str] = []
+    for kt in known:
+        if str(kt.id) not in wanted:
+            continue
+        if kt.service_name:
+            out.append("^(" + ere_escape(kt.service_name) + ")$")
+        else:
+            fp = kt.fingerprint
+            name = f"{fp.prefix}@{fp.display_name}" if fp.prefix else fp.display_name
+            out.append("^(" + ere_escape(name, icase=True) + ")$")
+    return sorted(set(out))
+
+
 def _target_rule(c: Candidate) -> Rule:
     assert c.ip is not None
     return Rule(
@@ -270,6 +293,7 @@ def plan_rules(
     *,
     hide: Sequence[str] = (),
     transition: bool = False,
+    exclude_ere: Sequence[str] = (),
 ) -> RulePlan:
     """Regeln 1–3 nach ADR-0002 (mit Übergang, siehe Moduldoku). Deterministisch: gleiche Eingabe → gleiche Regeln."""
     cands = sorted(candidates, key=lambda c: (str(c.id), c.service_name))
@@ -289,6 +313,7 @@ def plan_rules(
     known_names = sorted({c.service_name for c in cands})
     alternatives = ["^(" + ere_escape(n) + ")$" for n in known_names]
     alternatives += [glob_to_ere(p) for p in hide]
+    alternatives += sorted(set(exclude_ere))  # ausgeblendete, gerade nicht gefundene Ziele (S2-9)
     not_x = [Match("raop.name", v) for v in chunk_alternatives(alternatives, prefix="!~")]
 
     # Regel 2: je Rechner mit gültiger Adresse; im Übergang nicht für Rechner, die das alte Modul bedient.
@@ -541,6 +566,7 @@ def update_known(
             first_seen=old.first_seen if old else now,
             last_seen=now,
             volume_initialized=old.volume_initialized if old else False,
+            service_name=svc.service_name,
         )
     return ProgramState(targets=tuple(by_id[k] for k in sorted(by_id)), legacy_served=tuple(legacy))
 

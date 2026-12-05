@@ -167,3 +167,31 @@ pwairplay.config.program_state.load(paths) -> ProgramState; .save(paths, state) 
    `pause`; der Wert `laptop` bleibt im Schema, bis Test 9 entschieden ist.
 2. ~~`max_percent` über 100~~: entschieden (Abschnitt 0), höchstens 100. Wer einen leisen Lautsprecher hat, muss am
    Gerät lauter stellen; das steht so in der Hilfe.
+
+## Nachtrag S2-9 (Backend, 2026-12-05): Ausblenden per Häkchen
+- **Neuer Schlüssel `rules.hide_ids`** (Liste exakter Ziel-IDs, `^[a-z0-9][a-z0-9-]{0,47}$`), in beiden Dateien
+  erlaubt. Treffer bekommen keinen Ausgang wie bei `rules.hide` (Konzept Abschnitt 0), bleiben im Statusbericht mit
+  `hidden=True`/Etikett `hidden`. Grund: Häkchen im Fenster und `airplayctl hide/show <id>` arbeiten je Ziel;
+  ein Glob auf den Anzeigenamen träfe bei Music Assistant und Direktweg denselben Namen („Küche“ und
+  „Küche | Music Assistant“) bzw. alle MA-Ziele. `rules.hide` (Globs) bleibt unverändert.
+- **Zusammenführen wie §1:** `hide_ids` ist eine Liste → **vereinigt**. Es gibt **keinen** Schlüssel, mit dem
+  `settings.yaml` ein Ausblenden aus `config.yaml` aufhebt (config.yaml gewinnt, die Oberfläche zeigt solche Ziele
+  schreibgeschützt: `locked = "config"`; durch Glob ausgeblendete: `locked = "pattern"`). `show --all` leert nur
+  `rules.hide_ids` in `settings.yaml`.
+- **Schnellwahl „nur über Music Assistant“:** MA-Ziele = Dienstname/Anzeigename endet auf `| Music Assistant`
+  (so benennt MA seine AirPlay-Ausgänge; TXT unterscheidet sich nicht, `am=ShairportSync`). Alle übrigen Ziele des
+  aktuellen Berichts kommen in `hide_ids`, MA-Ziele heraus; nicht gefundene behalten ihren Zustand.
+- **Umsetzung:** `pwairplay.config.load/validate/merge/update_settings` (§3/§4), `SettingsChange` ist eine Funktion
+  `dict → dict` auf den Rohdaten (unbekannte Schlüssel bleiben), dazu `preview_settings` (Probelauf, gleiche
+  Prüfungen) und Sperre `.settings.lock`. Eine kaputte `settings.yaml` wird nicht überschrieben (`ConfigInvalid`).
+  `config` importiert dafür zusätzlich `system.files` (atomar schreiben, gi-frei; Importtest angepasst).
+- **Noch nicht verdrahtet:** `volume.*`, `preferences.*`, `discovery.enabled/backend/repair_addresses` werden gelesen
+  und geprüft, wirken aber noch nicht (Startlautstärke/Deckel sind weiter die Konstanten in `services.discover`).
+  `write_template` (Vorlage bei `install`) und Migrationen (§5) fehlen noch.
+- **Nach Review (S2-9):** (a) Ausgeblendete Ziele, die beim `apply` gerade nicht gefunden werden, schließt
+  `services.discover.hidden_offline_patterns` trotzdem aus Regel 2 und der Auffangregel aus – über `state.json`
+  (neues optionales Feld `targets[].service_name`; fehlt es, wird `Präfix@Anzeigename` ohne Groß/Klein gebaut).
+  (b) `hide`/`show <id>` schreiben **relativ** auf den unter der Sperre frisch gelesenen Stand
+  (`config.edit_hide_ids`, `add_hide_ids`, `remove_hide_ids`), damit Fenster und CLI sich nicht gegenseitig
+  überschreiben; `show --all` und `--direct` setzen absolut bzw. relativ zur MA-Menge. (c) `--direct` ohne MA-Ziel
+  → `NoMusicAssistantTargets` (nur mit `force`). (d) Fehlerhafte Config → alle Zeilen `locked = "invalid"`.

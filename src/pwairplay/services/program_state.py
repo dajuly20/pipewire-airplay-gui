@@ -10,7 +10,7 @@ Format (``version`` 1)::
 
     {"version": 1,
      "targets": [{"id", "display_name", "port", "hostname", "prefix", "first_seen", "last_seen",
-                  "volume_initialized"}],
+                  "volume_initialized", "service_name" (optional, seit S2-9)}],
      "legacy_served": [{"service_name", "hostname", "port"}]}
 
 ``legacy_served``: Ziele, die das alte raop-discover im Haupt-PipeWire bedient (Übergang, siehe
@@ -82,6 +82,7 @@ def _target(raw: Any) -> KnownTarget:
         first_seen=_dt(raw.get("first_seen")),
         last_seen=_dt(raw.get("last_seen")),
         volume_initialized=raw.get("volume_initialized") is True,
+        service_name=raw["service_name"] if isinstance(raw.get("service_name"), str) else None,
     )
 
 
@@ -138,6 +139,7 @@ def to_bytes(state: ProgramState) -> bytes:
                 "first_seen": t.first_seen.isoformat(timespec="seconds"),
                 "last_seen": t.last_seen.isoformat(timespec="seconds"),
                 "volume_initialized": t.volume_initialized,
+                **({"service_name": t.service_name} if t.service_name is not None else {}),
             }
             for t in sorted(state.targets, key=lambda t: t.id)
         ],

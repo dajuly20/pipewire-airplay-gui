@@ -313,6 +313,7 @@ def report_from_snapshot(snap: Snapshot, cfg: Config) -> StatusReport:
 
     targets: list[Target] = []
     ipv4_only = cfg.discovery.ipv4_only
+    hide_ids = set(cfg.rules.hide_ids)
     for svc in snap.services:
         tid = ident.ids[svc.service_name]
         manual = next((ip for h, ip in cfg.rules.address.items() if _mdns(h) == _mdns(svc.hostname)), None)
@@ -323,7 +324,7 @@ def report_from_snapshot(snap: Snapshot, cfg: Config) -> StatusReport:
             if _glob(pattern, svc.display_name):
                 name, renamed = new, True
                 break
-        hidden = any(_glob(p, svc.display_name) for p in cfg.rules.hide)
+        hidden = tid in hide_ids or any(_glob(p, svc.display_name) for p in cfg.rules.hide)
         targets.append(
             _target(
                 tid,
@@ -358,7 +359,7 @@ def report_from_snapshot(snap: Snapshot, cfg: Config) -> StatusReport:
                 mt.host,
                 mt.port,
                 Found.MANUAL,
-                False,
+                tid in hide_ids,
                 False,
                 info,
                 outputs_by_target,

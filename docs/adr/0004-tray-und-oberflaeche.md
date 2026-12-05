@@ -133,7 +133,14 @@ Abschnitt 2, `check` meldet es (ADR-0002 Abschnitt 4).
 - **Symbole (Julian 05.12.):** Grundform rote Note (♪) statt Lautsprecher, auffälliger im Panel; Zustände: Note
   allein (nichts aktiv), + Wellen (spielt), + Pausebalken (Pause), graue Note + orangem × (nicht erreichbar /
   Suchdienst aus), + ! (Fehler). Gleiche SVGs für A, B und das Fenster-Icon; Abschnitt 5 (Lautsprecher) überholt.
-- Noch offen: Menüpunkte „Fenster öffnen“ und „Kein Ton? Reparieren“, Host-Erkennung zur Laufzeit (BACKLOG S2-10).
+- **Fenster (S2-10, Stand 05.12.):** eine Liste statt `Gtk.Stack`/`StackSidebar`: Kopfzeile (Zusammenfassung,
+  Suchdienst, „Jetzt läuft“, allgemeine Hinweise), Schnellwahl „Nur über Music Assistant“/„Alle anzeigen“, je Ziel
+  eine Zeile (Zustand mit Zeichen + Text, Weg, Adresse „repariert statt …“, Standard/„als Standard“, Lautstärke nur
+  AirPlay, Pause/Trennen beim aktiven Ziel, Häkchen „anzeigen“ = `airplayctl hide|show <id> --yes` als Prozess)
+  mit aufklappbarer Diagnose (Prüfschritte + Vermutung) und unten „Bericht als Text“. Modell rein in
+  `monitor/window.py` (getestet), Anzeige `gui/window.py`. Bereiche „Programme“ und „Regeln“ folgen.
+  Tray-Menüpunkt „Status anzeigen …“ heißt jetzt „Fenster öffnen …“; zweiter Start öffnet das Fenster.
+- Noch offen: „Kein Ton? Reparieren“, Host-Erkennung zur Laufzeit, `pw-dump --monitor` (BACKLOG S2-12).
 
 ## Alternativen
 - **Nur B überall** (auch Cinnamon): einfacher, aber keine Regler/Knöpfe im Popup. Julian hat A für Cinnamon gewählt.

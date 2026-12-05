@@ -64,6 +64,12 @@ class BusyStreaming(PwairplayError):
     code = "busy_streaming"
 
 
+class NoMusicAssistantTargets(PwairplayError):
+    """``hide --direct``: im Bericht ist kein Ziel über Music Assistant – sonst würde alles ausgeblendet."""
+
+    code = "no_music_assistant"
+
+
 class DiscoverNotRunning(PwairplayError):
     code = "discover_not_running"
 

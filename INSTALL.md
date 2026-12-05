@@ -20,11 +20,11 @@ Erwartet: `PulseAudio (on PipeWire 1.x.y)`.
 
 Der heutige Stand richtet den eigenen **Suchdienst** ein und startet ihn sofort: Die AirPlay-Lautsprecher erscheinen
 als Ausgänge (Namen `airplay.<id>`, kaputte Adressen repariert, Start mit 30 % Lautstärke). Er startet danach bei
-jeder Anmeldung von selbst. Dazu gibt es `airplayctl check`, `status`, `apply`, `install` und `uninstall`.
+jeder Anmeldung von selbst. Dazu gibt es `airplayctl check`, `status`, `apply`, `install`, `uninstall`, `hide` und `show`.
 Dazu kommt ein erster **Tray** (`pipewire-airplay-gui`, Probestand): Menü mit „Jetzt läuft“, Pause/Abspielen,
-Trennen, Ausgang wählen, Neu einlesen, Status; auf Cinnamon Linksklick = kleines Popup mit Lautstärke, Mausrad =
+Trennen, Ausgang wählen, Neu einlesen, Fenster öffnen (alle Ziele mit Diagnose, Häkchen „anzeigen“); auf Cinnamon Linksklick = kleines Popup mit Lautstärke, Mausrad =
 Lautstärke (höchstens 100 %). `airplayctl install --yes` legt den Autostart an und startet den Tray sofort, wenn eine
-grafische Sitzung da ist. Das große Fenster fehlt noch. PipeWire wird bei keinem dieser Schritte neu gestartet, Ton
+grafische Sitzung da ist. PipeWire wird bei keinem dieser Schritte neu gestartet, Ton
 und Mikro laufen weiter.
 Ein Hörtest über den neuen Suchdienst steht noch aus.
 
@@ -137,6 +137,11 @@ Nach dem nächsten Rechnerstart ist die alte Suche weg, und der neue Suchdienst 
 | `airplayctl install [--yes] [--force]` | einrichten und starten | nur mit `--yes` |
 | `airplayctl apply [--yes] [--force] [--quiet]` | Regeln neu erzeugen, nur den eigenen Suchdienst neu starten | nur mit `--yes` |
 | `airplayctl uninstall [--yes] [--force] [--restore …] [--json]` | Einrichtung entfernen bzw. zurückholen | nur mit `--yes` |
+| `airplayctl hide <id>… \| --direct [--yes] [--no-apply] [--force] [--json]` | Ziele ausblenden (kein Ausgang); `--direct` = nur Ziele über Music Assistant behalten | nur mit `--yes` |
+| `airplayctl show <id>… \| --all [--yes] [--no-apply] [--force] [--json]` | ausgeblendete Ziele wieder einblenden | nur mit `--yes` |
+
+Lautsprecher ausblenden (kein Ausgang, z. B. nur noch die Wege über Music Assistant): `airplayctl hide --direct --yes`,
+rückgängig mit `airplayctl show --all --yes`; gespeichert in `~/.config/pipewire-airplay-gui/settings.yaml`.
 
 Ohne `--yes` ist jeder ändernde Befehl ein Probelauf. `--force` heißt: auch dann, wenn gerade Ton über einen
 betroffenen AirPlay-Ausgang läuft (der bricht dann kurz ab). Ausführlich mit Beispielausgaben: [README.md](README.md).
@@ -160,8 +165,8 @@ Docker-Adresse meldet. `make install` entfernt sie automatisch, der neue Suchdie
 
 ## B) Wenn es fertig ist (geplant)
 
-> **Noch nicht verfügbar:** das große Fenster (Phase 2) und die Pakete unten (Phase 3–4). `airplayctl check`,
-> `install`, `apply`, `status`, `uninstall` und ein erster Tray gibt es schon (siehe Teil A); `install` richtet
+> **Noch nicht verfügbar:** die Pakete unten (Phase 3–4). `airplayctl check`, `install`, `apply`, `status`,
+> `uninstall`, `hide`/`show` und ein erster Tray mit Fenster gibt es schon (siehe Teil A); `install` richtet
 > Suchdienst und Tray-Autostart ein, installiert aber keine fehlenden Systempakete.
 
 ### B1. Paket installieren

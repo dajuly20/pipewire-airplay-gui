@@ -676,7 +676,7 @@ kann der Ton also kurz aus einem anderen Lautsprecher kommen → „Schutz bei V
 - 19:48:13 Testton: MA „Playback started“ → „Streaming to Onkyo via RAOP“; **Julian hört den Ton.** Standardausgang zurück.
 - PipeWire-PIDs unverändert, kein Neustart. Folgepunkt S2-7 im BACKLOG.
 
-### 2026-12-05 20:16 – `airplayctl uninstall --yes --force` (S2-9, Julian)
+### 2026-12-05 20:16 – `airplayctl uninstall --yes --force` (S2-11, vormals S2-9, Julian)
 - PipeWire-, pipewire-pulse-, WirePlumber-PIDs unverändert (kein Neustart). Tray, Suchdienst, Autostart,
   discover.conf entfernt; Standardausgang vorher auf `alsa_output.pci-…`, Chrome dorthin gewandert.
 - **Befund:** `pw-cli destroy` auf die Modul-IDs 29 (raop-discover) und 39/46/51 (raop-sink) lief mit Exit 0, aber

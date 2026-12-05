@@ -30,8 +30,17 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from pwairplay.config import Config, status_config
-from pwairplay.errors import AvahiUnavailable, BusyStreaming, LockBusy, PipeWireUnavailable, PwairplayError
+from pwairplay.config import Config
+from pwairplay.config import load as load_config
+from pwairplay.errors import (
+    AvahiUnavailable,
+    BusyStreaming,
+    ConfigInvalid,
+    ConfigTooNew,
+    LockBusy,
+    PipeWireUnavailable,
+    PwairplayError,
+)
 from pwairplay.i18n import _
 from pwairplay.model import DiscoverStatus, StatusReport
 from pwairplay.services import program_state
@@ -45,6 +54,7 @@ from pwairplay.services.discover import (
     UnitInfo,
     candidates_from_report,
     discover_paths,
+    hidden_offline_patterns,
     legacy_served,
     parse_show,
     plan_rules,
@@ -57,6 +67,7 @@ from pwairplay.services.program_state import ProgramState
 from pwairplay.services.uninstall import streaming_outputs
 from pwairplay.state import Snapshot, collect_snapshot, report_from_snapshot
 from pwairplay.state.graph import PwGraph, parse_graph
+from pwairplay.state.messages import issue_message
 from pwairplay.system import pipewire as _pw
 from pwairplay.system.command import CommandResult
 from pwairplay.system.files import atomic_write_bytes, remove_entry
@@ -234,7 +245,8 @@ def plan_from_report(
     transition = report.discover.legacy_main_discover
     legacy = legacy_served(report, state)
     cands = candidates_from_report(report, legacy)
-    full_plan = plan_rules(cands, hide=cfg.rules.hide, transition=False)
+    exclude = hidden_offline_patterns(cfg.rules.hide_ids, state.targets, (c.id for c in cands))
+    full_plan = plan_rules(cands, hide=cfg.rules.hide, transition=False, exclude_ere=exclude)
     full_text = render_conf(full_plan)
     if not transition:
         return full_plan, full_plan, full_text, full_text, files.discover_conf, None, legacy
@@ -242,7 +254,7 @@ def plan_from_report(
         raise PwairplayError(
             _("XDG_RUNTIME_DIR fehlt: die Übergangs-Config (alte Einrichtung läuft noch) braucht ihn.")
         )
-    plan = plan_rules(cands, hide=cfg.rules.hide, transition=True)
+    plan = plan_rules(cands, hide=cfg.rules.hide, transition=True, exclude_ere=exclude)
     text = render_conf(plan)
     dropin = render_dropin(
         pipewire_bin=pipewire_bin or pipewire_binary(dict(ctx.env)), transition_conf=files.transition_conf
@@ -250,14 +262,27 @@ def plan_from_report(
     return full_plan, plan, full_text, text, files.transition_conf, dropin, legacy
 
 
-def prepare(ctx: SystemContext, *, avahi_timeout: float = AVAHI_TIMEOUT_S) -> Prepared:
-    cfg, cfg_issues = status_config(ctx.paths)
-    warnings = [
-        _("{file} wird noch nicht gelesen (Laden der Config folgt), es gelten Standardwerte.").format(
-            file=ci.params.get("path", ci.source)
-        )
-        for ci in cfg_issues
-    ]
+def config_for_apply(ctx: SystemContext) -> tuple[Config, list[str]]:
+    """config.yaml + settings.yaml laden. Fehler → :class:`ConfigInvalid` bzw. :class:`ConfigTooNew` (apply
+    schreibt dann nichts, der Suchdienst läuft mit der letzten Config weiter, ADR-0003 §3). Warnungen als Text."""
+    loaded = load_config(ctx.paths)
+    for ci in loaded.errors:
+        msg = issue_message(ci.code, dict(ci.params))
+        if ci.code == "config_too_new":
+            raise ConfigTooNew(msg, **{k: v for k, v in ci.params.items() if k != "detail"})
+        raise ConfigInvalid(msg, **{k: v for k, v in ci.params.items() if k != "detail"})
+    return loaded.config, [issue_message(ci.code, dict(ci.params)) for ci in loaded.issues]
+
+
+def prepare(
+    ctx: SystemContext, *, avahi_timeout: float = AVAHI_TIMEOUT_S, cfg: Config | None = None
+) -> Prepared:
+    """Momentaufnahme + Regeln. ``cfg`` gibt eine Config vor (z. B. Vorschau von ``hide``, ohne zu schreiben);
+    sonst wird sie geladen."""
+    if cfg is None:
+        cfg, warnings = config_for_apply(ctx)
+    else:
+        warnings = []
     state = program_state.load(ctx.paths)
     if state.problems:
         warnings.append(
@@ -289,6 +314,29 @@ def prepare(ctx: SystemContext, *, avahi_timeout: float = AVAHI_TIMEOUT_S) -> Pr
         active_path=path,
         dropin_text=dropin,
         warnings=warnings,
+    )
+
+
+def reprepare(ctx: SystemContext, prev: Prepared, cfg: Config) -> Prepared:
+    """Wie :func:`prepare` mit anderer Config, aber ohne neue Momentaufnahme (gleiche Geräte, gleiche IDs).
+
+    Für ``hide``/``show``: Vorschau und anschließendes apply ohne zweite Avahi-Suche. Die Momentaufnahme hängt
+    nur über ``rules.address``/``targets`` von der Config ab, die ``hide``/``show`` nicht ändern."""
+    report = report_from_snapshot(prev.snap, cfg)
+    full_plan, plan, full_text, text, path, dropin, legacy = plan_from_report(ctx, report, cfg, prev.state)
+    return replace(
+        prev,
+        report=report,
+        cfg=cfg,
+        transition=report.discover.legacy_main_discover,
+        legacy=legacy,
+        full_plan=full_plan,
+        plan=plan,
+        full_text=full_text,
+        active_text=text,
+        active_path=path,
+        dropin_text=dropin,
+        warnings=list(prev.warnings),
     )
 
 

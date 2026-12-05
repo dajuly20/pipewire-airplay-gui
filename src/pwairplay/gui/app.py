@@ -21,7 +21,7 @@ from gi.repository import Gio, GLib, Gtk  # noqa: E402
 from pwairplay.errors import PwairplayError  # noqa: E402
 from pwairplay.gui import icons  # noqa: E402
 from pwairplay.gui.tray import select  # noqa: E402
-from pwairplay.gui.window import StatusWindow  # noqa: E402
+from pwairplay.gui.window import MainWindow  # noqa: E402
 from pwairplay.i18n import _  # noqa: E402
 from pwairplay.monitor.tray import (  # noqa: E402
     APP_ID,
@@ -31,7 +31,9 @@ from pwairplay.monitor.tray import (  # noqa: E402
     build_menu,
     find_airplayctl,
     live_context,
+    visibility_outcome,
 )
+from pwairplay.monitor.window import Check, build_window, with_pending  # noqa: E402
 
 REFRESH_S = 5
 AFTER_ACTION_MS = 500
@@ -48,13 +50,16 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
         super().__init__(application_id=APP_ID, flags=flags)
         self.variant: select.Variant = "window"
         self.frontend: Any = None
-        self.window: StatusWindow | None = None
+        self.window: MainWindow | None = None
         self.monitor: TrayMonitor | None = None
         self._activated = False
         self._error: str | None = None
         self._busy_text: str | None = None
         self._last_menu_refresh = 0
         self._held = False
+        self._vis_running = False
+        self._vis_pending: dict[str, bool] = {}
+        self._vis_all = False
 
     # ---------------------------------------------------------------- Lebenszyklus
     def do_startup(self) -> None:
@@ -98,7 +103,7 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
         self._activated = True
         if first and self.frontend is not None:
             return  # nur das Tray-Symbol
-        self.show_status()
+        self.open_window()
 
     def do_shutdown(self) -> None:
         if self.frontend is not None:
@@ -147,8 +152,10 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
             return
         if self.frontend is not None:
             self.frontend.update(model)
-        if self.window is not None:
-            self.window.update(model)
+        if self.window is not None and self.monitor is not None:
+            wm = with_pending(build_window(self.monitor.state), self._vis_pending, all_rows=self._vis_all)
+            extra = tuple(Check("warn", t) for t in (self._busy_text, self._error) if t)
+            self.window.update(replace(wm, menu=model, hints=extra + wm.hints))
 
     def _after_action(self, what: str, op: Any) -> None:
         def done(o: Any) -> None:
@@ -170,8 +177,7 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
     def _invalidate(self) -> None:
         if self.frontend is not None:
             self.frontend.invalidate()
-        if self.window is not None:
-            self.window.invalidate()
+        # Fenster-Zeilen nicht neu bauen: sie übernehmen den echten Stand beim nächsten update (Diagnose bleibt auf).
 
     # ---------------------------------------------------------------- TrayActions
     def play_pause(self, bus_name: str) -> None:
@@ -222,15 +228,61 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
 
         op.add_done(done)
 
-    def show_status(self) -> None:
+    def open_window(self) -> None:
         if self.window is None:
-            self.window = StatusWindow(self, self, with_controls=self.frontend is None)
+            self.window = MainWindow(self, self, no_tray=self.frontend is None)
             self.window.set_loader(self._load_status)
             self.window.connect("delete-event", self._on_window_delete)
         self.window.show_all()
         self.window.present()
         self.window.load()
+        self._render()  # nach show_all: Knöpfe je Zeile wieder nach Modell
+        self.refresh_now()
+
+    # ---------------------------------------------------------------- Ziele aus-/einblenden (S2-9)
+    def _visibility(self, args: list[str], *, target: str | None = None, shown: bool | None = None) -> None:
+        mon = self.monitor
+        if mon is None or self._busy_text or self._vis_running:
+            self._render()  # Häkchen zurück auf den echten Stand (es läuft schon etwas)
+            return
+        self._vis_running = True
+        if target is not None and shown is not None:
+            self._vis_pending = {target: shown}  # gewünschten Wert halten, Zeile ausgegraut
+        else:
+            self._vis_all = True
+        self._busy_text = _("Speichern und neu einlesen …")
         self._render()
+
+        def done(o: Any) -> None:
+            self._busy_text = None
+            exc = o.exception()
+            if exc is not None:
+                self._error = _("Anzeigen/Ausblenden fehlgeschlagen: {detail}").format(detail=exc)
+            else:
+                self._error = visibility_outcome(o.result()).message
+            if self._error:
+                _log(self._error)
+                if self.frontend is not None:
+                    self.frontend.invalidate()  # Fenster-Zeilen bleiben (aufgeklappte Diagnose)
+
+            def finished(_o: Any) -> None:
+                self._vis_running, self._vis_pending, self._vis_all = False, {}, False
+                self._render()
+
+            self.refresh(full=True)
+            assert self.monitor is not None
+            self.monitor.refresh(full=True).add_done(finished)
+
+        mon.change_visibility(args).add_done(done)
+
+    def set_target_shown(self, target_id: str, shown: bool) -> None:
+        self._visibility(["show" if shown else "hide", target_id], target=target_id, shown=shown)
+
+    def only_music_assistant(self) -> None:
+        self._visibility(["hide", "--direct"])
+
+    def show_all_targets(self) -> None:
+        self._visibility(["show", "--all"])
 
     def _load_status(self, callback: Any) -> None:
         if self.monitor is None:
@@ -270,7 +322,7 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
         if self.window is not None:
             self.window.destroy()  # altes Fenster (ohne Steuerfeld) weg, neues mit Steuerfeld
         self.window = None
-        self.show_status()
+        self.open_window()
 
 
 def run(argv: list[str]) -> int:

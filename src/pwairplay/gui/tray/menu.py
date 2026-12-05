@@ -12,9 +12,10 @@ from gi.repository import Gtk  # noqa: E402
 
 from pwairplay.gui.tray import TrayActions  # noqa: E402
 from pwairplay.i18n import _  # noqa: E402
-from pwairplay.monitor.tray import ICON_EJECT, ICON_INFO, ICON_QUIT, ICON_REFRESH, MenuModel  # noqa: E402
+from pwairplay.monitor.tray import ICON_EJECT, ICON_QUIT, ICON_REFRESH, MenuModel  # noqa: E402
 
 ICON_WARNING = "dialog-warning-symbolic"
+ICON_WINDOW = "window-new-symbolic"
 
 
 def _escape(label: str, mnemonic: bool) -> str:
@@ -84,8 +85,8 @@ def build_menu(model: MenuModel, actions: TrayActions, *, mnemonic: bool) -> Any
 
     add(Gtk.SeparatorMenuItem())
     add(_item(_("Neu einlesen"), ICON_REFRESH, mnemonic)).connect("activate", lambda _w: actions.reapply())
-    status = add(_item(_("Status anzeigen …"), ICON_INFO, mnemonic))
-    status.connect("activate", lambda _w: actions.show_status())
+    status = add(_item(_("Fenster öffnen …"), ICON_WINDOW, mnemonic))
+    status.connect("activate", lambda _w: actions.open_window())
     add(_item(_("Beenden"), ICON_QUIT, mnemonic)).connect("activate", lambda _w: actions.quit_app())
     menu.connect("show", lambda _w: actions.refresh_now())
     menu.show_all()

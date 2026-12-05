@@ -14,11 +14,14 @@ zu Hause auf Cinnamon. Music Assistant ist nur ein Ziel, keine Integration.
 | `KONZEPT-GUI-v1.md`, `REVIEW-2026-12-05.md` | Vorgeschichte, Review von setup-airplay.sh |
 | `BACKLOG.md` | Product Backlog + aktueller Sprint |
 | `Makefile` | `make install` (check → Altlasten entfernen → pipx → `airplayctl install --yes`, startet den Suchdienst sofort), `make uninstall`, `check` (ruft `airplayctl check`), `status`, `test` |
-| `src/pwairplay/cli/__init__.py` | `airplayctl` mit `check`, `status`, `apply`, `install`, `uninstall` (ändernde Befehle ohne `--yes` = Probelauf) |
+| `src/pwairplay/cli/__init__.py` | `airplayctl` mit `check`, `status`, `apply`, `install`, `uninstall`, `hide`, `show` (ändernde Befehle ohne `--yes` = Probelauf) |
+| `src/pwairplay/config/__init__.py` | ADR-0003: `config.yaml` (nur Mensch) + `settings.yaml` (nur Programm) laden, prüfen, zusammenführen (Listen vereinigt, sonst config.yaml gewinnt); `update_settings` = einziger Schreibweg (atomar, `.bak`, unbekannte Schlüssel bleiben); Fehler → apply verweigert, Exit 78 |
+| `src/pwairplay/services/visibility.py` | S2-9 Ziele aus-/einblenden: `set_hidden`, `hidden_ids`, `only_music_assistant`, `show_all`, `visibility` (Zeilen fürs Fenster, `locked` = in config.yaml/Muster), `is_music_assistant`; speichert `rules.hide_ids` in settings.yaml, wirksam per apply |
 | `src/pwairplay/services/check.py` | `airplayctl check [--json]`: Voraussetzungen, Suchdienst, Altlast, Firewall – nur lesend |
 | `src/pwairplay/services/discover.py` | Discover-Config (`stream.rules`, `node.name = airplay.<id>`, `raop.ip` explizit, Startlautstärke 30 %, Deckel 100 %) und User-Unit `pipewire-airplay-gui-discover.service` |
 | `src/pwairplay/services/apply.py` | `airplayctl apply`: Config schreiben, nur den eigenen Suchdienst neu starten, prüfen, Rückfall; Übergangs-Config unter `/run/user/<uid>/pipewire-airplay-gui/` solange altes raop-discover im Haupt-PipeWire läuft |
 | `src/pwairplay/services/install.py` | `airplayctl install`: check → Altlast entfernen → Unit → enable → apply → Tray-Autostart (`~/.config/autostart/io.github.dajuly20.PipewireAirplayGui.desktop`) → Tray sofort per `systemd-run --user` (Unit `pipewire-airplay-gui-tray`), wenn grafische Sitzung |
+| `src/pwairplay/monitor/window.py` | Modell des großen Fensters (S2-10): Zusammenfassung, Ziel-Zeilen (Weg, Adresse repariert, Häkchen „anzeigen“), Diagnose-Prüfschritte + Vermutung; Anzeige in `gui/window.py` |
 | `src/pwairplay/monitor/tray.py` | Tray-Logik ohne gi: Zustand (pw-dump, Statusbericht, MPRIS, Unit), Menümodell, Trennen-/Auswahl-Plan, `TrayMonitor` |
 | `src/pwairplay/control/` | `audio.py` (wpctl set-default/set-volume --limit, pactl move-sink-input über `object.serial`), `mpris.py` (busctl, Zuordnung Stream↔Player) |
 | `src/pwairplay/gui/` | Tray `pipewire-airplay-gui`: `app.py` (Gtk.Application, einzige Instanz), `tray/` (A = XApp + Popup auf Cinnamon, B = AppIndicator, sonst Fenster; `PIPEWIRE_AIRPLAY_GUI_TRAY=a\|b\|window`), `popup.py`, `window.py` |

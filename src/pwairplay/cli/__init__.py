@@ -21,7 +21,7 @@ import math
 import os
 import sys
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 
@@ -32,6 +32,7 @@ from pwairplay.model import StatusReport, Target
 
 if TYPE_CHECKING:
     from pwairplay.services.apply import ApplyResult
+    from pwairplay.services.visibility import VisibilityChange
     from pwairplay.system.context import SystemContext
 
 PROG = "airplayctl"
@@ -176,6 +177,53 @@ def build_parser() -> argparse.ArgumentParser:
         help=_("Sicherungsordner zurückschreiben (wirkt nur mit --yes)"),
     )
     p_un.add_argument("--json", action="store_true", help=_("Bericht als JSON (schema_version 2)"))
+    p_hide = sub.add_parser(
+        "hide",
+        help=_("Ziele ausblenden (kein Ausgang); ohne --yes nur Probelauf"),
+        description=_(
+            "Blendet Ziele aus: sie bekommen keinen Ausgang mehr (auch nicht im Sound-Menü), bleiben in "
+            "airplayctl status aber sichtbar. Gespeichert in settings.yaml (rules.hide_ids), danach apply "
+            "(nur der eigene Suchdienst startet neu, nie PipeWire). IDs zeigt airplayctl status."
+        ),
+    )
+    p_hide.add_argument("ids", nargs="*", metavar="ID", help=_("Ziel-ID(s) aus airplayctl status"))
+    p_hide.add_argument(
+        "--direct",
+        action="store_true",
+        help=_("Schnellwahl: alle Direktwege ausblenden, nur Ziele über Music Assistant anzeigen"),
+    )
+    p_show = sub.add_parser(
+        "show",
+        help=_("ausgeblendete Ziele wieder einblenden; ohne --yes nur Probelauf"),
+        description=_(
+            "Blendet Ziele wieder ein (settings.yaml), danach apply. Was config.yaml ausblendet, bleibt aus "
+            "(dort von Hand ändern)."
+        ),
+    )
+    p_show.add_argument("ids", nargs="*", metavar="ID", help=_("Ziel-ID(s) aus airplayctl status"))
+    p_show.add_argument(
+        "--all", action="store_true", help=_("alle vom Programm ausgeblendeten Ziele wieder einblenden")
+    )
+    for p in (p_hide, p_show):
+        p.add_argument(
+            "--yes", action="store_true", help=_("wirklich speichern und anwenden (sonst Probelauf)")
+        )
+        p.add_argument(
+            "--no-apply",
+            action="store_true",
+            help=_(
+                "nur settings.yaml schreiben, Suchdienst nicht neu starten (später: airplayctl apply --yes)"
+            ),
+        )
+        p.add_argument(
+            "--force",
+            action="store_true",
+            help=_(
+                "auch neu starten, wenn gerade Ton über einen eigenen AirPlay-Ausgang läuft; bei --direct auch, "
+                "wenn kein Ziel über Music Assistant gefunden wird"
+            ),
+        )
+        p.add_argument("--json", action="store_true", help=_("Ergebnis als JSON (schema_version 1)"))
     return parser
 
 
@@ -185,7 +233,7 @@ def exit_code(report: StatusReport) -> int:
         return EXIT_PIPEWIRE
     if "avahi_unavailable" in codes:
         return EXIT_AVAHI
-    if "config_invalid" in codes:
+    if codes & {"config_invalid", "config_too_new"}:
         return EXIT_CONFIG
     return EXIT_OK
 
@@ -307,6 +355,7 @@ def _error_exit(exc: PwairplayError) -> int:
         "pipewire_unavailable": EXIT_PIPEWIRE,
         "avahi_unavailable": EXIT_AVAHI,
         "config_invalid": EXIT_CONFIG,
+        "config_too_new": EXIT_CONFIG,
     }.get(exc.code, EXIT_ERROR)
 
 
@@ -503,6 +552,201 @@ def cmd_install(
     return EXIT_OK if res.ok else EXIT_ERROR
 
 
+# ---------------------------------------------------------------- hide / show
+
+
+VISIBILITY_SCHEMA = 1
+
+
+def visibility_json(
+    command: str,
+    code: int,
+    change: VisibilityChange | None,
+    applied: ApplyResult | None,
+    busy: bool,
+    error: tuple[str, str] | None,
+) -> dict[str, object]:
+    """JSON von ``hide``/``show`` (``schema_version`` 1, stabile Felder für das Fenster):
+
+    ``ok`` (= ``exit_code == 0``), ``exit_code``, ``command``, ``dry_run``, ``written`` (settings.yaml geändert),
+    ``hidden_before``/``hidden_after``/``hidden_now``/``shown_now`` (IDs aus settings.yaml), ``locked``
+    (ID → ``config``|``pattern``|``invalid``), ``unknown``, ``apply`` (``null`` ohne apply, sonst ``dry_run``,
+    ``ok``, ``busy``, ``need_restart``, ``restarted``, ``started``, ``rolled_back``, ``missing_outputs``,
+    ``error``) und ``error`` (``null`` oder ``{code, message}``; Codes z. B. ``config_invalid``,
+    ``config_too_new``, ``no_music_assistant``, ``busy_streaming``, ``locked``, ``apply_failed``).
+    Ohne Änderung (Fehler vor dem Speichern) sind die ID-Listen leer und ``written`` false."""
+    ch = change
+    return {
+        "schema_version": VISIBILITY_SCHEMA,
+        "command": command,
+        "ok": code == EXIT_OK,
+        "exit_code": code,
+        "dry_run": ch.dry_run if ch else None,
+        "written": bool(ch and ch.written),
+        "hidden_before": sorted(ch.before) if ch else [],
+        "hidden_after": sorted(ch.after) if ch else [],
+        "hidden_now": sorted(ch.hidden_now) if ch else [],
+        "shown_now": sorted(ch.shown_now) if ch else [],
+        "locked": dict(sorted(ch.locked.items())) if ch else {},
+        "unknown": list(ch.unknown) if ch else [],
+        "apply": None
+        if applied is None and not busy
+        else {
+            "dry_run": applied.dry_run if applied else False,
+            "ok": bool(applied and applied.ok),
+            "busy": busy,
+            "need_restart": bool(applied and applied.need_restart),
+            "restarted": bool(applied and applied.restarted),
+            "started": bool(applied and applied.started),
+            "rolled_back": bool(applied and applied.rolled_back),
+            "missing_outputs": list(applied.missing_outputs) if applied else [],
+            "error": applied.error if applied else (error[1] if error else None),
+        },
+        "error": None if error is None else {"code": error[0], "message": error[1]},
+    }
+
+
+def format_visibility(change: VisibilityChange, names: dict[str, str]) -> str:
+    """Bericht von hide/show (Probelauf oder gespeichert)."""
+
+    def label(ids: Iterable[str]) -> str:
+        return ", ".join(f"{names[i]} ({i})" if i in names else i for i in sorted(ids))
+
+    lock_text = {
+        "config": _("in config.yaml festgelegt, dort ändern"),
+        "pattern": _("durch ein Muster in rules.hide ausgeblendet"),
+        "invalid": _("Konfiguration fehlerhaft"),
+    }
+    if change.dry_run:
+        head = _("Probelauf (nichts geändert, mit --yes ausführen)")
+    elif change.written:
+        head = _("settings.yaml gespeichert")
+    else:
+        head = _("settings.yaml unverändert")
+    lines = [head + ":"]
+    if change.hidden_now:
+        lines.append("  " + _("ausblenden: {list}").format(list=label(change.hidden_now)))
+    if change.shown_now:
+        lines.append("  " + _("einblenden: {list}").format(list=label(change.shown_now)))
+    if not change.changed:
+        lines.append("  " + _("nichts zu ändern"))
+    for i, why in sorted(change.locked.items()):
+        lines.append(
+            "  " + _("bleibt ausgeblendet: {name} – {why}").format(name=label([i]), why=lock_text[why])
+        )
+    if change.unknown:
+        lines.append(
+            "  "
+            + _("gerade nicht gefunden (trotzdem übernommen): {list}").format(list=", ".join(change.unknown))
+        )
+    lines.append("  " + _("vom Programm ausgeblendet: {list}").format(list=label(change.after) or _("keine")))
+    return "\n".join(safe_text(line) for line in lines) + "\n"
+
+
+def cmd_visibility(
+    args: argparse.Namespace,
+    out: TextIO,
+    err: TextIO,
+    make_ctx: Callable[[], SystemContext] = _live_context,
+    geteuid: Callable[[], int] = os.geteuid,
+) -> int:
+    """hide/show: settings.yaml ändern (ohne --yes Probelauf), danach apply (außer --no-apply).
+
+    Exit: 0 ok · 1 Fehler (apply gescheitert, Ton läuft ohne --force, kein MA-Ziel bei --direct, Einblenden
+    gesperrt) · 2 Aufruf falsch · 3/5 PipeWire/Avahi nicht erreichbar · 78 Config fehlerhaft."""
+    from pwairplay.config import ID_RE
+    from pwairplay.errors import BusyStreaming
+    from pwairplay.services import uninstall as un
+    from pwairplay.services import visibility as vis
+    from pwairplay.services.apply import apply, prepare, reprepare
+
+    hide = args.command == "hide"
+    bulk = args.direct if hide else args.all
+    if bulk == bool(args.ids):
+        flag = "--direct" if hide else "--all"
+        print(
+            f"{PROG} {args.command}: " + _("entweder Ziel-IDs oder {flag} angeben").format(flag=flag),
+            file=err,
+        )
+        return EXIT_USAGE
+    bad = [i for i in args.ids if not ID_RE.match(i)]
+    if bad:
+        print(
+            f"{PROG} {args.command}: "
+            + _("ungültige Ziel-ID {id} (siehe airplayctl status)").format(id=safe_text(bad[0])),
+            file=err,
+        )
+        return EXIT_USAGE
+    un.refuse_root(geteuid())
+    ctx = _make_ctx_or_fail(err, make_ctx)
+    if ctx is None:
+        return EXIT_ERROR
+    dry = not args.yes
+    applied: ApplyResult | None = None
+    change: VisibilityChange | None = None
+    error: tuple[str, str] | None = None
+    busy = False
+    code = EXIT_OK
+    targets: tuple[Target, ...] = ()
+    try:
+        prepared = prepare(ctx) if (bulk and hide) or not args.no_apply else None
+        targets = prepared.report.targets if prepared is not None else ()
+        if hide and args.direct:
+            change = vis.only_music_assistant(ctx, targets, dry_run=dry, force=args.force)
+        elif hide:
+            change = vis.set_hidden(ctx, args.ids, True, targets=targets, dry_run=dry)
+        elif args.all:
+            change = vis.show_all(ctx, targets=targets, dry_run=dry)
+        else:
+            change = vis.set_hidden(ctx, args.ids, False, targets=targets, dry_run=dry)
+        if prepared is not None and not args.no_apply:
+            p2 = reprepare(ctx, prepared, vis.config_after(ctx, change))
+            try:
+                applied = apply(
+                    ctx,
+                    yes=args.yes,
+                    force=args.force,
+                    prepared=p2,
+                    on_step=lambda t: print(safe_text(t), file=err, flush=True),
+                )
+            except BusyStreaming as exc:
+                busy, code = True, EXIT_ERROR
+                error = (
+                    exc.code,
+                    str(exc) + " " + _("Gespeichert ist es; anwenden später mit: airplayctl apply --yes"),
+                )
+    except PwairplayError as exc:
+        code = _error_exit(exc)
+        if not args.json:
+            print(f"{PROG}: {safe_text(str(exc))}", file=err)
+            return code
+        dump_json(visibility_json(args.command, code, change, applied, busy, (exc.code, str(exc))), out)
+        return code
+    assert change is not None
+    if applied is not None and not applied.ok:
+        code = EXIT_ERROR
+        error = error or ("apply_failed", applied.error or "")
+    if not hide and not args.all and change.locked:
+        code = EXIT_ERROR  # gewünschtes Einblenden ging nicht
+        error = error or (
+            "locked",
+            _("Einblenden gesperrt: {ids}").format(ids=", ".join(sorted(change.locked))),
+        )
+    if args.json:
+        dump_json(visibility_json(args.command, code, change, applied, busy, error), out)
+        return code
+    out.write(format_visibility(change, {str(t.id): t.name for t in targets}))
+    if applied is not None:
+        out.write(format_apply(applied, show_conf=False))
+    elif args.no_apply and change.changed:
+        out.write(
+            _("Suchdienst nicht neu gestartet (--no-apply); anwenden mit: airplayctl apply --yes") + "\n"
+        )
+    if busy and error:
+        out.write(safe_text(_("Fehler: {text}").format(text=error[1])) + "\n")
+    return code
+
+
 # ---------------------------------------------------------------- Textausgabe
 
 
@@ -550,6 +794,11 @@ def _target_lines(t: Target) -> list[str]:
         )
     if a.candidates:
         lines.append("  " + _("mehrere gültige: {list}").format(list=", ".join(a.candidates)))
+    if t.hidden:
+        lines.append(
+            "  "
+            + _("ausgeblendet: bekommt keinen Ausgang (einblenden: airplayctl show {id})").format(id=t.id)
+        )
     if not t.outputs:
         lines.append("  " + _("Ausgang: keiner"))
     for o in t.outputs:
@@ -638,6 +887,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return cmd_apply(args, sys.stdout, sys.stderr)
         if args.command == "install":
             return cmd_install(args, sys.stdout, sys.stderr)
+        if args.command in ("hide", "show"):
+            return cmd_visibility(args, sys.stdout, sys.stderr)
     except PwairplayError as exc:
         print(f"{PROG}: {safe_text(str(exc))}", file=sys.stderr)
         return EXIT_ERROR

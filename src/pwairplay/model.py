@@ -126,6 +126,9 @@ class KnownTarget:
     first_seen: datetime
     last_seen: datetime
     volume_initialized: bool = False
+    #: zuletzt gesehener Dienstname (exakt, für Ausschlüsse ausgeblendeter Ziele, die gerade offline sind).
+    #: Neu in S2-9; ältere state.json haben ihn nicht (None).
+    service_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

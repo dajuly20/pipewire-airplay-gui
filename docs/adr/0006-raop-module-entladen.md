@@ -2,7 +2,7 @@
 
 - **Status:** vorgeschlagen (gui-entwickler im Auftrag des Koordinators, 2026-12-05, Zusatzauftrag Julian)
 - **Bezug:** ADR-0005 (MUSS: nie pipewire, pipewire-pulse oder WirePlumber neu starten), ADR-0002 Abschnitt 5,
-  BACKLOG S2-9
+  BACKLOG S2-11 (vormals S2-9)
 - **Ändert:** ADR-0005 Abschnitt 3 für `uninstall`: raop-discover im Haupt-PipeWire bleibt dort nicht mehr bis zum
   nächsten Start geladen, sondern wird entladen. `install` (Übergang) bleibt wie in ADR-0005.
 

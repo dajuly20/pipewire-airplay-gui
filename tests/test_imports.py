@@ -212,8 +212,9 @@ ALLOWED: dict[str, set[str]] = {
     "cli": BASE | {"system", "config", "addresses", "discovery", "state", "control", "services", "monitor"},
     "gui": BASE | {"monitor", "services", "state", "control", "config"},
 }
-#: config darf aus system nur diese Module (gi-frei).
-CONFIG_SYSTEM_OK = {"pwairplay.system.paths"}
+#: config darf aus system nur diese Module (gi-frei). system.files (atomar schreiben, S2-9) braucht
+#: ``update_settings`` (ADR-0003 §4: settings.yaml atomar mit fsync).
+CONFIG_SYSTEM_OK = {"pwairplay.system.paths", "pwairplay.system.files"}
 SUBPACKAGES = {p.stem if p.is_file() else p.name for p in PKG.iterdir() if p.suffix == ".py" or p.is_dir()}
 
 
@@ -263,7 +264,7 @@ def test_imports_follow_table() -> None:
             if owner == "pwairplay" or dep not in ALLOWED.get(owner, set()):
                 offenders.append(f"{rel} → {target}")
             elif owner == "config" and dep == "system" and target not in CONFIG_SYSTEM_OK:
-                offenders.append(f"{rel} → {target} (config nur system.paths)")
+                offenders.append(f"{rel} → {target} (config nur system.paths/files)")
     assert not offenders, offenders
 
 

@@ -3,9 +3,9 @@
 > **Jetzt installieren:** klonen, dann `make install` – siehe [Jetzt installieren](#jetzt-installieren-entwicklungsstand) · Ausführlich, auch für später: [INSTALL.md](INSTALL.md).
 
 > **Stand: Entwicklungsversion 0.1.0.dev0.** Heute gibt es die Kommandozeile `airplayctl` mit `check`, `install`,
-> `apply`, `status` und `uninstall`: Sie richtet den eigenen Suchdienst ein, und die AirPlay-Lautsprecher erscheinen
-> als Ausgänge. Dazu gibt es einen ersten **Tray** (`pipewire-airplay-gui`, Probestand). Das große Fenster und die
-> Pakete fehlen noch; was dazu in dieser README steht, ist geplant und kann sich bis zur ersten Version ändern. Ein
+> `apply`, `status`, `uninstall`, `hide` und `show`: Sie richtet den eigenen Suchdienst ein, und die AirPlay-Lautsprecher erscheinen
+> als Ausgänge. Dazu gibt es einen ersten **Tray** mit Fenster (`pipewire-airplay-gui`, Probestand). Die Pakete
+> fehlen noch; was dazu in dieser README steht, ist geplant und kann sich bis zur ersten Version ändern. Ein
 > Hörtest mit dem neuen Suchdienst steht noch aus.
 
 pipewire-airplay-gui macht AirPlay-Lautsprecher im Netz unter Linux zu ganz normalen Ausgängen, die man wie den
@@ -61,7 +61,7 @@ was fehlt. Ohne Tray-Bereich öffnet sich ein Fenster.
 So installierst du den heutigen Stand. `make install` richtet alles ein und **startet den Suchdienst sofort**: Die
 AirPlay-Lautsprecher erscheinen als Ausgänge, ohne Ab- und Anmelden. Danach startet der Suchdienst bei jeder
 Anmeldung von selbst. Der Tray startet ebenfalls sofort (wenn eine grafische Sitzung da ist) und bei jeder
-Anmeldung (Autostart). Das große Fenster fehlt noch (Phase 2).
+Anmeldung (Autostart); „Fenster öffnen …“ im Tray zeigt alle Ziele mit Diagnose.
 Es wird nur für deinen Benutzer installiert, nichts systemweit, und PipeWire wird nie neu gestartet.
 
 **1. Voraussetzungen** (Linux Mint 22 / Ubuntu 24.04; meist schon vorhanden):
@@ -298,6 +298,38 @@ Probelauf (nichts geändert, mit --yes ausführen):
 - Klappt der Start nicht, stellt es die vorige Config wieder her und zeigt die letzten Zeilen aus dem Journal.
 - Neue Ausgänge werden einmal auf 30 % gestellt; über 100 % wird auf 100 % begrenzt.
 
+### Ziele aus- und einblenden mit `airplayctl hide` / `show`
+Ausgeblendete Lautsprecher bekommen **keinen Ausgang** (auch nicht im Sound-Menü oder in pavucontrol), stehen in
+`airplayctl status` aber weiter da (`[ausgeblendet]`), damit man sie wieder einschalten kann. Die IDs zeigt
+`airplayctl status` (`id=…`).
+
+```bash
+airplayctl hide kueche                 # Probelauf: zeigt, was sich ändert und ob der Suchdienst neu startet
+airplayctl hide kueche --yes           # speichern und anwenden (nur der eigene Suchdienst startet neu)
+airplayctl hide --direct --yes         # Schnellwahl: nur noch Ziele über Music Assistant, alle Direktwege aus
+airplayctl show kueche --yes           # wieder einblenden
+airplayctl show --all --yes            # alles wieder einblenden, was das Programm ausgeblendet hat
+airplayctl hide kueche --yes --no-apply   # nur speichern, später: airplayctl apply --yes
+```
+
+- Gespeichert wird in `~/.config/pipewire-airplay-gui/settings.yaml` (`rules.hide_ids`); die Datei schreibt nur das
+  Programm (vorher Kopie `settings.yaml.bak`). Eigene Regeln gehören in `config.yaml`, die das Programm nie ändert.
+- Was `config.yaml` ausblendet (`rules.hide_ids` oder ein Muster in `rules.hide`), bleibt aus; `show` meldet dann
+  „in config.yaml festgelegt“ bzw. „durch ein Muster in rules.hide ausgeblendet“ und endet mit Exit 1.
+- „Über Music Assistant“ erkennt das Programm am Namen (`… | Music Assistant`), den Music Assistant vergibt.
+- Läuft gerade Ton über einen eigenen AirPlay-Ausgang, wird gespeichert, aber nicht neu gestartet (wie bei
+  `apply`); `--force` startet trotzdem neu.
+- Ist `config.yaml` oder `settings.yaml` fehlerhaft, ändert sich nichts (Exit 78, die Meldung nennt Datei und Stelle).
+- `hide --direct` verweigert (Exit 1), wenn gerade kein Ziel über Music Assistant gefunden wird – sonst wäre alles
+  aus. Mit `--force` trotzdem.
+- Ein ausgeblendetes Gerät, das beim `apply` gerade aus ist, bekommt auch beim Wiederkommen keinen Ausgang (der
+  Dienstname steht in `~/.local/state/pipewire-airplay-gui/state.json`).
+- Fenster und Kommandozeile können gleichzeitig ändern: `hide`/`show <id>` rechnen auf dem frisch gelesenen Stand.
+- `--json` (`schema_version` 1): `ok`, `exit_code`, `command`, `dry_run`, `written`, `hidden_before`, `hidden_after`,
+  `hidden_now`, `shown_now`, `locked` (ID → `config`/`pattern`/`invalid`), `unknown`, `apply` (`null` oder `ok`,
+  `busy`, `need_restart`, `restarted`, `started`, `rolled_back`, `missing_outputs`, `error`) und `error`
+  (`null` oder `{code, message}`, z. B. `busy_streaming`, `no_music_assistant`, `config_invalid`, `locked`).
+
 ### Entfernen mit `airplayctl uninstall`
 
 Beendet den Tray und entfernt **alle AirPlay-Ausgänge**, auch solche, die auf anderem Weg eingerichtet wurden – sofort,
@@ -345,12 +377,12 @@ airplayctl uninstall --restore ~/.local/state/pipewire-airplay-gui/backup/<zeit>
 
 ## Bedienung
 
-> **Kommandozeile: verfügbar.** `check`, `install`, `apply`, `status` und `uninstall` gibt es schon.
-> **Tray: Probestand** (erste Version, Live-Test läuft). Das große Fenster fehlt noch.
+> **Kommandozeile: verfügbar.** `check`, `install`, `apply`, `status`, `uninstall`, `hide` und `show` gibt es schon.
+> **Tray und Fenster: Probestand** (erste Version, Live-Test läuft).
 
 ### Tray
-Start: `pipewire-airplay-gui` (startet nach `airplayctl install` von selbst; ein zweiter Aufruf zeigt das
-Statusfenster). Auf Cinnamon öffnet ein Linksklick ein kleines Popup, ein Rechtsklick das Menü; anderswo zeigt der
+Start: `pipewire-airplay-gui` (startet nach `airplayctl install` von selbst; ein zweiter Aufruf öffnet das
+Fenster). Auf Cinnamon öffnet ein Linksklick ein kleines Popup, ein Rechtsklick das Menü; anderswo zeigt der
 Klick das Menü. Ohne Tray-Bereich öffnet sich ein Fenster.
 - **Symbol:** eine rote Note; Zusatzzeichen zeigen den Zustand: Note allein = nichts aktiv, mit Wellen = es spielt,
   mit Balken = Pause, graue Note mit orangem × = Ziel nicht erreichbar oder Suchdienst aus, mit ! = Fehler.
@@ -363,9 +395,25 @@ Klick das Menü. Ohne Tray-Bereich öffnet sich ein Fenster.
   Ton dort stumm geschaltet, damit nichts laut aus dem Laptop kommt. Der Standardausgang bleibt. Mittelklick trennt
   **nicht** (auf Cinnamon heißt Mittelklick „stumm“).
 - **Lautstärke:** Regler im Popup oder Mausrad über dem Symbol, nur für AirPlay-Ziele, höchstens 100 %.
-- **Neu einlesen** (`airplayctl apply --yes`, nur der eigene Suchdienst), **Status anzeigen …**, **Beenden**.
-- Geplant: **Fenster öffnen** (Ziele, Programme, Regeln, Diagnose) und **Kein Ton? Reparieren**.
+- **Neu einlesen** (`airplayctl apply --yes`, nur der eigene Suchdienst), **Fenster öffnen …**, **Beenden**.
+- Geplant: **Kein Ton? Reparieren**, Bereiche „Programme“ und „Regeln“ im Fenster.
 - Variante erzwingen (Fehlersuche): `PIPEWIRE_AIRPLAY_GUI_TRAY=a|b|window pipewire-airplay-gui`.
+
+### Fenster
+<!-- Bildschirmfoto folgt: docs/img/fenster.png -->
+- **Kopfzeile:** Zusammenfassung („6 Ziele · 1 streamt · 3 Adressen repariert“), Zustand des Suchdienstes, was
+  gerade läuft, allgemeine Hinweise (farbig, mit Zeichen ● ○ ▲ ✖, nicht nur Farbe).
+- **Ziele:** je Lautsprecher Zustand (spielt/Pause/bereit/nicht erreichbar/ausgeblendet), Name, Weg (direkt / über
+  Music Assistant), Adresse (z. B. „192.168.188.197 (repariert statt 172.17.0.1)“), „Standard“ bzw. Knopf
+  „als Standard“, Lautstärke (höchstens 100 %), beim aktiven Ziel Pause/Abspielen und Trennen.
+- **Häkchen „anzeigen“:** abgewählt = das Ziel bekommt keinen Ausgang (verschwindet auch aus dem Sound-Menü),
+  bleibt aber grau in der Liste. Gespeichert in `settings.yaml`, danach wird nur der eigene Suchdienst neu
+  eingelesen (wie `airplayctl hide|show <id> --yes`). Was `config.yaml` ausblendet, ist ausgegraut (Tooltip sagt
+  warum). Spielt gerade etwas, wird es gespeichert und später angewendet.
+- **Schnellwahl:** „Nur über Music Assistant“ (alle Direktwege aus, `airplayctl hide --direct`) und „Alle anzeigen“.
+- **Diagnose** je Ziel (aufklappbar): gefunden per mDNS, Adresse brauchbar/repariert, Ausgang angelegt, Stream
+  verbunden, Hinweise (z. B. „pavucontrol liest den Ausgang mit und hält den Lautsprecher belegt“) und eine Vermutung.
+- **Bericht als Text:** aufklappbar, zeigt `airplayctl status`.
 
 Verschwindet ein Lautsprecher, während er spielt, pausiert pipewire-airplay-gui die Wiedergabe. Der Ton kommt dann
 nicht plötzlich aus dem Laptop.
@@ -378,6 +426,8 @@ nicht plötzlich aus dem Laptop.
 | `airplayctl install [--yes] [--force]` | einrichten und starten | nur mit `--yes` |
 | `airplayctl apply [--yes] [--force] [--quiet]` | Regeln neu erzeugen, nur den eigenen Suchdienst neu starten | nur mit `--yes` |
 | `airplayctl uninstall [--yes] [--force] [--restore …] [--json]` | Einrichtung entfernen bzw. zurückholen | nur mit `--yes` |
+| `airplayctl hide <id>… \| --direct [--yes] [--no-apply] [--force] [--json]` | Ziele ausblenden (kein Ausgang); `--direct` = nur Ziele über Music Assistant behalten | nur mit `--yes` |
+| `airplayctl show <id>… \| --all [--yes] [--no-apply] [--force] [--json]` | ausgeblendete Ziele wieder einblenden | nur mit `--yes` |
 
 Keiner dieser Befehle startet PipeWire, pipewire-pulse oder WirePlumber neu.
 

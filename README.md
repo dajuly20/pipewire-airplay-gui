@@ -34,8 +34,15 @@ Latenz ca. 2 s (AirPlay-typisch) – für Musik ok, für Videos nicht lippensync
 - **Nach jedem PipeWire-Neustart haben Chrome und die Claude-Desktop-App keinen Ton/kein Mikro mehr** (kein Pegel, auf keinem Ausgang). Chrome
   verbindet sich nicht neu. Lösung: Chrome neu starten, oder nur den Audio-Dienst beenden:
   `pkill -f '^/opt/google/chrome/chrome --type=utility --utility-sub-type=audio'`, danach Pause/Play. Claude-Desktop genauso: `pkill -f '^/usr/lib/claude-desktop/claude-desktop --type=utility --utility-sub-type=audio'`.
-- **„Onkyo … | Music Assistant“ geht vom Laptop nicht** (Docker-interne IP 172.30.32.1). Immer den
-  direkten Eintrag „Onkyo TX-NR575E“ wählen. Hörtest am 2026-12-05: Onkyo direkt funktioniert.
+- **„Onkyo … | Music Assistant“ (automatisch gefunden) geht nicht:** PipeWire nimmt die Docker-Adresse
+  172.30.32.1. Erreichbar ist der AirPlay-Eingang von Music Assistant nur über die LAN-IP des
+  HA-Rechners (192.168.188.178:7331). Lösung: `raop-music-assistant.conf` als eigener kleiner
+  PipeWire-Prozess → Ausgang **„Music Assistant (Onkyo, via LAN)“**. Startet automatisch per
+  User-Dienst `raop-music-assistant.service` (Kopie in `~/.config/systemd/user/`, hängt an pipewire.service):
+  `systemctl --user status raop-music-assistant`. Port 7331 ist fest eingetragen – vergibt Music Assistant
+  mal einen anderen Port, in der .conf anpassen (`avahi-browse -rt _raop._tcp | grep -A3 Music`).
+  Music Assistant bietet genauso „sony-wohnzimmer | Music Assistant“ auf Port 7607 an (gleiches Problem).
+  Getestet 2026-12-05: Stream kommt in Music Assistant an.
 - **ReSpeaker-Mikro liefert nach dem Neustart 0 Samples** (Mikro „tot“, obwohl RUNNING/nicht stumm).
   Lösung: Karten-Profil einmal aus- und wieder einschalten:
   `pactl set-card-profile alsa_card.usb-SEEED_ReSpeaker_4_Mic_Array__UAC1.0_-00 off` und dann

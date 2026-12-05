@@ -1,4 +1,7 @@
-# CLAUDE.md – PipeWire AirPlay GUI (RAOP) · pipewire-airplay-gui (claudeProjects/musicAssistantStreamToByAirPLay)
+# CLAUDE.md – PipeWire AirPlay GUI (RAOP) · pipewire-airplay-gui
+
+Repo: https://github.com/dajuly20/pipewire-airplay-gui (öffentlich). Bis 05.12.2026 entstanden in
+`~/BashScripts/claudeProjects/musicAssistantStreamToByAirPLay` (dort bleibt die alte Bastellösung `setup-airplay.sh`).
 
 Projekt: AirPlay-Lautsprecher (AirPlay 1/RAOP) unter Linux zuverlässig als PipeWire-Ausgänge nutzbar machen,
 mit Tray + Fenster (`pipewire-airplay-gui`) und CLI (`airplayctl`). Läuft auf jeder Distribution mit PipeWire,
@@ -10,9 +13,9 @@ zu Hause auf Cinnamon. Music Assistant ist nur ein Ziel, keine Integration.
 | `KONZEPT-GUI.md` | **Konzept 2.1**, verbindlich. Abschnitt 0 = Julians Entscheidungen, 0a = Review-Änderungen |
 | `KONZEPT-GUI-v1.md`, `REVIEW-2026-12-05.md` | Vorgeschichte, Review von setup-airplay.sh |
 | `BACKLOG.md` | Product Backlog + aktueller Sprint |
-| `README.md`, `setup-airplay.sh`, `raop-*.conf/.service` | heutige Lösung (Vorlage, kommt nach Phase 1 nach `legacy/`) |
-| `linux-audio-stapel.html` | Erklärseite Linux-Audio (Artifact) |
-| `pipewire-airplay-gui/` | Code (Python-Paket, Tests, packaging) |
+| `README.md`, `INSTALL.md` | Nutzer-Doku; die alte Übergangslösung `setup-airplay.sh` liegt in BashScripts, nicht hier |
+| `docs/linux-audio-stapel.html` | Erklärseite Linux-Audio (Artifact) |
+| `src/`, `tests/`, `packaging/`, `pyproject.toml` | Code (Python-Paket `pwairplay`, Tests, Paketierung) |
 | `docs/adr/` | Architektur-Entscheidungen |
 
 Mockups: Design-Canvas https://claude.ai/artifact/S1kncVRcULN2PaS4nbGMHT (Seite „Konzept 2.0“).

@@ -1,118 +1,300 @@
-# PC → WG-Lautsprecher per AirPlay (PipeWire RAOP)
+# PipeWire AirPlay GUI (RAOP) – `pipewire-airplay-gui`
 
-Host: julian-Precision-7560-3000 (Linux Mint 22.3, PipeWire 1.0.5) · Stand: 2026-12-05
+> **Installation jetzt und später:** siehe [INSTALL.md](INSTALL.md).
 
-## Kurzfassung
-- Laptop-Ton geht per AirPlay auf alle WG-Lautsprecher, Auswahl im Sound-Menü oder in `pavucontrol`.
-- **„… | Music Assistant“** = über Music Assistant (verteilt weiter), **ohne Zusatz** = Lautsprecher direkt.
-- **Standard-Ausgang:** „Onkyo TX-NR575E E6C195 | Music Assistant“ (Hörtest 05.12.2026 ok).
-- `raop-discover.conf` filtert Docker-Adressen weg (`stream.rules`). Früher tauchten die
-  Music-Assistant-Einträge mit 172.x auf und gingen nicht; jetzt kommen sie mit 192.168.188.197.
-- Der feste Extra-Ausgang „Music Assistant (Onkyo, via LAN)“ ist seitdem überflüssig und abgeschaltet
-  (Dienst `raop-music-assistant` deaktiviert, mit `setup-airplay.sh --with-ma` wieder einschaltbar).
+> **Stand: Gerüst, noch nichts davon ist veröffentlicht.** Alles hier beschreibt den geplanten Zustand.
+> Befehle und Ausgaben können sich bis zur ersten Version noch ändern.
 
-## Bestandteile
-| Datei (hier im Ordner) | Liegt aktiv unter | Zweck |
-|---|---|---|
-| `setup-airplay.sh` | – | richtet alles ein / prüft den Stand (siehe unten) |
-| `raop-discover.conf` | `~/.config/pipewire/pipewire.conf.d/` (Kopie) | AirPlay-Geräte im LAN als Ausgänge, nur 192.168.x (+ fe80 für Küche) |
-| `raop-music-assistant.conf` | (nur mit `--with-ma`) `~/.config/pipewire/` | Notlösung: fester Ausgang zum Music-Assistant-Eingang über LAN-IP |
-| `raop-music-assistant.service` | (nur mit `--with-ma`) `~/.config/systemd/user/` | startet die Notlösung mit PipeWire |
+pipewire-airplay-gui macht AirPlay-Lautsprecher im Netz unter Linux zu ganz normalen Ausgängen, die man wie den
+eingebauten Lautsprecher auswählen kann. Dazu gehören ein Symbol im Tray (`pipewire-airplay-gui`) und ein Befehl für
+das Terminal (`airplayctl`).
 
-## Einrichtung (neuer Rechner / neu aufsetzen)
-    ~/BashScripts/claudeProjects/musicAssistantStreamToByAirPLay/setup-airplay.sh
+## Was es kann
+- AirPlay-Lautsprecher im Netz selbst finden und als Ausgänge anbieten.
+- Kaputte Adressen selbst reparieren. Manche Geräte melden sich mit einer Adresse, die vom Rechner aus nicht
+  erreichbar ist. pipewire-airplay-gui fragt dann den Rechnernamen im Netz ab und nimmt die richtige Adresse.
+- Zeigen, welches Programm gerade auf welchen Lautsprecher spielt, und es umstellen.
+- Play/Pause, Trennen und Lautstärke direkt im Tray.
+- Typische Pannen („kein Ton“) mit einem Knopf beheben.
+- Eigene Ziele von Hand eintragen, Geräte ausblenden oder umbenennen.
 
-Das Skript prüft die Voraussetzungen (zeigt bei fehlenden Paketen den `apt`-Befehl), kopiert
-`raop-discover.conf` und fragt vor dem PipeWire-Neustart. Ist die alte Notlösung noch aktiv, schaltet es
-sie ab. Kein sudo nötig. Mehrfach ausführen schadet nicht.
+## Was es nicht kann
+- **Nur AirPlay 1.** AirPlay 1 heißt technisch auch RAOP. PipeWire kann nur das senden. Das reicht für
+  shairport-sync, Music Assistant, die meisten AV-Receiver und alles, was „AirPlay“ ohne „2“ kann.
+  Geräte, die nur AirPlay 2 verstehen, gehen nicht.
+- **Kein Multiroom-Sync.** Mehrere Lautsprecher gleichzeitig laufen nicht synchron.
+- **Keine Musikbibliothek.** pipewire-airplay-gui spielt selbst nichts ab. Es leitet den Ton anderer Programme weiter.
+- **Keine Fernbedienung für Music Assistant** oder andere Dienste. Die sind für pipewire-airplay-gui nur Ziele wie
+  jeder andere Lautsprecher.
+- **Store-Variante (Flatpak, Snap) ohne Reparieren fremder Apps.** In der Sandbox darf pipewire-airplay-gui andere
+  Programme nicht anfassen. Statt des Knopfs „Reparieren“ zeigt es dort den Befehl zum Kopieren.
 
-| Option | Wirkung |
-|---|---|
-| `--check` | nur prüfen, nichts ändern |
-| `--yes` | ohne Rückfragen |
-| `--no-restart` | PipeWire nicht neu starten |
-| `--with-ma` | zusätzlich die Notlösung „Music Assistant (Onkyo, via LAN)“ einrichten |
-| `--with-ma --ma-host IP --ma-port PORT` | dabei den Music-Assistant-Eingang von Hand vorgeben |
+## Voraussetzungen
+- Linux mit **PipeWire** (Standard bei fast allen aktuellen Distributionen).
+- **Avahi** (findet Geräte im Netz).
+- Ein Desktop, der Tray-Symbole zeigt:
+  - Cinnamon, KDE Plasma, XFCE, MATE, Budgie: geht direkt.
+  - GNOME: nur mit der Erweiterung „AppIndicator and KStatusNotifierItem Support“.
+- Rechner und Lautsprecher im selben Netz.
 
-**Achtung:** Ein PipeWire-Neustart trennt laufende Programme vom Sound (siehe Stolpersteine) – danach
-Chrome und Claude-Desktop neu starten. Das Skript startet PipeWire nur neu, wenn `raop-discover.conf`
-neu ist.
+Ob alles da ist, prüft `airplayctl install` selbst (siehe unten). Ohne Oberfläche läuft `airplayctl` auch
+allein, zum Beispiel per SSH.
 
-## Ausgänge (Stand 05.12.2026)
-| Ausgang (Anzeige) | Sink | Ziel | Geht? |
-|---|---|---|---|
-| Onkyo TX-NR575E E6C195 \| Music Assistant | `raop_sink.music.local.192.168.188.197.7331` | MA → Onkyo | ✅ Standard, Hörtest ok |
-| sony-wohnzimmer \| Music Assistant | `raop_sink.music.local.192.168.188.197.7607` | MA → Sony | Port ok, kein Hörtest |
-| Speaker Lars Boxen \| Music Assistant | `raop_sink.music.local.192.168.188.197.7269` | MA → Lars' Boxen | Port ok, kein Hörtest |
-| Onkyo TX-NR575E E6C195 | `raop_sink.Onkyo-TX-NR575E…192.168.188.173.5000` | Onkyo direkt | ✅ getestet |
-| sony-wohnzimmer | `raop_sink.sony-wohnzimmer…192.168.188.70.1064` | Sony direkt | nicht getestet |
-| Küche | `raop_sink.pi4remoteAudioSink…192.168.188.77.7000` | Küche (pi4, shairport) | technisch ok, kein Hörtest |
+## Installation
 
-Einträge mit Docker-Adresse (172.x) oder fremder fe80-Adresse legt `raop-discover.conf` gar nicht an.
-Erlaubt sind 192.168.x und fe80 nur für die Küche (pi4). Ändern heißt PipeWire neu starten.
+> **Noch nicht verfügbar.** Die folgenden Wege sind geplant. Die Befehle zeigen, wie es aussehen soll.
 
-## Benutzen
-- **Sound-Menü** (Cinnamon): Ausgang wählen.
-- **`pavucontrol`** („PulseAudio-Lautstärkeregler“): Reiter *Wiedergabe* = Ausgang pro Programm
-  (z. B. nur Chrome auf den Onkyo), Reiter *Ausgabegeräte* = Pegelanzeige, ob überhaupt Ton rausgeht.
-- **`qpwgraph`** (Flatpak): alle Verbindungen als Kabel-Diagramm, gut zur Fehlersuche.
-- Terminal:
+### pipx (alle Distributionen)
+Noch nicht verfügbar. Geplant:
 
-      pactl set-default-sink raop_sink.music.local.192.168.188.197.7331
+```bash
+pipx install --system-site-packages pipewire-airplay-gui
+airplayctl install
+```
 
-Latenz ca. 2 s (AirPlay-typisch) – für Musik ok, für Videos nicht lippensynchron.
+Danach richtet `airplayctl install` alles ein und installiert fehlende Systempakete nach Rückfrage.
 
-## Warum „… | Music Assistant“ eine Docker-IP hatte
-„Onkyo | Music Assistant“ ist nicht der Onkyo, sondern ein AirPlay-Eingang von Music Assistant, der
-alles an den Onkyo weitergibt. Music Assistant läuft in Docker und meldet seine Eingänge per mDNS mit
-allen Adressen, die es sieht: der LAN-Adresse und einer Docker-internen (früher als HA-Add-on 172.30.32.1,
-seit dem Umzug auf 192.168.188.197 / `music.mrz.ip` dann 172.17.0.1 und fe80-IPv6). Der Laptop hängt
-doppelt im LAN (Dock-Kabel + WLAN); PipeWire nahm die erste Meldung, oft die Docker-Adresse. Die ist von
-außen nicht erreichbar → es kam nichts an.
+### .deb (Ubuntu, Linux Mint, Debian)
+Noch nicht verfügbar. Geplant zuerst als Download aus den GitHub-Releases, später über ein PPA:
 
-Erste Lösung (05.12. mittags): fester Ausgang mit LAN-IP als eigener PipeWire-Prozess
-(`raop-music-assistant.conf` + `.service`). Nachteil: Adresse/Port fest, musste beim Umzug schon
-nachgezogen werden.
+```bash
+sudo apt install ./pipewire-airplay-gui_<version>_all.deb
+```
 
-Jetzige Lösung (05.12. abends): `stream.rules` in `raop-discover.conf` legen nur Ziele mit 192.168.x an.
-Damit gewinnt automatisch die richtige Adresse, Port und Adresse kommen immer aktuell per mDNS.
-Von Hand nachschauen:
+Später mit PPA (erscheint dann auch in der Mint-Anwendungsverwaltung):
 
-    avahi-browse -rt _raop._tcp | grep -A4 'Music Assistant'
+```bash
+sudo add-apt-repository ppa:<name>/pipewire-airplay-gui
+sudo apt install pipewire-airplay-gui
+```
 
-## Bekannte Stolpersteine
-- **Nach jedem PipeWire-Neustart haben Chrome und die Claude-Desktop-App keinen Ton / kein Mikro mehr**
-  (kein Pegel, auf keinem Ausgang) – sie verbinden sich nicht neu. Lösung: App neu starten, oder nur
-  deren Audio-Dienst beenden (startet beim nächsten Abspielen/Aufnehmen neu):
+### AUR (Arch, Manjaro, EndeavourOS)
+Noch nicht verfügbar. Geplant:
 
-      pkill -f '^/opt/google/chrome/chrome --type=utility --utility-sub-type=audio'
-      pkill -f '^/usr/lib/claude-desktop/claude-desktop --type=utility --utility-sub-type=audio'
+```bash
+yay -S pipewire-airplay-gui
+```
 
-- **ReSpeaker-Mikro liefert nach dem Neustart 0 Samples** („tot“, obwohl aktiv und nicht stumm).
-  Lösung: Karten-Profil aus- und wieder einschalten (oder pavucontrol → *Konfiguration*):
+### Fedora (COPR)
+Noch nicht verfügbar. Geplant:
 
-      pactl set-card-profile alsa_card.usb-SEEED_ReSpeaker_4_Mic_Array__UAC1.0_-00 off
-      pactl set-card-profile alsa_card.usb-SEEED_ReSpeaker_4_Mic_Array__UAC1.0_-00 output:analog-stereo+input:mono-fallback
+```bash
+sudo dnf copr enable <name>/pipewire-airplay-gui
+sudo dnf install pipewire-airplay-gui
+```
 
-- **UFW ist aktiv.** Falls Ton stottert/abbricht: der Empfänger schickt Timing-Pakete per UDP zurück,
-  die UFW evtl. verwirft. Dann UDP aus 192.168.188.0/24 erlauben. (Bisher kein Problem aufgetreten.)
+### Flatpak (Flathub, Store-Variante)
+Noch nicht verfügbar. Geplant:
 
-## Vom Handy (Android) – für alle in der WG
-Ziel: Music Assistant als zentrale Stelle, die an alle Lautsprecher verteilt. Chromecast hilft
-dabei nicht (nur der Onkyo kann es, Music Assistant empfängt kein Chromecast).
+```bash
+flatpak install flathub <app-id>
+```
 
-Stand MA 2.10.15 (2026-12-05), installierte Plugins: AirPlay Receiver, **AriaCast Receiver**,
-Sendspin Source, Home Assistant, Party, Music Quiz, Endless Mix, Smart Playlists, Library
-Recommendations. **Spotify Connect ist nicht installiert.**
+Store-Variante: AirPlay-Ausgänge gibt es nur, solange pipewire-airplay-gui läuft (startet per Autostart mit).
+Fremde Apps kann es nicht reparieren.
 
-1. **AriaCast** (MA-Plugin „AriaCast Receiver“ ✅ installiert + Android-App AriaCast): schickt den
-   Handy-Ton an Music Assistant, das ihn auf einen beliebigen Lautsprecher legt. Plugin ist ALPHA.
-   Mit dem Handy noch nicht getestet. https://airplr.github.io/ariacast
-2. **Spotify Connect** (MA-Plugin, ❌ noch nicht installiert – „Plugin hinzufügen“): Die MA-Lautsprecher
-   erscheinen in der Spotify-App jedes Handys. Keine Zusatz-App, braucht Spotify Premium.
-3. **AirMusic** (Play Store): echtes AirPlay vom Handy an die MA-Eingänge oder direkt an die Geräte.
-   Ohne Root nur Ton von Apps, die Mitschneiden erlauben. Gratis-Version eingeschränkt, Pro werbefrei.
-4. **Lampan** (F-Droid, Open Source): AirPlay-Sender ohne Werbung. Gleiche Android-Einschränkung,
-   mit shairport-sync / MA nicht getestet.
+### Snap (Snap Store, Store-Variante)
+Noch nicht verfügbar. Geplant nach Flathub:
 
-Am Onkyo selbst geht zusätzlich Chromecast (Cast-Symbol in der App).
+```bash
+sudo snap install pipewire-airplay-gui
+```
+
+Es gelten dieselben Grenzen wie bei Flatpak.
+
+### Einrichten mit `airplayctl install`
+Bei .deb, AUR und COPR zieht der Paketmanager die Abhängigkeiten selbst. Bei pipx erledigt das
+`airplayctl install`. Man kann es beliebig oft ausführen, es schadet nicht.
+
+```bash
+airplayctl install
+```
+
+Was es tut:
+1. **Prüfen:** Erkennt die Distribution und schaut nach, ob PipeWire, die AirPlay-Module von PipeWire, Avahi und
+   die Tray-Bibliotheken da sind.
+2. **Fehlendes installieren:** Zeigt die passende Paketliste. Erst nach deiner Bestätigung installiert es, mit
+   grafischer Passwortabfrage. Ohne Oberfläche gibt es den Befehl zum Kopieren aus.
+3. **Eigene Dateien anlegen:** einen kleinen Hintergrunddienst für AirPlay und den Autostart für das Tray-Symbol.
+   Bestehende Einstellungen werden nie überschrieben.
+4. **Alte Einrichtung abschalten:** Findet es eine frühere Bastellösung (etwa `raop-discover.conf`), bietet es an,
+   sie abzuschalten. Gelöscht wird nichts. So entstehen keine doppelten Ausgänge.
+5. **Ergebnis zeigen:** Prüft, ob der Dienst läuft und die Lautsprecher erscheinen, und fasst alles zusammen.
+
+**PipeWire wird dabei nie neu gestartet.** Laufende Programme wie Browser, Videocalls und Mikrofon bleiben
+ungestört.
+
+### Entfernen mit `airplayctl uninstall`
+
+Entfernt die alte Einrichtung aus `setup-airplay.sh` (`raop-discover.conf`, `raop-music-assistant.service`,
+`raop-music-assistant.conf`) und die eigenen Dateien (Suchdienst, Autostart, erzeugte Discover-Config). Dateien
+gleichen Namens mit fremdem Inhalt bleiben stehen. Die eigene `config.yaml` bleibt ebenfalls.
+
+```bash
+airplayctl uninstall                                   # Probelauf: zeigt alles, ändert nichts
+airplayctl uninstall --yes                             # ausführen (ohne PipeWire-Neustart)
+airplayctl uninstall --yes --restart-pipewire          # zusätzlich WirePlumber-Zustand bereinigen + Neustart
+airplayctl uninstall --restore ~/.local/state/pipewire-airplay-gui/backup/<zeit> --yes
+```
+
+- Vor jeder Änderung wird gesichert: `~/.local/state/pipewire-airplay-gui/backup/<zeitstempel>/` mit
+  `manifest.json` (Pfad, sha256, Art der Änderung, Unit-Zustand vorher). `--restore` schreibt genau das bitgenau
+  zurück und schaltet Units wieder ein, die vorher eingeschaltet waren.
+- Ohne `--restart-pipewire` läuft raop-discover im Haupt-PipeWire bis zum nächsten Neustart weiter, und die
+  gemerkten RAOP-Einträge von WirePlumber (`default-nodes`, `restore-stream`) bleiben stehen.
+- Mit `--restart-pipewire` (einziger Fall, in dem das Programm PipeWire neu startet, nur auf ausdrücklichen
+  Wunsch): `stop wireplumber` → Dateien bereinigen → `restart pipewire pipewire-pulse` → `start wireplumber`.
+  Ton bricht kurz ab. Danach Chrome und Claude-App neu starten; ReSpeaker ggf. in pavucontrol aus/an.
+- `--json` liefert einen Bericht mit stabilen Feldern (beschrieben in `pwairplay/services/uninstall.py`).
+
+## Bedienung
+
+> **Geplant.** Tray und Befehle gibt es noch nicht.
+
+### Tray
+- **Symbol:** grau = nichts aktiv, türkis = es spielt auf einen Lautsprecher, orange = ein Ziel ist nicht
+  erreichbar.
+- **Ziel wählen:** Symbol anklicken, Lautsprecher aus der Liste wählen. Der Ton geht ab sofort dorthin.
+- **Play/Pause:** pausiert das Programm, das gerade auf diesen Lautsprecher spielt. Ist nicht eindeutig, welches
+  Programm das ist (zum Beispiel zwei Browser-Tabs), ist der Knopf ausgegraut.
+- **Trennen:** beendet die Verbindung zum Lautsprecher sicher. Der Ton springt dabei nicht laut auf den Laptop.
+  Mittelklick auf das Symbol trennt ebenfalls.
+- **Lautstärke:** Regler im Menü oder Mausrad über dem Symbol (wo der Desktop das kann).
+- **Fenster öffnen:** zeigt Ziele, Programme, Regeln und eine Diagnose.
+
+Verschwindet ein Lautsprecher, während er spielt, pausiert pipewire-airplay-gui die Wiedergabe. Der Ton kommt dann
+nicht plötzlich aus dem Laptop.
+
+### Kommandozeile
+Zustand aller Ziele anzeigen:
+
+```bash
+airplayctl status
+```
+
+Erwartete Ausgabe (Beispiel):
+
+```
+Ziel                       Adresse            Zustand
+Onkyo TX-NR575E            192.168.1.73       bereit
+Küche                      192.168.1.77       streamt   (Firefox)
+Wohnzimmer (Weiterleitung) 192.168.1.78       bereit    Adresse repariert
+Testbox                    192.168.1.99       nicht erreichbar
+```
+
+Dasselbe maschinenlesbar, etwa für Skripte oder Panels:
+
+```bash
+airplayctl status --json
+```
+
+Erwartete Ausgabe (Ausschnitt, Beispiel):
+
+```json
+{
+  "targets": [
+    {
+      "id": "onkyo-tx-nr575e.local:5000",
+      "name": "Onkyo TX-NR575E",
+      "address": "192.168.1.73",
+      "label": "bereit"
+    }
+  ]
+}
+```
+
+Geänderte Einstellungen übernehmen. Startet nur den eigenen AirPlay-Dienst neu, nie PipeWire. Klappt es nicht,
+kehrt es zur alten Einstellung zurück:
+
+```bash
+airplayctl apply
+```
+
+Einrichten bzw. wieder entfernen:
+
+```bash
+airplayctl install
+airplayctl uninstall
+```
+
+`uninstall` entfernt nur, was pipewire-airplay-gui selbst angelegt hat. Systempakete und eigene Einstellungen in
+`~/.config/pipewire-airplay-gui/` bleiben.
+
+## Wenn es hakt
+
+### Ein Lautsprecher erscheint, aber es kommt nichts an
+Meist hat sich das Gerät mit einer unbrauchbaren Adresse gemeldet. Das passiert zum Beispiel bei Music Assistant
+in Home Assistant (meldet eine interne Docker-Adresse) oder bei Geräten, die nur eine IPv6-Adresse wie
+`fe80::…` schicken. pipewire-airplay-gui erkennt das und **repariert die Adresse automatisch** über den Rechnernamen
+des Geräts. In der Liste steht dann „Adresse repariert“.
+
+Findet es keine passende Adresse, steht dort „nicht erreichbar“. Dann im Fenster unter **Regeln** auf
+„Adresse von Hand eintragen“ gehen. Die Adresse steht meist in der App oder im Router.
+
+### Kein Ton mehr nach einem PipeWire-Neustart
+pipewire-airplay-gui startet PipeWire nie neu. Hat ein anderes Programm oder ein Update das getan, verbinden sich manche
+Programme nicht neu, vor allem Chrome und Electron-Apps. Sie haben dann auf keinem Ausgang Ton.
+
+Lösung: das betroffene Programm neu starten. Geplant ist außerdem der Knopf **„Kein Ton? Reparieren“**, der nur
+den Audio-Teil des betroffenen Programms neu startet (nicht in der Store-Variante).
+
+### Das Mikrofon ist nach einem PipeWire-Neustart stumm
+Manche USB-Mikrofone liefern danach nichts mehr, obwohl sie aktiv und nicht stummgeschaltet sind. Lösung: das
+Profil der Karte einmal aus- und wieder einschalten. Am einfachsten in `pavucontrol`, Reiter *Konfiguration*:
+Profil auf „Aus“ und dann zurück.
+
+Im Terminal geht es so. Zuerst den Namen der Karte suchen:
+
+```bash
+pactl list cards short
+```
+
+Erwartete Ausgabe (Beispiel):
+
+```
+52  alsa_card.usb-Mein_Mikrofon-00  alsa
+```
+
+Dann aus- und wieder einschalten (das zweite Profil ist das, was vorher aktiv war):
+
+```bash
+pactl set-card-profile alsa_card.usb-Mein_Mikrofon-00 off
+pactl set-card-profile alsa_card.usb-Mein_Mikrofon-00 output:analog-stereo+input:mono-fallback
+```
+
+### Ton stottert oder bricht ab (Firewall)
+Der Lautsprecher schickt Zeitsignale per UDP an den Rechner zurück. Eine Firewall wie UFW kann diese verwerfen.
+Dann UDP aus dem eigenen Heimnetz erlauben, zum Beispiel:
+
+```bash
+sudo ufw allow from 192.168.1.0/24 proto udp
+```
+
+Erwartete Ausgabe:
+
+```
+Rule added
+```
+
+`192.168.1.0/24` durch das eigene Netz ersetzen.
+
+### Der Ton kommt etwa 2 Sekunden zu spät
+Das ist bei AirPlay normal. Für Musik spielt es keine Rolle. Videos sind dadurch nicht lippensynchron.
+
+## Wie es funktioniert
+pipewire-airplay-gui startet einen **eigenen kleinen PipeWire-Prozess** nur für AirPlay. Dieser sucht die Lautsprecher im
+Netz und legt sie als Ausgänge im normalen Audiosystem an. Muss etwas neu geladen werden, startet nur dieser
+Prozess neu. Das Haupt-PipeWire mit Browser, Videocall und Mikrofon bleibt unberührt. Meldet sich ein Gerät mit
+einer Adresse, die nicht im eigenen Netz liegt, fragt pipewire-airplay-gui den **Rechnernamen** des Geräts per mDNS ab und
+nimmt die erste Adresse, die wirklich erreichbar ist. Tray und `airplayctl` nutzen dafür dieselbe Bibliothek und
+zeigen deshalb immer denselben Zustand.
+
+## Lizenz
+Noch offen.
+
+---
+
+**Hinweis für Maintainer:** `pipewire-airplay-gui` und `airplayctl` sind Arbeitstitel. „AirPlay“ ist eine Marke von
+Apple. Vor einer Veröffentlichung in Paketquellen oder Stores den Namen prüfen und gegebenenfalls ändern
+(siehe Backlog „Name / Marke“). Platzhalter wie `<name>` (PPA, COPR) und `<app-id>` (Flathub) sind dann ebenfalls
+festzulegen.

@@ -24,7 +24,7 @@ Das Skript liegt eine Ebene höher im Projektordner. Es legt eine Einstellungsda
 AirPlay-Geräte im Netz als Ausgänge anbietet und kaputte Docker-Adressen herausfiltert.
 
 ```bash
-cd ~/BashScripts/claudeProjects/musicAssistantStreamToByAirPLay
+cd ~/BashScripts/claudeProjects/musicAssistantStreamToByAirPLay   # liegt in BashScripts, nicht in diesem Repo
 ./setup-airplay.sh --check     # nur prüfen, ändert nichts
 ./setup-airplay.sh             # einrichten, fragt vor dem PipeWire-Neustart
 ```
@@ -41,7 +41,7 @@ Für Tests und zum Mitverfolgen. Installiert nur für deinen Benutzer, nichts sy
 
 ```bash
 pipx install --editable --system-site-packages \
-  ~/BashScripts/claudeProjects/musicAssistantStreamToByAirPLay/pipewire-airplay-gui
+  ~/git/pipewire-airplay-gui
 ```
 
 `--system-site-packages` ist nötig, damit `airplayctl` die Python-GObject-Bibliothek des Systems benutzt.

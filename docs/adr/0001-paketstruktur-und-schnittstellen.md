@@ -3,7 +3,7 @@
 - **Status:** vorgeschlagen (Architekt, 2026-12-05, S1-2, überarbeitet S1-2b auf Konzept 2.1, Nachträge S1-2c:
   Avahi Server2, Importregeln, Issue-Codes, Exit-Codes, Wiedererkennung, Adressprüfung, Besitz, Textausgabe)
 - **Bezug:** KONZEPT-GUI.md Abschnitt 0, 0a (Punkte 1–5, 8, 12, 14), 2, 3, 4, 7 · Fixtures
-  `pipewire-airplay-gui/tests/fixtures/` (S1-1) · Gerüst S1-3 (`pipewire-airplay-gui/pyproject.toml`) · ADR-0002 bis -0004
+  `tests/fixtures/` (S1-1) · Gerüst S1-3 (`pyproject.toml`) · ADR-0002 bis -0004
 
 ## Kontext
 Tray-Programm (`pipewire-airplay-gui`) und Kommandozeile (`airplayctl`) nutzen dieselbe Bibliothek, Importpaket
@@ -39,7 +39,7 @@ Fakten vom Laptop (Fixtures 16:20 und lesende Prüfung 2026-12-05):
 
 ### 1. Layout (Gerüst S1-3 übernommen, ergänzt)
 ```
-pipewire-airplay-gui/                   # Repo, Dist-Paket, Tray-Programm
+                   # Repo, Dist-Paket, Tray-Programm
   pyproject.toml                        # Python >= 3.10, pip-Abhängigkeit nur PyYAML; gi kommt aus der Distribution
   src/pwairplay/
     __init__.py                         # __version__
@@ -342,7 +342,7 @@ mindestens eine gemeldete IPv4 verworfen wurde; `unusable`, wenn nichts Gültige
 **Wichtig (0a.2):** auch bei `ok` steht `used` immer in der Regel (ADR-0002); `repaired` ist nur noch Anzeige.
 
 **Erreichbarkeit `probe` (0a.4):** TCP auf `used:port`, dann `OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nUser-Agent:
-pipewire-airplay-gui/<v>\r\n\r\n`, erste Antwortzeile lesen. `200` → `reachable`; `401/403` → `auth`; `453`
+<v>\r\n\r\n`, erste Antwortzeile lesen. `200` → `reachable`; `401/403` → `auth`; `453`
 oder anderer Code, den Test 15 als „belegt“ ausweist → `busy`; Verbindung ok, aber keine RTSP-Zeile in 1,5 s →
 `no_rtsp`; Verbindung abgelehnt/Zeitlimit → `unreachable`. Prüfungen parallel (`gather`), nur für sichtbare Ziele,
 höchstens alle 30 s je Ziel (OPTIONS auf ein Gerät, das gerade spielt, soll selten sein).

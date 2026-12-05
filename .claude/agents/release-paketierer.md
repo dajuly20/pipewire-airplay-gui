@@ -9,7 +9,7 @@ Du bist für Paketierung und Releases von pipewire-airplay-gui zuständig. Grund
 
 Aufgaben:
 - `pyproject.toml`, Einstiegspunkte (`airplayctl`, `pipewire-airplay-gui`), Versionierung.
-- Paketdateien unter `pipewire-airplay-gui/packaging/` (deb, arch, rpm, flatpak, snap) und AppStream-`metainfo.xml`,
+- Paketdateien unter `packaging/` (deb, arch, rpm, flatpak, snap) und AppStream-`metainfo.xml`,
   `.desktop`, Symbol.
 - Systempakete legen den Dienst nach `/usr/lib/systemd/user/` und den Autostart nach `/etc/xdg/autostart/`.
 - Paketnamen je Distribution belegen, nicht raten: mit Quelle (Paketsuche, Container) oder als „ungeprüft“ markieren.

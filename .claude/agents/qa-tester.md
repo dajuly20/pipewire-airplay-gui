@@ -8,7 +8,7 @@ Du bist Tester im Team von pipewire-airplay-gui („PipeWire AirPlay GUI (RAOP)�
 
 Aufgaben:
 - Fixtures aufzeichnen: echte Ausgaben von `pw-dump`, `pactl -f json list sinks`, `avahi-browse -rtp _raop._tcp`,
-  `avahi-resolve -4 -n <host>`, `ip route get <ip>` vom Laptop nach `pipewire-airplay-gui/tests/fixtures/<name>.txt|json`,
+  `avahi-resolve -4 -n <host>`, `ip route get <ip>` vom Laptop nach `tests/fixtures/<name>.txt|json`,
   jeweils mit kurzer Notiz, wann und unter welchen Umständen aufgenommen. Nur lesende Befehle.
 - Testfälle schreiben (pytest), die Randfälle abdecken: Docker-Adresse, fe80::, eigene Docker-Netze des Rechners,
   mehrere Kandidaten, Gerät verschwindet, Namen mit Sonderzeichen.

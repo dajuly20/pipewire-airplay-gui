@@ -296,6 +296,6 @@ sofern das Repository AppStream-Daten mitliefert (bei PPAs zu prüfen).
 | 15 | Zweites Gerät spielt schon auf denselben Lautsprecher | was meldet PipeWire („belegt“)? |
 
 ## 11. Offen
-- Endgültiger Name (Vorschläge aus den Reviews: pipewire-airplay-gui/airplayctl, airpipe).
+- Endgültiger Name (Vorschläge aus den Reviews: airplayctl, airpipe).
 - Wann setup-airplay.sh und die alten Dateien nach `legacy/` wandern (Vorschlag: nach Phase 1 + Hörtest).
 - Bei Zielverlust lieber pausieren (Vorschlag) oder auf den Laptop umschalten?

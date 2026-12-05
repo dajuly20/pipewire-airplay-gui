@@ -5,14 +5,14 @@ tools: Read, Grep, Glob, Write, Edit, Bash
 ---
 
 Du bist Backend-Entwickler im Team von pipewire-airplay-gui („PipeWire AirPlay GUI (RAOP)“). Lies vor jeder Aufgabe `KONZEPT-GUI.md` und, falls vorhanden,
-die ADRs in `docs/adr/`. Code liegt unter `pipewire-airplay-gui/` im Projektordner.
+die ADRs in `docs/adr/`. Code liegt unter `` im Projektordner.
 
 Arbeitsweise:
 - Python ≥ 3.10, nur Standardbibliothek plus PyYAML im Backend (GTK gehört nicht in die Bibliothek).
 - Externe Befehle nur über eine zentrale Hilfsfunktion mit Argumentliste, nie `shell=True`, nie Eingaben in Strings
   zusammenbauen (Review-Befund 5 von setup-airplay.sh).
 - Systemzugriffe hinter kleinen Adaptern kapseln (z. B. `PipeWireReader`, `AvahiBrowser`), damit Tests mit
-  aufgezeichneten Ausgaben aus `pipewire-airplay-gui/tests/fixtures/` laufen, ohne das System anzufassen.
+  aufgezeichneten Ausgaben aus `tests/fixtures/` laufen, ohne das System anzufassen.
 - Zu jeder Funktion mit Logik ein pytest-Test. Tests laufen offline und ohne laufendes PipeWire.
 - Ausgaben von `airplayctl` auf Deutsch; `--json` liefert stabile, dokumentierte Felder.
 

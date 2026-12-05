@@ -18,6 +18,19 @@ Status: `offen` · `läuft` · `Review` · `fertig` · `blockiert`
 
 **Bis P-1–P-3 erledigt sind: keine Live-Schritte, die PipeWire neu starten.**
 
+## Sprint 2 – „Es läuft“ (gestartet 05.12.2026 abends)
+**Ziel (Julian: „Ich will, dass das läuft“):** `make install` richtet den eigenen Suchdienst ein und startet ihn
+sofort; alle AirPlay-Lautsprecher inkl. Music Assistant (repariert auf die LAN-Adresse) sind als Ausgänge da,
+leise Startlautstärke, Hörtest mit Julian bestanden. Nie ein Neustart von PipeWire/pipewire-pulse/WirePlumber.
+
+| # | Aufgabe | Rolle | Status |
+|---|---|---|---|
+| S2-1 | P-3b: Lücken in guard_argv schließen (siehe P-3b) | backend-entwickler (A) | läuft |
+| S2-2 | Phase 1: Discover-Config-Generator (stream.rules nach ADR-0002/0005, feste node.name `airplay.<id>`, raop.ip explizit, ausgeblendete nicht anlegen), eigene User-Unit, `airplayctl apply` (atomisch, Sperre, nur eigene Unit neu, Rückfall), `airplayctl check` (lesend), `airplayctl install` (check → Altlasten → Unit + Autostart-Platzhalter → enable --now → apply), uninstall kennt eigene Dateien. **Übergang:** solange das alte raop-discover im Haupt-PipeWire läuft, nur Ziele anlegen, die es nicht schon bedient (kein Duplikat); nach Rechnerstart alle. Startlautstärke ≤ 30 % | backend-entwickler (B) | läuft |
+| S2-3 | Review S2-1 + S2-2 (MUSS-Regel blockierend) | code-reviewer | offen |
+| S2-4 | Live: `make install`, Ausgänge prüfen, Hörtest **leise** (20 %) Onkyo über MA, dann Küche; Ton/Mikro der Apps bleibt ungestört (PIDs von pipewire* unverändert) | Koordinator + Julian | offen |
+| S2-5 | Doku überall (README, INSTALL, CLAUDE.md, BACKLOG) | doku-ux/Koordinator | offen |
+
 ## Sprint 1 – Fundament (geplant 2026-12-05)
 **Ziel:** Am Ende zeigt `airplayctl status --json` alle AirPlay-Ziele mit reparierter Adresse und Zustand, rein
 lesend, getestet mit echten Fixtures. Die riskanten Annahmen aus Konzept Abschnitt 10 sind live geklärt.

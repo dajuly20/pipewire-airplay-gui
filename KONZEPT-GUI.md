@@ -26,6 +26,7 @@ Mockups (Design-Canvas, privat): https://claude.ai/artifact/S1kncVRcULN2PaS4nbGM
 | Notfall-Neustart | Julian 05.12.: **nur nach ausdrücklicher Rückfrage** (Dialog mit deutlicher Warnung), nie automatisch, nie in install/uninstall/apply. Einziger erlaubter Codepfad, gekapselt und vom Test gesondert geprüft |
 | Reparatur nach fremdem Neustart | **mit Rückfrage** per Benachrichtigung („Ton in Chrome und Claude getrennt – jetzt reparieren?“) |
 | Linger | bleibt an; Umstieg wirkt nach dem nächsten Rechnerstart, bis dahin laufen die alten Ausgänge ohne Duplikate weiter |
+| **Automatisch starten** | Julian 05.12.: Nach der Installation **läuft es sofort** (Suchdienst + Tray, ohne Ab-/Anmelden) und startet **bei jeder Anmeldung** von selbst. pipx: `airplayctl install` macht `systemctl --user enable --now` für den **eigenen** Dienst (kein PipeWire-Neustart) und startet den Tray losgelöst; Autostart über `~/.config/autostart/`. Pakete (.deb/.rpm/AUR): Dienst global aktiviert (`/usr/lib/systemd/user`, `dh_installsystemduser`), Tray über `/etc/xdg/autostart/`; ob der laufenden Sitzung sofort gestartet werden kann, klärt der release-paketierer, sonst startet der Tray beim ersten Aufruf aus dem Menü und richtet den Rest ein. Flatpak/Snap: beim ersten Start Autostart über das Background-Portal anfragen. |
 | Tray | **A auf Cinnamon** (XApp-Statussymbol, eigenes Popup mit Reglern), **B überall sonst** (AppIndicator-Textmenü mit Symbolen, ohne Lauter/Leiser); ohne Tray-Host öffnet das Fenster |
 
 ## 0a. Änderungen 2.1 (Review Claude 2026-12-05, am Laptop nachgeprüft)

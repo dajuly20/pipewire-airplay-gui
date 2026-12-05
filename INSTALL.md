@@ -125,7 +125,7 @@ airplayctl check      # prüft alles, ändert nichts (PipeWire, Avahi, Module, F
 airplayctl install    # richtet Suchdienst und Tray ein, schaltet eine alte Einrichtung ab
 ```
 
-`airplayctl install` startet PipeWire nicht neu. Nur wenn noch eine alte Einrichtung im Haupt-PipeWire aktiv ist,
+`airplayctl install` startet PipeWire nicht neu. Danach **läuft alles sofort** (Suchdienst und Tray, ohne Ab- und Anmelden) und startet bei jeder Anmeldung von selbst. Nur wenn noch eine alte Einrichtung im Haupt-PipeWire aktiv ist,
 fragt es einmal, ob es jetzt neu starten soll oder ob das bei der nächsten Anmeldung passieren soll.
 
 ### B3. Benutzen

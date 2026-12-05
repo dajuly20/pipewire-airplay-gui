@@ -39,13 +39,15 @@ Mockups: Design-Canvas https://claude.ai/artifact/S1kncVRcULN2PaS4nbGMHT (Seite 
 - **Koordinator (Scrum Master + Tech Lead):** die Hauptsitzung. Plant Sprints in `BACKLOG.md`, verteilt Aufgaben an
   die Subagents, prüft Ergebnisse, führt Live-Schritte am Laptop mit Julian durch, committet.
 - **Team** (`.claude/agents/`): `architekt`, `backend-entwickler`, `gui-entwickler`, `qa-tester`,
-  `code-reviewer`, `release-paketierer`, `doku-ux`.
+  `code-reviewer`, `release-paketierer`, `doku-ux`, `grafik-designer`.
 - Unabhängige Aufgaben parallel an Subagents geben; jedem Auftrag Ziel, Dateien, Grenzen und „fertig heißt“ mitgeben.
 
 **Definition of Done (je Aufgabe)**
 1. Umgesetzt wie im Konzept/ADR; Abweichungen begründet.
 2. `pytest -q` grün, neue Logik hat Tests (offline, mit Fixtures).
-3. `code-reviewer` hat den Diff geprüft, blockierende Befunde sind behoben.
+3. Bei GUI-Änderungen hat `grafik-designer` mit den Mockups verglichen (erst grobe Struktur: Bereiche, Tabellen,
+   Spalten; dann Optik) und der `gui-entwickler` die Befunde umgesetzt. Danach hat `code-reviewer` den Diff
+   geprüft, blockierende Befunde sind behoben.
 4. Texte von `doku-ux` geprüft, wenn Nutzer sie sehen.
 5. Koordinator hat das Ergebnis selbst angesehen; erst dann Commit.
 

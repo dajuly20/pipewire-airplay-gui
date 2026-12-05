@@ -697,3 +697,8 @@ kann der Ton also kurz aus einem anderen Lautsprecher kommen → „Schutz bei V
 - Fehler: Übergangsmodus nahm Onkyo direkt, Küche, Sony direkt aus (gemerkte `legacy_served` aus state.json), obwohl
   uninstall deren alte Ausgänge entfernt hatte → Ziele fehlten ganz. Fix: nur *aktuelle* Ausgänge des alten Moduls zählen.
 - Danach `airplayctl apply --yes`: 6 Ausgänge `airplay.*` (Onkyo, Küche, Sony direkt + Onkyo/Sony/Lars über MA), je 30 %.
+
+### 2026-12-05 20:32 – make uninstall mit neuem Code (Julian)
+- Alles weg: Tray beendet, Suchdienst inaktiv, Autostart entfernt, `airplayctl` deinstalliert, keine `airplay.*`/`raop_sink.*`
+  mehr im Mixer (Julian bestätigt). Sicherung `backup/20261205-203240`.
+- PipeWire-PIDs unverändert (1103412/1103415/1103414), Laptop-Ausgang spielt weiter.

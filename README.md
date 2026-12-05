@@ -1,49 +1,111 @@
 # PC → WG-Lautsprecher per AirPlay (PipeWire RAOP)
 
-Host: julian-Precision-7560-3000 (Linux Mint 22.3, PipeWire 1.0.5)
+Host: julian-Precision-7560-3000 (Linux Mint 22.3, PipeWire 1.0.5) · Stand: 2026-12-05
 
-## Einrichtung
-`raop-discover.conf` nach `~/.config/pipewire/pipewire.conf.d/` kopieren, dann:
+## Kurzfassung
+- Laptop-Ton geht per AirPlay auf alle WG-Lautsprecher, Auswahl im Sound-Menü oder in `pavucontrol`.
+- **Standard-Ausgang:** „Music Assistant (Onkyo, via LAN)“ → Stream läuft über Music Assistant zum Onkyo.
+- Alternativ direkt: „Onkyo TX-NR575E“ (ohne Music Assistant).
+- **Nicht** wählen: „Onkyo … | Music Assistant“ und „sony-wohnzimmer | Music Assistant“ (automatisch
+  gefunden, falsche Docker-Adresse, es kommt nichts an → siehe unten).
 
+## Bestandteile
+| Datei (hier im Ordner) | Liegt aktiv unter | Zweck |
+|---|---|---|
+| `raop-discover.conf` | `~/.config/pipewire/pipewire.conf.d/` (Kopie) | AirPlay-Geräte im LAN automatisch als Ausgänge |
+| `raop-music-assistant.conf` | wird direkt aus diesem Ordner gelesen | fester Ausgang zum Music-Assistant-Eingang über LAN-IP |
+| `raop-music-assistant.service` | `~/.config/systemd/user/` (Kopie) | startet den festen Ausgang automatisch mit PipeWire |
+
+Voraussetzung: `avahi-daemon` läuft (findet die Empfänger per mDNS). Die RAOP-Module sind bei
+Mint/Ubuntu schon dabei.
+
+## Einrichtung (neuer Rechner / neu aufsetzen)
+    D=~/BashScripts/claudeProjects/musicAssistantStreamToByAirPLay
+    mkdir -p ~/.config/pipewire/pipewire.conf.d ~/.config/systemd/user
+    cp $D/raop-discover.conf ~/.config/pipewire/pipewire.conf.d/
+    cp $D/raop-music-assistant.service ~/.config/systemd/user/
+    systemctl --user daemon-reload
+    systemctl --user enable raop-music-assistant.service
     systemctl --user restart pipewire pipewire-pulse wireplumber
     pactl list short sinks | grep raop
 
-Voraussetzung: `avahi-daemon` läuft (findet die Empfänger per mDNS). Das Modul
-`libpipewire-module-raop-discover` ist bei Mint/Ubuntu schon dabei.
+**Achtung:** Der PipeWire-Neustart trennt laufende Programme vom Sound (siehe Stolpersteine) – danach
+Chrome und Claude-Desktop neu starten.
 
-## Gefundene Ausgänge (Stand 2026-12-05)
-| Sink | Gerät |
-|---|---|
-| raop_sink.pi4remoteAudioSink… 192.168.188.77 | Küche (pi4, shairport) |
-| raop_sink.Onkyo-TX-NR575E… 192.168.188.173 | Onkyo-Receiver direkt |
-| raop_sink.sony-wohnzimmer… 192.168.188.70 | Sony Wohnzimmer |
-| raop_sink.d5369777-music-assistant… 172.30.32.1 | Music-Assistant-Weiterleitung zum Onkyo (Docker-IP, vom PC aus evtl. nicht erreichbar) |
+## Ausgänge
+| Ausgang (Anzeige) | Sink | Ziel | Geht? |
+|---|---|---|---|
+| Music Assistant (Onkyo, via LAN) | `raop_sink.music-assistant.lan` | MA-Eingang 192.168.188.178:7331 → Onkyo | ✅ Standard |
+| Onkyo TX-NR575E | `raop_sink.Onkyo-TX-NR575E…192.168.188.173.5000` | Onkyo direkt | ✅ getestet |
+| pi4remoteAudioSink / Küche | `raop_sink.pi4remoteAudioSink…192.168.188.77.7000` | Küche (pi4, shairport) | technisch ok, kein Hörtest |
+| sony-wohnzimmer | `raop_sink.sony-wohnzimmer…192.168.188.70.1064` | Sony Wohnzimmer direkt | nicht getestet |
+| Onkyo … \| Music Assistant | `raop_sink.d5369777-music-assistant…172.30.32.1.7331` | MA, aber Docker-IP | ❌ |
+| sony-wohnzimmer \| Music Assistant | `raop_sink.d5369777-music-assistant…172.30.32.1.7607` | MA, aber Docker-IP | ❌ |
 
 ## Benutzen
-Im Lautstärke-/Sound-Menü (Cinnamon) oder `pavucontrol` den Ausgang wählen, oder:
+- **Sound-Menü** (Cinnamon): Ausgang wählen.
+- **`pavucontrol`** („PulseAudio-Lautstärkeregler“): Reiter *Wiedergabe* = Ausgang pro Programm
+  (z. B. nur Chrome auf den Onkyo), Reiter *Ausgabegeräte* = Pegelanzeige, ob überhaupt Ton rausgeht.
+- **`qpwgraph`** (Flatpak): alle Verbindungen als Kabel-Diagramm, gut zur Fehlersuche.
+- Terminal:
 
-    # Standard seit 2026-12-05: Onkyo
-    pactl set-default-sink raop_sink.Onkyo-TX-NR575E-E6C195.local.192.168.188.173.5000
+      pactl set-default-sink raop_sink.music-assistant.lan
 
 Latenz ca. 2 s (AirPlay-typisch) – für Musik ok, für Videos nicht lippensynchron.
 
+## Warum „… | Music Assistant“ eine Docker-IP hat
+„Onkyo | Music Assistant“ ist nicht der Onkyo, sondern ein AirPlay-Eingang von Music Assistant, der
+alles an den Onkyo weitergibt. Music Assistant läuft als Add-on in Home Assistant OS, also in Docker.
+Der HA-Rechner hat dadurch zwei Adressen: 192.168.188.178 (WG-LAN) und 172.30.32.1 (internes
+Docker-Netz `hassio`). Music Assistant meldet seinen Eingang per mDNS mit **beiden** Adressen. Der Laptop
+hängt doppelt im LAN (Dock-Kabel + WLAN); über das Kabel kam die Meldung mit der Docker-Adresse zuerst,
+und PipeWire hat diese genommen. Die ist von außen nicht erreichbar → es kommt nichts an.
+
+Lösung: `raop-music-assistant.conf` trägt die LAN-IP fest ein und läuft als eigener kleiner
+PipeWire-Prozess (Dienst `raop-music-assistant.service`, hängt an `pipewire.service`):
+
+    systemctl --user status raop-music-assistant
+
+Port 7331 ist fest eingetragen. Vergibt Music Assistant mal einen anderen Port, in der .conf anpassen:
+
+    avahi-browse -rt _raop._tcp | grep -A4 'Music Assistant'
+
+Für „sony-wohnzimmer | Music Assistant“ (Port 7607) bei Bedarf genauso einen zweiten Block anlegen.
+Offen: ob man in Music Assistant / HA abschalten kann, dass die Docker-Adresse gemeldet wird.
+
 ## Bekannte Stolpersteine
-- UFW ist aktiv. Falls Ton stottert/abbricht: der Empfänger schickt Timing-Pakete
-  per UDP an den PC zurück, die UFW evtl. verwirft. Dann UDP aus 192.168.188.0/24 erlauben.
-- Getestet: Stream an Küche geht in RUNNING, keine RAOP-Fehler im Log. Hörtest steht noch aus.
-- **Nach jedem PipeWire-Neustart haben Chrome und die Claude-Desktop-App keinen Ton/kein Mikro mehr** (kein Pegel, auf keinem Ausgang). Chrome
-  verbindet sich nicht neu. Lösung: Chrome neu starten, oder nur den Audio-Dienst beenden:
-  `pkill -f '^/opt/google/chrome/chrome --type=utility --utility-sub-type=audio'`, danach Pause/Play. Claude-Desktop genauso: `pkill -f '^/usr/lib/claude-desktop/claude-desktop --type=utility --utility-sub-type=audio'`.
-- **„Onkyo … | Music Assistant“ (automatisch gefunden) geht nicht:** PipeWire nimmt die Docker-Adresse
-  172.30.32.1. Erreichbar ist der AirPlay-Eingang von Music Assistant nur über die LAN-IP des
-  HA-Rechners (192.168.188.178:7331). Lösung: `raop-music-assistant.conf` als eigener kleiner
-  PipeWire-Prozess → Ausgang **„Music Assistant (Onkyo, via LAN)“**. Startet automatisch per
-  User-Dienst `raop-music-assistant.service` (Kopie in `~/.config/systemd/user/`, hängt an pipewire.service):
-  `systemctl --user status raop-music-assistant`. Port 7331 ist fest eingetragen – vergibt Music Assistant
-  mal einen anderen Port, in der .conf anpassen (`avahi-browse -rt _raop._tcp | grep -A3 Music`).
-  Music Assistant bietet genauso „sony-wohnzimmer | Music Assistant“ auf Port 7607 an (gleiches Problem).
-  Getestet 2026-12-05: Stream kommt in Music Assistant an.
-- **ReSpeaker-Mikro liefert nach dem Neustart 0 Samples** (Mikro „tot“, obwohl RUNNING/nicht stumm).
-  Lösung: Karten-Profil einmal aus- und wieder einschalten:
-  `pactl set-card-profile alsa_card.usb-SEEED_ReSpeaker_4_Mic_Array__UAC1.0_-00 off` und dann
-  `… output:analog-stereo+input:mono-fallback` (oder in pavucontrol → Konfiguration).
+- **Nach jedem PipeWire-Neustart haben Chrome und die Claude-Desktop-App keinen Ton / kein Mikro mehr**
+  (kein Pegel, auf keinem Ausgang) – sie verbinden sich nicht neu. Lösung: App neu starten, oder nur
+  deren Audio-Dienst beenden (startet beim nächsten Abspielen/Aufnehmen neu):
+
+      pkill -f '^/opt/google/chrome/chrome --type=utility --utility-sub-type=audio'
+      pkill -f '^/usr/lib/claude-desktop/claude-desktop --type=utility --utility-sub-type=audio'
+
+- **ReSpeaker-Mikro liefert nach dem Neustart 0 Samples** („tot“, obwohl aktiv und nicht stumm).
+  Lösung: Karten-Profil aus- und wieder einschalten (oder pavucontrol → *Konfiguration*):
+
+      pactl set-card-profile alsa_card.usb-SEEED_ReSpeaker_4_Mic_Array__UAC1.0_-00 off
+      pactl set-card-profile alsa_card.usb-SEEED_ReSpeaker_4_Mic_Array__UAC1.0_-00 output:analog-stereo+input:mono-fallback
+
+- **UFW ist aktiv.** Falls Ton stottert/abbricht: der Empfänger schickt Timing-Pakete per UDP zurück,
+  die UFW evtl. verwirft. Dann UDP aus 192.168.188.0/24 erlauben. (Bisher kein Problem aufgetreten.)
+
+## Vom Handy (Android) – für alle in der WG
+Ziel: Music Assistant als zentrale Stelle, die an alle Lautsprecher verteilt. Chromecast hilft
+dabei nicht (nur der Onkyo kann es, Music Assistant empfängt kein Chromecast).
+
+Stand MA 2.10.15 (2026-12-05), installierte Plugins: AirPlay Receiver, **AriaCast Receiver**,
+Sendspin Source, Home Assistant, Party, Music Quiz, Endless Mix, Smart Playlists, Library
+Recommendations. **Spotify Connect ist nicht installiert.**
+
+1. **AriaCast** (MA-Plugin „AriaCast Receiver“ ✅ installiert + Android-App AriaCast): schickt den
+   Handy-Ton an Music Assistant, das ihn auf einen beliebigen Lautsprecher legt. Plugin ist ALPHA.
+   Mit dem Handy noch nicht getestet. https://airplr.github.io/ariacast
+2. **Spotify Connect** (MA-Plugin, ❌ noch nicht installiert – „Plugin hinzufügen“): Die MA-Lautsprecher
+   erscheinen in der Spotify-App jedes Handys. Keine Zusatz-App, braucht Spotify Premium.
+3. **AirMusic** (Play Store): echtes AirPlay vom Handy an die MA-Eingänge oder direkt an die Geräte.
+   Ohne Root nur Ton von Apps, die Mitschneiden erlauben. Gratis-Version eingeschränkt, Pro werbefrei.
+4. **Lampan** (F-Droid, Open Source): AirPlay-Sender ohne Werbung. Gleiche Android-Einschränkung,
+   mit shairport-sync / MA nicht getestet.
+
+Am Onkyo selbst geht zusätzlich Chromecast (Cast-Symbol in der App).

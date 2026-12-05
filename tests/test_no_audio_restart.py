@@ -241,6 +241,7 @@ def text_files() -> Iterator[Path]:
                 p.is_file()
                 and p != EMERGENCY
                 and "__pycache__" not in p.parts
+                and not any(part.endswith(".egg-info") for part in p.parts)
                 and p.suffix not in (".pyc", ".mo")
             ):
                 yield p

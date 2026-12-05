@@ -12,25 +12,29 @@ Host: julian-Precision-7560-3000 (Linux Mint 22.3, PipeWire 1.0.5) · Stand: 202
 ## Bestandteile
 | Datei (hier im Ordner) | Liegt aktiv unter | Zweck |
 |---|---|---|
+| `setup-airplay.sh` | – | richtet alles ein / prüft den Stand (siehe unten) |
 | `raop-discover.conf` | `~/.config/pipewire/pipewire.conf.d/` (Kopie) | AirPlay-Geräte im LAN automatisch als Ausgänge |
-| `raop-music-assistant.conf` | wird direkt aus diesem Ordner gelesen | fester Ausgang zum Music-Assistant-Eingang über LAN-IP |
+| `raop-music-assistant.conf` | `~/.config/pipewire/` (vom Skript erzeugt, mit erkannter IP/Port) | Vorlage für festen Ausgang zum Music-Assistant-Eingang über LAN-IP |
 | `raop-music-assistant.service` | `~/.config/systemd/user/` (Kopie) | startet den festen Ausgang automatisch mit PipeWire |
 
-Voraussetzung: `avahi-daemon` läuft (findet die Empfänger per mDNS). Die RAOP-Module sind bei
-Mint/Ubuntu schon dabei.
-
 ## Einrichtung (neuer Rechner / neu aufsetzen)
-    D=~/BashScripts/claudeProjects/musicAssistantStreamToByAirPLay
-    mkdir -p ~/.config/pipewire/pipewire.conf.d ~/.config/systemd/user
-    cp $D/raop-discover.conf ~/.config/pipewire/pipewire.conf.d/
-    cp $D/raop-music-assistant.service ~/.config/systemd/user/
-    systemctl --user daemon-reload
-    systemctl --user enable raop-music-assistant.service
-    systemctl --user restart pipewire pipewire-pulse wireplumber
-    pactl list short sinks | grep raop
+    ~/BashScripts/claudeProjects/musicAssistantStreamToByAirPLay/setup-airplay.sh
 
-**Achtung:** Der PipeWire-Neustart trennt laufende Programme vom Sound (siehe Stolpersteine) – danach
-Chrome und Claude-Desktop neu starten.
+Das Skript prüft die Voraussetzungen (zeigt bei fehlenden Paketen den `apt`-Befehl), sucht Port und
+LAN-Adresse von Music Assistant selbst im Netz, kopiert die Dateien, richtet den Dienst ein und fragt
+vor dem PipeWire-Neustart. Kein sudo nötig. Mehrfach ausführen schadet nicht.
+
+| Option | Wirkung |
+|---|---|
+| `--check` | nur prüfen, nichts ändern |
+| `--yes` | ohne Rückfragen |
+| `--no-restart` | PipeWire nicht neu starten |
+| `--ma-host IP --ma-port PORT` | Music-Assistant-Eingang von Hand vorgeben |
+| `--no-ma` | nur AirPlay-Geräte, ohne festen Music-Assistant-Ausgang |
+
+**Achtung:** Ein PipeWire-Neustart trennt laufende Programme vom Sound (siehe Stolpersteine) – danach
+Chrome und Claude-Desktop neu starten. Das Skript startet PipeWire nur neu, wenn `raop-discover.conf`
+neu ist.
 
 ## Ausgänge
 | Ausgang (Anzeige) | Sink | Ziel | Geht? |
@@ -66,7 +70,7 @@ PipeWire-Prozess (Dienst `raop-music-assistant.service`, hängt an `pipewire.ser
 
     systemctl --user status raop-music-assistant
 
-Port 7331 ist fest eingetragen. Vergibt Music Assistant mal einen anderen Port, in der .conf anpassen:
+Vergibt Music Assistant einen anderen Port: `setup-airplay.sh` erneut laufen lassen (erkennt ihn selbst). Von Hand nachschauen:
 
     avahi-browse -rt _raop._tcp | grep -A4 'Music Assistant'
 

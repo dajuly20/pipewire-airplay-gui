@@ -691,3 +691,9 @@ kann der Ton also kurz aus einem anderen Lautsprecher kommen → „Schutz bei V
   192.168.188.70:1064 blieb offen.
 - Folge (Julian: „Das soll beim Uninstall weg sein“): uninstall zerstört die RAOP-Nodes des Haupt-Daemons (geprüft,
   mit Grant auf genau diese IDs), ADR-0006 ergänzt. Live-Wiederholung mit dem neuen Code offen.
+
+### 2026-12-05 ~20:35 – make install nach uninstall (Koordinator, Julians OK)
+- `make install` rc ok, Tray startet sofort (rote Note), Suchdienst läuft; PipeWire-PIDs unverändert.
+- Fehler: Übergangsmodus nahm Onkyo direkt, Küche, Sony direkt aus (gemerkte `legacy_served` aus state.json), obwohl
+  uninstall deren alte Ausgänge entfernt hatte → Ziele fehlten ganz. Fix: nur *aktuelle* Ausgänge des alten Moduls zählen.
+- Danach `airplayctl apply --yes`: 6 Ausgänge `airplay.*` (Onkyo, Küche, Sony direkt + Onkyo/Sony/Lars über MA), je 30 %.

@@ -351,15 +351,16 @@ def test_transition_skips_legacy_targets_without_duplicates(tmp_path: Path) -> N
     )
 
 
-def test_legacy_is_sticky_while_module_runs(tmp_path: Path) -> None:
-    """Küche gerade im Standby (kein alter Ausgang): bleibt trotzdem ausgenommen, solange das Modul läuft."""
+def test_legacy_only_counts_live_outputs(tmp_path: Path) -> None:
+    """Kein alter Ausgang mehr für Küche (z. B. von uninstall entfernt, Modul-Leiche): gemerkter Eintrag zählt
+    nicht, Küche bekommt einen eigenen Ausgang (Live-Befund 05.12.: sonst fehlte das Ziel ganz)."""
     _ctx, rep = report_for(tmp_path, main_discover=True, keep_legacy={"sony-wohnzimmer.local"})
     state = ProgramState(
         legacy_served=(LegacyServed("E45F01642431@Küche", "pi4remoteAudioSink.local", 7000),)
     )
     legacy = legacy_served(rep, state)
     plan = plan_rules(candidates_from_report(rep, legacy), transition=True)
-    assert "kueche" not in {c.id for c in plan.targets}
+    assert "kueche" in {c.id for c in plan.targets}
     # Ohne Altlast-Modul zählt der gemerkte Eintrag nicht mehr.
     _ctx2, rep2 = report_for(tmp_path, main_discover=False, keep_legacy=set())
     assert legacy_served(rep2, state) == ()

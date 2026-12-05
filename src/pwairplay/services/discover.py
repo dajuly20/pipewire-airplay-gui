@@ -215,13 +215,14 @@ def _is_ipv4(ip: str | None) -> bool:
 
 
 def legacy_served(report: StatusReport, state: ProgramState) -> tuple[LegacyServed, ...]:
-    """Vom alten raop-discover im Haupt-PipeWire bediente Ziele: aktuelle Ausgänge (Besitzer ``legacy-main``)
-    plus die gemerkten (``state.json``), solange das alte Modul läuft. Ohne Altlast: leer."""
+    """Vom alten raop-discover im Haupt-PipeWire bediente Ziele: nur die, für die es *jetzt* einen Ausgang
+    (Besitzer ``legacy-main``) gibt. Gemerkte Einträge aus ``state.json`` zählen nicht mehr: hat ``uninstall``
+    die alten Ausgänge entfernt (Modul-Leiche, Live-Befund 05.12.), fehlten diese Ziele sonst ganz. Legt das
+    alte Modul später wieder einen an, entsteht bis zum Rechnerstart höchstens ein Duplikat. Ohne Altlast: leer."""
+    del state  # bewusst ungenutzt (siehe oben)
     if not report.discover.legacy_main_discover:
         return ()
     found: dict[tuple[str, str, int], LegacyServed] = {}
-    for x in state.legacy_served:
-        found[(x.service_name, x.hostname.casefold(), x.port)] = x
     for t in report.targets:
         if t.service_name and t.hostname and any(o.owner == OutputOwner.LEGACY_MAIN for o in t.outputs):
             found[(t.service_name, t.hostname.casefold(), t.port)] = LegacyServed(

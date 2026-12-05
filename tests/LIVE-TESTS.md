@@ -675,3 +675,19 @@ kann der Ton also kurz aus einem anderen Lautsprecher kommen → „Schutz bei V
 - 19:47:31 Testton: Verbindung steht, MA startet aber nicht (2 s nach Ende der alten Sitzung).
 - 19:48:13 Testton: MA „Playback started“ → „Streaming to Onkyo via RAOP“; **Julian hört den Ton.** Standardausgang zurück.
 - PipeWire-PIDs unverändert, kein Neustart. Folgepunkt S2-7 im BACKLOG.
+
+### 2026-12-05 20:16 – `airplayctl uninstall --yes --force` (S2-9, Julian)
+- PipeWire-, pipewire-pulse-, WirePlumber-PIDs unverändert (kein Neustart). Tray, Suchdienst, Autostart,
+  discover.conf entfernt; Standardausgang vorher auf `alsa_output.pci-…`, Chrome dorthin gewandert.
+- **Befund:** `pw-cli destroy` auf die Modul-IDs 29 (raop-discover) und 39/46/51 (raop-sink) lief mit Exit 0, aber
+  **ohne Wirkung**: Module und Ausgänge raop_sink.Onkyo (48), pi4 (50), sony (53) blieben. `pw-cli info 29`:
+  Rechte `r--m-` (Modul-Objekte für Clients nicht zerstörbar); Nodes 48 und interne Clients 47: `rwxm-`.
+  uninstall meldete fälschlich „[erledigt] entladen“ → behoben (neu lesen; „[nicht möglich]“, Rechte schon im
+  Probelauf).
+
+### 2026-12-05 20:2x – `pw-cli destroy` auf die raop_sink-Nodes (Koordinator von Hand)
+- Nodes 48/50/53 des Haupt-Daemons zerstört: Ausgänge sofort weg, PipeWire-PIDs unverändert, Standard blieb lokal.
+- Modul-Objekte 39/46/51 und raop-discover 29 bleiben bis zum nächsten Start (`r--m-`); eine TCP-Verbindung zu Sony
+  192.168.188.70:1064 blieb offen.
+- Folge (Julian: „Das soll beim Uninstall weg sein“): uninstall zerstört die RAOP-Nodes des Haupt-Daemons (geprüft,
+  mit Grant auf genau diese IDs), ADR-0006 ergänzt. Live-Wiederholung mit dem neuen Code offen.

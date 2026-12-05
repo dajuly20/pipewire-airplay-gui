@@ -349,13 +349,16 @@ class RaopUnloadGrant:
 
     pw_modules: frozenset[int] = frozenset()
     pulse_modules: frozenset[int] = frozenset()
+    #: IDs von RAOP-Ausgängen (Node ``raop_sink.*``, Audio/Sink) des Haupt-PipeWire (``pw-cli destroy <id>``).
+    #: Module sind für Clients in PipeWire 1.0.5 nicht zerstörbar (Rechte r--m-), ihre Nodes schon (rwxm-).
+    pw_nodes: frozenset[int] = frozenset()
 
 
 def _granted(args: Sequence[str], prog: str, grant: RaopUnloadGrant | None) -> bool:
     if grant is None or len(args) != 3 or not args[2].isdigit() or int(args[2]) <= 0:
         return False
     if prog == "pw-cli" and args[1] in ("destroy", "d"):
-        return int(args[2]) in grant.pw_modules
+        return int(args[2]) in grant.pw_modules or int(args[2]) in grant.pw_nodes
     if prog == "pactl" and args[1] == "unload-module":
         return int(args[2]) in grant.pulse_modules
     return False

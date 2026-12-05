@@ -491,3 +491,14 @@ def test_volume_only_for_airplay_target(tmp_path: Path) -> None:
     assert m.volume is None and m.volume_node is None
     mon.state = st
     assert mon.change_volume(1) is None  # Mausrad tut auf lokalem Ausgang nichts
+
+
+def test_tray_icons_red_note_and_distinct() -> None:
+    icon_dir = Path(T.__file__).resolve().parent.parent / "data" / "icons"
+    texts = {}
+    for st in IconState:
+        svg = (icon_dir / f"pipewire-airplay-gui-{st.value}.svg").read_text(encoding="utf-8")
+        assert svg.startswith("<svg") and "<ellipse" in svg  # Notenkopf
+        texts[st] = svg
+    assert "#e01b24" in texts[IconState.IDLE]  # Grundform: rote Note
+    assert len(set(texts.values())) == len(texts)  # jeder Zustand eigene Form

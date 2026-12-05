@@ -90,7 +90,10 @@ make uninstall
 
 Beendet den Tray, entfernt **alle AirPlay-Ausgänge** (auch anders eingerichtete: AirPlay-Module im Haupt-PipeWire
 und in pipewire-pulse werden entladen, ohne PipeWire-Neustart), die Einrichtung (mit Sicherung) und danach das
-Programm. Systemweite Configs in `/etc` oder `/usr/share` werden nur gemeldet (mit `sudo` selbst entfernen).
+Programm. Lässt PipeWire das Entladen eines Moduls nicht zu (PipeWire 1.0: Rechte `r--m-`), werden seine Ausgänge
+entfernt und das Modul selbst verschwindet erst beim nächsten Start (die Ausgabe sagt das als „[nicht möglich]“).
+Systemweite Configs in `/etc` oder `/usr/share` werden nur gemeldet (mit `sudo` selbst entfernen). Läuft gerade Ton
+über einen AirPlay-Ausgang, bricht es ab; dann `make uninstall FORCE=1`.
 Zurückholen geht mit dem Befehl, den die Ausgabe nennt (`airplayctl uninstall --restore <sicherung> --yes`); das holt
 nur Dateien zurück, die Module kommen mit dem nächsten Start bzw. `airplayctl install`.
 

@@ -19,11 +19,13 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
 from pwairplay.errors import PwairplayError  # noqa: E402
+from pwairplay.gui import icons  # noqa: E402
 from pwairplay.gui.tray import select  # noqa: E402
 from pwairplay.gui.window import StatusWindow  # noqa: E402
 from pwairplay.i18n import _  # noqa: E402
 from pwairplay.monitor.tray import (  # noqa: E402
     APP_ID,
+    IconState,
     MenuModel,
     TrayMonitor,
     build_menu,
@@ -60,6 +62,9 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
         self.monitor = TrayMonitor(live_context(), airplayctl=find_airplayctl(os.environ, sys.argv[0]))
         probe = select.probe(os.environ)
         self.variant = select.choose_variant(probe)
+        own = icons.own_icon_dir()
+        if own is not None:  # Fenster-Icon = rote Note wie im Tray
+            Gtk.Window.set_default_icon_from_file(icons.icon_path_or_name(IconState.IDLE))
         self._start_frontend()
         # GAction „quit“: airplayctl uninstall beendet den Tray darüber (org.gtk.Actions.Activate), ohne Kill.
         quit_action = Gio.SimpleAction.new("quit", None)

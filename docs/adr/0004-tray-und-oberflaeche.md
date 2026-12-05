@@ -130,6 +130,9 @@ Abschnitt 2, `check` meldet es (ADR-0002 Abschnitt 4).
 - **MPRIS-Zuordnung:** `pipewire.sec.pid` bei nativen Clients, sonst (pipewire-pulse) `application.process.id`,
   jeweils mit Vorfahren; dann Programmname; nur eindeutige Treffer.
 - **Lautstärke** (Regler, Mausrad) nur für das aktive AirPlay-Ziel; lokale Ausgänge regelt das Panel.
+- **Symbole (Julian 05.12.):** Grundform rote Note (♪) statt Lautsprecher, auffälliger im Panel; Zustände: Note
+  allein (nichts aktiv), + Wellen (spielt), + Pausebalken (Pause), graue Note + orangem × (nicht erreichbar /
+  Suchdienst aus), + ! (Fehler). Gleiche SVGs für A, B und das Fenster-Icon; Abschnitt 5 (Lautsprecher) überholt.
 - Noch offen: Menüpunkte „Fenster öffnen“ und „Kein Ton? Reparieren“, Host-Erkennung zur Laufzeit (BACKLOG S2-10).
 
 ## Alternativen

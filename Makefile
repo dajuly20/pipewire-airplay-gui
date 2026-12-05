@@ -2,6 +2,7 @@
 #
 #   make install     prüfen → alte Einrichtung entfernen → installieren → Suchdienst einrichten + starten
 #   make uninstall   Tray beenden, alle AirPlay-Ausgänge + eigene Dateien + Altlasten entfernen → Programm entfernen
+#                    (FORCE=1: auch wenn gerade Ton über einen AirPlay-Ausgang läuft)
 #   make check       nur prüfen, ändert nichts (inkl. airplayctl check)
 #   make status      AirPlay-Ziele anzeigen
 #   make test        Tests (braucht pytest)
@@ -64,9 +65,10 @@ install: check
 ## Tray beenden, ALLE AirPlay-Ausgänge entfernen (RAOP-Module im Haupt-PipeWire/pipewire-pulse entladen, ohne
 ## Neustart; Nutzer-Configs + eigene Dateien + Altlasten mit Sicherung), dann das Programm selbst.
 ## Systemweite Configs (/etc, /usr/share) werden nur gemeldet (sudo), nicht angefasst.
+## Läuft gerade Ton über einen AirPlay-Ausgang, bricht es ab; `make uninstall FORCE=1` reicht --force durch.
 uninstall:
 	@echo "== Einrichtung entfernen (mit Sicherung, kein PipeWire-Neustart) =="
-	@$(SRC_CTL) uninstall --yes
+	@$(SRC_CTL) uninstall --yes $(if $(FORCE),--force,)
 	@echo; echo "== Programm entfernen =="
 	@if $(PIPX) list --short 2>/dev/null | grep -q '^$(APP) '; then $(PIPX) uninstall $(APP); else echo "  $(APP) war nicht mit pipx installiert."; fi
 

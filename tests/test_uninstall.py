@@ -49,13 +49,21 @@ PROTECTED = ("pipewire", "pipewire-pulse", "wireplumber", "pipewire-session-mana
 # ---------------------------------------------------------------- Fake systemctl / pw-dump / loginctl
 
 
-def pw_dump_text(running_node: int | None = None, *, main_discover: bool = True) -> str:
+def pw_dump_text(
+    running_node: int | None = None, *, main_discover: bool = True, module_perms: list[str] | None = None
+) -> str:
+    """Echtes Fixture: Module mit Rechten r--m- (nicht zerstörbar, wie live 05.12.), Nodes rwxm-.
+    ``module_perms`` überschreibt die Modul-Rechte (z. B. für Systeme, die das Entladen erlauben)."""
     data = json.loads(PW_DUMP.read_text(encoding="utf-8"))
+    if module_perms is not None:
+        for o in data:
+            if o.get("type") == "PipeWire:Interface:Module":
+                o["permissions"] = list(module_perms)
     for o in data:
         info = o.get("info") or {}
         if running_node is not None and o.get("id") == running_node:
             info["state"] = "running"
-    if not main_discover:  # ohne raop-discover auch keine von ihm angelegten raop-sink-Module
+    if not main_discover:  # ohne raop-discover auch keine von ihm angelegten raop-sink-Module und Ausgänge
         data = [
             o
             for o in data
@@ -63,15 +71,27 @@ def pw_dump_text(running_node: int | None = None, *, main_discover: bool = True)
                 o.get("type") == "PipeWire:Interface:Module"
                 and (o.get("info") or {}).get("name") in un.RAOP_PW_MODULES
             )
+            and not (
+                o.get("type") == "PipeWire:Interface:Node"
+                and str(((o.get("info") or {}).get("props") or {}).get("node.name", "")).startswith(
+                    "raop_sink."
+                )
+                and ((o.get("info") or {}).get("props") or {}).get("client.id")
+                != 249  # 249 = alter MA-Dienst
+            )
         ]
     return json.dumps(data)
 
 
-def destroy_module(dump: str, oid: int) -> str:
-    """pw-cli destroy auf ein Modul: Modul weg; raop-discover nimmt seine raop-sink-Module mit."""
+def destroy_object(dump: str, oid: int) -> str:
+    """pw-cli destroy wie PipeWire: ohne w+x-Recht passiert nichts; Modul weg nimmt bei raop-discover seine
+    raop-sink-Module mit; Node weg nimmt seine Links mit (das Modul bleibt)."""
     data = json.loads(dump)
     hit = next(o for o in data if o.get("id") == oid)
-    assert hit.get("type") == "PipeWire:Interface:Module", hit.get("type")
+    assert hit.get("type") in ("PipeWire:Interface:Module", "PipeWire:Interface:Node"), hit.get("type")
+    perms = hit.get("permissions") or []
+    if "w" not in perms or "x" not in perms:
+        return dump  # verweigert, Exit-Code trotzdem 0 (wie pw-cli)
     drop = {oid}
     if (hit.get("info") or {}).get("name") == "libpipewire-module-raop-discover":
         drop |= {
@@ -100,6 +120,8 @@ class FakeSystemctl:
     #: pactl list modules short (Index, Name)
     pulse: list[tuple[int, str]] = field(default_factory=list)
     tray_bus: bool = False
+    #: pw-cli destroy / pactl unload-module ohne Wirkung (Exit 0), wie live am 05.12. bei Modulen
+    noop_unload: bool = False
     paprefs: str | None = None
     grants: list[object] = field(default_factory=list)
 
@@ -126,12 +148,14 @@ class FakeSystemctl:
         if key == un.PACTL_MODULES_ARGV:
             out = "".join(f"{i}\t{n}\t\t\n" for i, n in self.pulse)
             return Op.resolved(CommandResult(key, 0, "1\tlibpipewire-module-rt\t{\n" + out, ""))
+        if key[:2] in (("pactl", "unload-module"), ("pw-cli", "destroy")) and self.noop_unload:
+            return Op.resolved(CommandResult(key, 0, "", ""))
         if key[:2] == ("pactl", "unload-module"):
             self.pulse = [(i, n) for i, n in self.pulse if i != int(key[2])]
             return Op.resolved(CommandResult(key, 0, "", ""))
         if key[:2] == ("pw-cli", "destroy"):
             assert self.pw_dump is not None
-            self.pw_dump = destroy_module(self.pw_dump, int(key[2]))
+            self.pw_dump = destroy_object(self.pw_dump, int(key[2]))
             return Op.resolved(CommandResult(key, 0, "", ""))
         if key[:2] == ("wpctl", "set-default"):
             return Op.resolved(CommandResult(key, 0, "", ""))
@@ -318,8 +342,10 @@ def test_dry_run_changes_nothing(tmp_path: Path) -> None:
     assert "Probelauf, es wird nichts geändert" in text
     assert "[würde] entfernen:" in text and "--yes" in text
     assert "[Hinweis, harmlos]" in text and "nicht geändert" in text
-    assert "[würde] entladen: libpipewire-module-raop-discover id" in text and "Herkunft: " in text
-    assert "kein Neustart" in text
+    assert "[nicht möglich] entladen: libpipewire-module-raop-discover id" in text and "Herkunft: " in text
+    assert "Rechte r--m-" in text and "verschwindet beim nächsten Start" in text
+    assert "[würde] Ausgang entfernen: raop_sink.sony-wohnzimmer" in text
+    assert "Module selbst bleiben bis zum nächsten Start im Speicher" in text
     assert "config.yaml" not in text  # Nutzer-Config bleibt unerwähnt und unangetastet
     assert "--restart-pipewire" not in text
 
@@ -338,7 +364,8 @@ def test_cli_dry_run_exit_0_and_json(tmp_path: Path) -> None:
     assert data["command"] == "uninstall" and data["backup_dir"] is None
     assert data["busy_streaming"] is False and data["force"] is False
     assert data["legacy_pending"] is None  # wird entladen (ADR-0006)
-    assert {a["status"] for a in data["actions"]} == {"planned"}
+    # Module sind nicht zerstörbar (r--m-): schon im Probelauf ehrlich „nicht möglich“
+    assert {a["status"] for a in data["actions"]} == {"planned", "not_possible"}
     wp = [a for a in data["actions"] if a["category"] == "wireplumber"]
     assert {a["kind"] for a in wp} == {"stale_state"}
     assert set(data["actions"][0]) == {
@@ -411,7 +438,7 @@ def test_unknown_unit_state_is_plan_error_and_nothing_runs(tmp_path: Path) -> No
     un.execute(ctx, plan)
     assert snapshot(tmp_path) == before and r.verbs() == []
     assert not P(tmp_path)["backup"].exists()
-    assert {a.status for a in plan.actions} == {"skipped"}
+    assert {a.status for a in plan.actions} - {"not_possible"} == {"skipped"}
 
 
 def test_root_is_refused(tmp_path: Path) -> None:
@@ -500,16 +527,21 @@ def test_execute_removes_everything_without_touching_audio(tmp_path: Path) -> No
         "enabled_before": "enabled",
         "active_before": "active",
     }
-    # RAOP-Module im Haupt-PipeWire: raop-discover zuerst, die raop-sink-Module gingen mit ihm weg
+    # Module (r--m-) werden gar nicht erst versucht; die Ausgänge des Haupt-PipeWire (rwxm-) werden zerstört.
     destroys = [c for c in r.calls if c[:2] == ("pw-cli", "destroy")]
-    assert len(destroys) == 1 and len(r.grants) == 1
-    assert json.loads(r.pw_dump or "[]") and not any(
-        (o.get("info") or {}).get("name") in un.RAOP_PW_MODULES for o in json.loads(r.pw_dump or "[]")
-    )
+    main_nodes = {"50", "69", "83", "287", "290", "322", "334"}
+    assert {c[2] for c in destroys} == main_nodes and len(r.grants) == len(main_nodes)
+    left = json.loads(r.pw_dump or "[]")
+    assert not any(str(o.get("id")) in main_nodes for o in left)
+    assert any((o.get("info") or {}).get("name") == "libpipewire-module-raop-discover" for o in left)
+    mods = [a for a in plan.actions if a.kind == "unload_module"]
+    assert mods and {a.status for a in mods} == {"not_possible"}
+    assert plan.ok  # nicht möglich ist kein Fehler-Exitcode
     assert ("wpctl", "set-default", "89") in r.calls  # Standard war ein AirPlay-Ausgang → vorher lokal
     assert r.calls.index(("wpctl", "set-default", "89")) < r.calls.index(destroys[0])
     text = un.format_text(plan)
-    assert "[erledigt] entladen:" in text and "Zurückholen: airplayctl uninstall --restore" in text
+    assert "[nicht möglich] entladen:" in text and "[erledigt] Ausgang entfernen:" in text
+    assert "Zurückholen: airplayctl uninstall --restore" in text
     assert "--restart-pipewire" not in text
 
 
@@ -1028,7 +1060,7 @@ def test_abort_before_change_when_backup_fails(tmp_path: Path, monkeypatch: pyte
     assert not plan.ok
     assert snapshot(tmp_path) == before  # nichts geändert
     assert r.verbs() == []  # kein stop/disable
-    assert {a.status for a in plan.actions} == {"skipped"}
+    assert {a.status for a in plan.actions} - {"not_possible"} == {"skipped"}
 
 
 def test_backup_path_announced_before_first_change(tmp_path: Path) -> None:
@@ -1229,6 +1261,7 @@ def test_uninstall_unloads_pulse_modules_only_granted(tmp_path: Path) -> None:
 
 def test_uninstall_reverifies_module_id_before_destroy(tmp_path: Path) -> None:
     ctx, r = make_ctx(tmp_path)
+    r.pw_dump = pw_dump_text(module_perms=["r", "w", "x", "m"])  # System, das Entladen erlaubt
     plan = un.plan_uninstall(ctx)
     disc = next(a for a in plan.actions if a.module_name == "libpipewire-module-raop-discover")
     assert disc.object_id == 29
@@ -1288,3 +1321,44 @@ def test_uninstall_user_conf_removed_system_conf_reported(tmp_path: Path) -> Non
     un.execute(ctx, restore)
     assert restore.ok, restore.errors
     assert user_pulse.exists()
+
+
+def test_unload_without_effect_is_reported_not_done(tmp_path: Path) -> None:
+    """Live 05.12. 20:16: pw-cli destroy lief ohne Fehler, die Module blieben → jetzt „nicht möglich“, kein Exit 1."""
+    ctx, r = make_ctx(tmp_path)
+    r.pw_dump = pw_dump_text(module_perms=["r", "w", "x", "m"])  # Rechte sehen gut aus …
+    r.pulse = [(536870913, "module-raop-discover")]
+    r.noop_unload = True  # … aber nichts passiert
+    plan = un.execute(ctx, un.plan_uninstall(ctx))
+    assert plan.ok, plan.errors
+    unl = [a for a in plan.actions if a.kind in ("unload_module", "remove_output")]
+    assert unl and {a.status for a in unl} == {"not_possible"}
+    text = un.format_text(plan)
+    assert "[nicht möglich]" in text and "[erledigt] entladen" not in text and "ACHTUNG" in text
+    assert "verschwindet beim nächsten Start" in text
+
+
+def test_remove_output_reverifies_node(tmp_path: Path) -> None:
+    ctx, r = make_ctx(tmp_path)
+    plan = un.plan_uninstall(ctx)
+    sony = next(a for a in plan.actions if a.kind == "remove_output" and a.object_id == 50)
+    data = json.loads(r.pw_dump or "[]")
+    for o in data:  # ID 50 ist inzwischen ein anderer Node (z. B. ein Mikrofon)
+        if o.get("id") == 50:
+            o["info"]["props"]["node.name"] = "alsa_input.x"
+            o["info"]["props"]["media.class"] = "Audio/Source"
+    r.pw_dump = json.dumps(data)
+    un.execute(ctx, plan)
+    assert not plan.ok and sony.status == "failed" and "nicht mehr" in (sony.error or "")
+    assert ("pw-cli", "destroy", "50") not in r.calls
+
+
+def test_node_grant_in_guard() -> None:
+    from pwairplay.errors import ForbiddenAudioAction
+    from pwairplay.system.command import RaopUnloadGrant, guard_argv
+
+    g = RaopUnloadGrant(pw_nodes=frozenset({50}))
+    guard_argv(["pw-cli", "destroy", "50"], grant=g)
+    for bad in (["pw-cli", "destroy", "51"], ["pw-cli", "destroy", "0"], ["pactl", "unload-module", "50"]):
+        with pytest.raises(ForbiddenAudioAction):
+            guard_argv(bad, grant=g)

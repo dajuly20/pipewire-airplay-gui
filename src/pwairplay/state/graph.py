@@ -26,6 +26,8 @@ class PwNode:
     volume: float | None  # wie wpctl: Kubikwurzel des Mittels von channelVolumes
     volume_raw: tuple[float, ...]  # channelVolumes roh (linear)
     muted: bool | None
+    #: Rechte des lesenden Clients (pw-dump ``permissions``); None = unbekannt
+    permissions: tuple[str, ...] | None = None
 
     @property
     def name(self) -> str:
@@ -46,6 +48,8 @@ class PwModule:
     id: int
     name: str
     args: Mapping[str, Any]  # geparst, {} wenn keine JSON-Argumente
+    #: Rechte des lesenden Clients auf dieses Objekt (pw-dump ``permissions``, z. B. ("r", "m")); None = unbekannt
+    permissions: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,11 +172,26 @@ def parse_graph(objects: Sequence[Mapping[str, Any]]) -> PwGraph:
             version = str(info["version"]) if info.get("version") else None
         elif typ == NODE:
             vol, raw, muted = _volume(info.get("params") or {})
-            nodes[oid] = PwNode(oid, str(info.get("state") or ""), props, vol, raw, muted)
+            nperms = o.get("permissions")
+            nodes[oid] = PwNode(
+                oid,
+                str(info.get("state") or ""),
+                props,
+                vol,
+                raw,
+                muted,
+                tuple(str(x) for x in nperms) if isinstance(nperms, list) else None,
+            )
         elif typ == CLIENT:
             clients[oid] = props
         elif typ == MODULE:
-            modules[oid] = PwModule(oid, str(info.get("name") or ""), _parse_args(info.get("args")))
+            perms = o.get("permissions")
+            modules[oid] = PwModule(
+                oid,
+                str(info.get("name") or ""),
+                _parse_args(info.get("args")),
+                tuple(str(x) for x in perms) if isinstance(perms, list) else None,
+            )
         elif typ == LINK:
             out_id, in_id = info.get("output-node-id"), info.get("input-node-id")
             if isinstance(out_id, int) and isinstance(in_id, int):

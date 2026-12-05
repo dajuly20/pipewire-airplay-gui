@@ -92,7 +92,9 @@ def autostart_disabled(data: bytes) -> bool:
 
 def render_autostart(exec_path: str) -> str:
     template = (resources.files("pwairplay") / "data" / AUTOSTART_TEMPLATE).read_text(encoding="utf-8")
-    return template.replace("@EXEC@", desktop_exec(exec_path))
+    icon = resources.files("pwairplay") / "data" / "icons" / "pipewire-airplay-gui-idle.svg"
+    icon_value = str(icon) if icon.is_file() else "audio-speakers"  # rote Note, Rückfall Theme-Symbol
+    return template.replace("@EXEC@", desktop_exec(exec_path)).replace("@ICON@", icon_value)
 
 
 def graphical_session(env: Mapping[str, str]) -> bool:

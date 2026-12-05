@@ -47,7 +47,7 @@ JSON (``airplayctl uninstall --json``, ``schema_version`` 2, Felder stabil; 2 = 
 
   - ``kind``: ``remove_file`` | ``remove_unit`` | ``keep`` | ``stale_state`` | ``legacy_pending`` |
     ``restore_file`` | ``enable_unit`` | ``start_unit`` | ``daemon_reload`` | ``stop_tray`` | ``set_default`` |
-    ``unload_module`` (``entries``: Name, ID/Index, Herkunft)
+    ``unload_module`` (``entries``: Name, ID/Index, Herkunft) | ``remove_output`` (RAOP-Node des Haupt-PipeWire)
   - ``category``: ``legacy`` (setup-airplay.sh/Handarbeit) | ``own`` (pipewire-airplay-gui) | ``wireplumber`` |
     ``system`` | ``live`` (laufende Module, Nutzer-Configs, die sie laden)
   - ``reason``: stabiler Code, siehe :data:`REASON_TEXTS`
@@ -57,7 +57,8 @@ JSON (``airplayctl uninstall --json``, ``schema_version`` 2, Felder stabil; 2 = 
   - ``before``: ``{enabled, active}`` bei Units, sonst null
   - ``streaming``: Ausgänge (node.name) mit laufendem Ton bei ``remove_unit``, ``null`` = nicht prüfbar, sonst ``[]``
   - ``disable``: bei ``remove_unit`` true (``systemctl disable``) oder false (nur Links, wegen ``Also=``), sonst null
-  - ``status``: ``planned`` (Probelauf) | ``done`` | ``unchanged`` | ``skipped`` | ``failed`` | ``interrupted``;
+  - ``status``: ``planned`` (Probelauf) | ``done`` | ``unchanged`` | ``skipped`` | ``failed`` | ``interrupted`` |
+    ``not_possible`` (PipeWire verweigert das Entfernen; kein Fehler, steht in ``hints``);
     ``error``: Text oder null
 - ``errors``: Liste von Texten; ``hints``: Liste von Texten
 """
@@ -78,7 +79,7 @@ from pwairplay import __version__
 from pwairplay.errors import BusyStreaming, PwairplayError
 from pwairplay.i18n import N_, _
 from pwairplay.services.wpstate import EditResult, edit_default_nodes, edit_restore_stream
-from pwairplay.state.graph import PwGraph, parse_graph
+from pwairplay.state.graph import PwGraph, PwNode, parse_graph
 from pwairplay.system import pipewire as _pw
 from pwairplay.system.command import CommandResult, RaopUnloadGrant, is_protected_unit
 from pwairplay.system.context import SystemContext
@@ -135,8 +136,9 @@ REASON_TEXTS: Mapping[str, str] = {
     "restore": N_("aus der Sicherung"),
     "own_tray": N_("laufendes Tray-Programm"),
     "default_to_local": N_("Standardausgang ist ein AirPlay-Ausgang, wird vorher auf den lokalen gesetzt"),
-    "live_pw_module": N_("AirPlay-Modul im Haupt-PipeWire, wird entladen (kein Neustart)"),
-    "live_pulse_module": N_("AirPlay-Modul in pipewire-pulse, wird entladen (kein Neustart)"),
+    "live_pw_module": N_("AirPlay-Modul im Haupt-PipeWire, entladen ohne Neustart"),
+    "live_pulse_module": N_("AirPlay-Modul in pipewire-pulse, entladen ohne Neustart"),
+    "live_raop_node": N_("AirPlay-Ausgang eines Moduls im Haupt-PipeWire, wird entfernt (kein Neustart)"),
     "user_raop_conf": N_("Nutzer-Config lädt ein AirPlay-Modul"),
     "user_main_conf": N_(
         "Haupt-Config des Nutzers lädt ein AirPlay-Modul; wird nicht automatisch geändert, bitte die Zeile entfernen"
@@ -429,8 +431,10 @@ class Action:
     @property
     def busy(self) -> bool:
         """Läuft Ton über diesen Dienst (bzw. ist es bei laufendem Dienst nicht prüfbar)?"""
-        if self.kind not in ("remove_unit", "unload_module"):
+        if self.kind not in ("remove_unit", "unload_module", "remove_output"):
             return False
+        if self.kind in ("unload_module", "remove_output") and self.status == "not_possible":
+            return False  # bleibt geladen, der Ton läuft weiter
         if self.streaming is None:
             return (self.before or {}).get("active") in _ACTIVE_STATES
         return bool(self.streaming)
@@ -468,6 +472,8 @@ class Plan:
 
     @property
     def ok(self) -> bool:
+        # „not_possible“ (PipeWire verweigert das Entladen) ist kein Fehler: Dateien sind weg, Modul geht beim
+        # nächsten Start; steht deutlich im Bericht.
         return not self.errors and not any(a.status in ("failed", "interrupted") for a in self.actions)
 
     @property
@@ -771,6 +777,53 @@ def live_raop_outputs(graph: PwGraph) -> list[str]:
     return sorted(out)
 
 
+def main_raop_nodes(graph: PwGraph) -> list[PwNode]:
+    """RAOP-Ausgänge (``raop_sink.*``, Audio/Sink) des Haupt-PipeWire (Client-PID = Haupt-Daemon)."""
+    main = graph.main_pid
+    if main is None:
+        return []
+    return sorted(
+        (
+            n
+            for n in graph.nodes.values()
+            if n.media_class == "Audio/Sink"
+            and n.name.startswith("raop_sink.")
+            and graph.client_pid(n.client_id) == main
+        ),
+        key=lambda n: n.id,
+    )
+
+
+def _node_running(graph: PwGraph, node: PwNode) -> bool:
+    feeding = (graph.nodes.get(src) for src, dst in graph.links if dst == node.id)
+    return node.state == "running" or any(n is not None and n.state == "running" for n in feeding)
+
+
+def perm_text(perms: Sequence[str] | None) -> str:
+    """``("r", "m")`` → ``r--m-`` (wie ``pw-cli info``: r w x m l)."""
+    if perms is None:
+        return "?"
+    return "".join(c if c in perms else "-" for c in "rwxml")
+
+
+def can_destroy(perms: Sequence[str] | None) -> bool | None:
+    """Darf der Client das Objekt zerstören? Braucht w und x (Live 05.12.: Module ``r--m-`` → nein).
+    None = Rechte unbekannt (dann versuchen und danach prüfen)."""
+    if perms is None:
+        return None
+    return "w" in perms and "x" in perms
+
+
+def _not_possible(a: Action, perms: str) -> None:
+    a.status = "not_possible"
+    note = _(
+        "PipeWire erlaubt das Entladen nicht (Rechte {perms}); verschwindet beim nächsten Start, die Dateien sind "
+        "schon entfernt"
+    ).format(perms=perms)
+    if note not in a.entries:
+        a.entries = (*a.entries, note)
+
+
 def _plan_live_modules(ctx: SystemContext, plan: Plan, graph: PwGraph | None) -> bool:
     lay = Layout.from_ctx(ctx)
     streaming: tuple[str, ...] | None = None if graph is None else tuple(live_raop_outputs(graph))
@@ -781,17 +834,37 @@ def _plan_live_modules(ctx: SystemContext, plan: Plan, graph: PwGraph | None) ->
             key=lambda m: (m.name != RAOP_PW_MODULES[0], m.id),  # raop-discover zuerst
         )
         for m in mods:
-            plan.actions.append(
-                Action(
-                    "unload_module",
-                    "live",
-                    "live_pw_module",
-                    entries=(m.name, f"id {m.id}", _origin_text(plan, m.name)),
-                    object_id=m.id,
-                    module_name=m.name,
-                    streaming=streaming if first else (),
-                )
+            a = Action(
+                "unload_module",
+                "live",
+                "live_pw_module",
+                entries=(m.name, f"id {m.id}", _origin_text(plan, m.name)),
+                before={"permissions": perm_text(m.permissions)},
+                object_id=m.id,
+                module_name=m.name,
+                streaming=streaming if first else (),
             )
+            if can_destroy(m.permissions) is False:
+                _not_possible(a, perm_text(m.permissions))  # schon im Probelauf ehrlich ankündigen
+                a.streaming = ()
+            plan.actions.append(a)
+            first = False
+        # Module sind für Clients oft nicht zerstörbar (PipeWire 1.0.5: r--m-), ihre Ausgänge schon (rwxm-).
+        for node in main_raop_nodes(graph):
+            a = Action(
+                "remove_output",
+                "live",
+                "live_raop_node",
+                entries=(node.name, f"id {node.id}"),
+                before={"permissions": perm_text(node.permissions)},
+                object_id=node.id,
+                module_name=node.name,
+                streaming=(node.name,) if _node_running(graph, node) else (),
+            )
+            if can_destroy(node.permissions) is False:
+                _not_possible(a, perm_text(node.permissions))
+                a.streaming = ()
+            plan.actions.append(a)
             first = False
     for idx, name in pulse_modules(ctx) or []:
         plan.actions.append(
@@ -839,7 +912,11 @@ def _plan_default(plan: Plan, graph: PwGraph | None) -> None:
         or not graph.default_sink.startswith(("raop_sink.", "airplay."))
     ):
         return
-    if not any(a.kind in ("unload_module", "remove_unit") for a in plan.actions):
+    if not any(
+        a.kind == "remove_unit"
+        or (a.kind in ("unload_module", "remove_output") and a.status != "not_possible")
+        for a in plan.actions
+    ):
         return
     local = local_output(graph)
     if local is None:
@@ -978,7 +1055,7 @@ def _busy_check(ctx: SystemContext, plan: Plan) -> None:
     """Unmittelbar vor dem ersten Eingriff erneut prüfen, ob Ton über einen zu stoppenden Dienst läuft."""
     units = [a for a in plan.actions if a.kind == "remove_unit" and a.unit is not None]
     unloads = [a for a in plan.actions if a.kind == "unload_module"]
-    if not units and not unloads:
+    if not units and not unloads and not any(a.kind == "remove_output" for a in plan.actions):
         return
     graph = read_graph(ctx)
     for a in units:
@@ -986,6 +1063,11 @@ def _busy_check(ctx: SystemContext, plan: Plan) -> None:
         a.streaming = None if graph is None else streaming_outputs(graph, ctx.proc, a.unit)
     for i, a in enumerate(unloads):
         a.streaming = None if graph is None else (tuple(live_raop_outputs(graph)) if i == 0 else ())
+    for a in plan.actions:
+        if a.kind == "remove_output" and a.status == "planned":
+            node = None if graph is None else graph.nodes.get(a.object_id or -1)
+            running = graph is not None and node is not None and _node_running(graph, node)
+            a.streaming = None if graph is None else ((a.module_name or "?",) if running else ())
     if plan.busy_streaming and not plan.force:
         names = [n for a in units for n in (a.streaming or ()) if a.busy] or [
             a.unit or "?" for a in units if a.busy
@@ -1030,8 +1112,9 @@ def _stop_tray(ctx: SystemContext, a: Action) -> None:
         _check(_systemctl(ctx, "stop", TRAY_UNIT), f"systemctl --user stop {TRAY_UNIT}")
 
 
-def _unload(ctx: SystemContext, a: Action) -> None:
-    """Ein RAOP-Modul entladen – unmittelbar vorher prüfen, dass die ID noch genau dieses Modul ist (ADR-0006)."""
+def _unload(ctx: SystemContext, a: Action) -> bool:
+    """Ein RAOP-Modul entladen – unmittelbar vorher prüfen, dass die ID noch genau dieses Modul ist, und danach
+    neu lesen, ob es wirklich weg ist (ADR-0006). True = weg; False = ``not_possible`` gesetzt."""
     oid, name = a.object_id, a.module_name
     if oid is None or name is None:
         raise UninstallError(_("Modul ohne ID"))
@@ -1044,13 +1127,16 @@ def _unload(ctx: SystemContext, a: Action) -> None:
         mod = graph.modules.get(oid)
         if mod is None:
             a.entries = (*a.entries, _("schon weg (mit raop-discover entladen)"))
-            return
+            return True
         if mod.name != name or graph.main_pid is None:
             raise UninstallError(
                 _("ID {id} ist nicht mehr {name} im Haupt-PipeWire, nichts entladen").format(
                     id=oid, name=name
                 )
             )
+        if can_destroy(mod.permissions) is False:
+            _not_possible(a, perm_text(mod.permissions))
+            return False
         grant = RaopUnloadGrant(pw_modules=frozenset({oid}))
         argv = ["pw-cli", "destroy", str(oid)]
     else:
@@ -1061,13 +1147,73 @@ def _unload(ctx: SystemContext, a: Action) -> None:
             raise UninstallError(_("pactl nicht lesbar, Modul {id} wird nicht angefasst").format(id=oid))
         if (oid, name) not in current:
             a.entries = (*a.entries, _("schon weg"))
-            return
+            return True
         grant = RaopUnloadGrant(pulse_modules=frozenset({oid}))
         argv = ["pactl", "unload-module", str(oid)]
     res = run_sync(
         ctx.runner.run(argv, timeout=UNLOAD_TIMEOUT_S, grant=grant), ctx.loop, timeout=UNLOAD_TIMEOUT_S + 5
     )
-    _check(res, " ".join(argv))
+    # pw-cli meldet einen verweigerten destroy nicht immer über den Exit-Code → immer neu lesen.
+    if a.reason == "live_pw_module":
+        after = read_graph(ctx)
+        still = after is None or oid in after.modules
+        perms = (
+            perm_text(after.modules[oid].permissions) if after is not None and oid in after.modules else "?"
+        )
+    else:
+        listed = pulse_modules(ctx)
+        still = listed is None or (oid, name) in listed
+        perms = "?"
+    if still:
+        _not_possible(a, perms)
+        detail = (res.stderr or res.stdout).strip()[:200]
+        if detail:
+            a.entries = (*a.entries, detail)
+        return False
+    return True
+
+
+def _remove_output(ctx: SystemContext, a: Action) -> bool:
+    """Einen RAOP-Ausgang des Haupt-PipeWire zerstören (ADR-0006): vorher neu lesen und prüfen (Node da,
+    Audio/Sink, ``raop_sink.*``, gleicher Name, Client = Haupt-Daemon), danach prüfen, ob er weg ist."""
+    oid, name = a.object_id, a.module_name
+    if oid is None or name is None or not name.startswith("raop_sink."):
+        raise UninstallError(_("Ausgang ohne ID oder kein AirPlay-Ausgang"))
+    graph = read_graph(ctx)
+    if graph is None:
+        raise UninstallError(_("pw-dump nicht lesbar, Ausgang {id} wird nicht angefasst").format(id=oid))
+    node = graph.nodes.get(oid)
+    if node is None:
+        a.entries = (*a.entries, _("schon weg"))
+        return True
+    if (
+        node.name != name
+        or node.media_class != "Audio/Sink"
+        or graph.main_pid is None
+        or graph.client_pid(node.client_id) != graph.main_pid
+    ):
+        raise UninstallError(
+            _("ID {id} ist nicht mehr der AirPlay-Ausgang {name} im Haupt-PipeWire, nichts entfernt").format(
+                id=oid, name=name
+            )
+        )
+    if can_destroy(node.permissions) is False:
+        _not_possible(a, perm_text(node.permissions))
+        return False
+    argv = ["pw-cli", "destroy", str(oid)]
+    res = run_sync(
+        ctx.runner.run(argv, timeout=UNLOAD_TIMEOUT_S, grant=RaopUnloadGrant(pw_nodes=frozenset({oid}))),
+        ctx.loop,
+        timeout=UNLOAD_TIMEOUT_S + 5,
+    )
+    after = read_graph(ctx)
+    if after is None or oid in after.nodes:
+        _not_possible(a, perm_text(after.nodes[oid].permissions) if after is not None else "?")
+        detail = (res.stderr or res.stdout).strip()[:200]
+        if detail:
+            a.entries = (*a.entries, detail)
+        return False
+    return True
 
 
 def _execute_uninstall(ctx: SystemContext, plan: Plan, on_backup: BackupCallback | None) -> None:
@@ -1115,10 +1261,15 @@ def _execute_uninstall(ctx: SystemContext, plan: Plan, on_backup: BackupCallback
             remove_entry(a.path)
             a.status = "done"
         for a in plan.actions:
-            if a.kind == "unload_module":
+            if a.kind == "unload_module" and a.status == "planned":
                 plan.current = a
-                _unload(ctx, a)
-                a.status = "done"
+                if _unload(ctx, a):
+                    a.status = "done"
+        for a in plan.actions:
+            if a.kind == "remove_output" and a.status == "planned":
+                plan.current = a
+                if _remove_output(ctx, a):
+                    a.status = "done"
         for a in plan.actions:
             if a.kind == "daemon_reload":
                 plan.current = a
@@ -1407,7 +1558,26 @@ def hints(plan: Plan) -> list[str]:
         )
     if plan.legacy_pending:
         out.append(legacy_pending_text(plan.linger))
-    if any(a.kind == "unload_module" for a in plan.actions):
+    blocked = [a for a in plan.actions if a.kind == "unload_module" and a.status == "not_possible"]
+    outputs = [a for a in plan.actions if a.kind == "remove_output"]
+    outputs_ok = [a for a in outputs if a.status != "not_possible"]
+    if blocked and outputs_ok:
+        out.append(
+            _(
+                "AirPlay-Ausgänge werden entfernt; die Module selbst bleiben bis zum nächsten Start im Speicher "
+                "(PipeWire erlaubt kein Entladen, Rechte {perms}). raop-discover kann neue Ausgänge anlegen, falls "
+                "sich ein Gerät neu meldet – die Config ist entfernt, nach dem Neustart ist es endgültig weg."
+            ).format(perms=", ".join(sorted({(a.before or {}).get("permissions", "?") for a in blocked})))
+        )
+    elif blocked or (outputs and not outputs_ok):
+        out.append(
+            _(
+                "ACHTUNG: {n} AirPlay-Modul(e)/Ausgänge ließen sich nicht entfernen – PipeWire erlaubt es nicht. "
+                "Sie bleiben bis zum nächsten Start von PipeWire (Abmelden bzw. Neustart des Rechners); die Dateien, "
+                "die sie laden, sind schon entfernt."
+            ).format(n=len(blocked) + len(outputs) - len(outputs_ok))
+        )
+    if any(a.kind == "unload_module" and a.status != "not_possible" for a in plan.actions):
         out.append(
             _(
                 "AirPlay-Module werden entladen, PipeWire, pipewire-pulse und WirePlumber laufen weiter. "
@@ -1465,6 +1635,7 @@ _STATUS_TEXT = {
     "skipped": N_("übersprungen"),
     "failed": N_("FEHLER"),
     "interrupted": N_("ABGEBROCHEN"),
+    "not_possible": N_("nicht möglich"),
 }
 
 
@@ -1531,6 +1702,15 @@ def _action_line(a: Action) -> list[str]:
     elif a.kind == "set_default":
         old, new = (*a.entries, "?", "?")[:2]
         lines = [_("[{st}] Standardausgang {old} → {new}").format(st=st, old=old, new=new)]
+    elif a.kind == "remove_output":
+        lines = [
+            _("[{st}] Ausgang entfernen: {what}  ({why})").format(
+                st=st, what=" ".join(a.entries[:2]), why=_reason(a.reason)
+            )
+        ]
+        lines += [f"      {e}" for e in a.entries[2:]]
+        if a.streaming:
+            lines.append("      " + _("spielt gerade: {list}").format(list=", ".join(a.streaming)))
     elif a.kind == "unload_module":
         lines = [
             _("[{st}] entladen: {what}  ({why})").format(

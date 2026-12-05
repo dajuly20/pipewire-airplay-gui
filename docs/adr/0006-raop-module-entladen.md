@@ -25,7 +25,7 @@ Core, Clients, Nodes oder Protokoll-Module abräumen (Ton weg wie bei einem Neus
    sein; im Haupt-PipeWire muss der Haupt-Daemon erkennbar sein (`core.daemon`). Sonst Fehler, nichts entladen.
    raop-discover zuerst; seine raop-sink-Module verschwinden mit ihm und werden dann als „schon weg“ gemeldet.
 3. **Kapselung in `guard_argv`:** `pw-cli destroy <id>` und `pactl unload-module <index>` sind nur mit einem
-   `RaopUnloadGrant` erlaubt, das genau diese ID enthält, in genau dieser Form (drei Argumente, ID > 0). Erzeugt
+   `RaopUnloadGrant` erlaubt, das genau diese ID enthält (Module oder – siehe Befund – RAOP-Nodes), in genau dieser Form (drei Argumente, ID > 0). Erzeugt
    wird es nur in `services/uninstall.py` (statischer Test). Alles andere bleibt gesperrt: andere IDs, Core 0,
    Nodes, fremde Module, `pw-cli quit`, `pactl exit`, Aufrufe hinter `env`/Startern.
 4. **Vorher:** läuft Ton über einen Ausgang dieser Module → `BusyStreaming` (ohne `--force` Abbruch). Ist der
@@ -35,6 +35,28 @@ Core, Clients, Nodes oder Protokoll-Module abräumen (Ton weg wie bei einem Neus
    (`/etc/pipewire`, `/usr/share/pipewire`), die Haupt-Config des Nutzers und der paprefs-Schalter werden nur
    gemeldet (kein sudo). `--restore` stellt keine Module wieder her; sie kommen mit dem nächsten Start bzw.
    `airplayctl install`.
+
+## Befund live (05.12., 20:16 und 20:2x) und Entscheidung Node-Destroy (Julian)
+- `airplayctl uninstall --yes --force` (20:16): PipeWire-PIDs unverändert, Tray/Suchdienst/Autostart/discover.conf
+  weg, Standard → `alsa_output.pci-…`, Chrome dorthin gewandert. **Aber:** `pw-cli destroy` auf die Modul-IDs
+  29/39/46/51 war wirkungslos (Exit 0!), Module und Ausgänge blieben. `pw-cli info 29`: Rechte `r--m-` – Modul-Objekte
+  sind für Clients in PipeWire 1.0.5 nicht zerstörbar. Ausgänge (Nodes, z. B. 48) und interne Clients: `rwxm-`.
+  uninstall meldete trotzdem „[erledigt] entladen“ (behoben: siehe unten).
+- Von Hand (20:2x): `pw-cli destroy` auf die `raop_sink.*`-Nodes 48/50/53 des Haupt-Daemons entfernt die Ausgänge
+  sofort; PipeWire-PIDs unverändert, Standard blieb lokal. Die Modul-Objekte 39/46/51 und raop-discover 29 bleiben
+  als Leichen bis zum nächsten Start; eine TCP-Verbindung zu Sony .70:1064 blieb offen.
+- **Entscheidung (Julian: „Das soll beim Uninstall weg sein.“):** uninstall zerstört zusätzlich die Ausgänge
+  (Nodes `raop_sink.*`, Audio/Sink, Client = Haupt-Daemon). Der Grant kennt dafür `pw_nodes` (genau diese IDs).
+  Vor jedem Zerstören wird neu gelesen (Node da, gleicher Name, Audio/Sink, Haupt-Daemon), laufender Ton → ohne
+  `--force` Abbruch.
+- **Ehrliche Meldung:** Rechte aus `pw-dump` (`permissions`); ohne `w`+`x` steht schon im Probelauf
+  „[nicht möglich] … PipeWire erlaubt das Entladen nicht (Rechte r--m-); verschwindet beim nächsten Start, die
+  Dateien sind schon entfernt“. Nach jedem destroy/unload wird neu gelesen; nur was wirklich weg ist, heißt
+  „erledigt“. „nicht möglich“ ist kein Fehler-Exitcode, steht aber deutlich in den Hinweisen: „Ausgang entfernt; das
+  Modul selbst bleibt bis zum nächsten Start im Speicher …, raop-discover kann neue Ausgänge anlegen, falls sich ein
+  Gerät neu meldet – Config ist entfernt, nach dem Neustart endgültig weg.“
+- **Offen:** raop-discover (Leiche) kann bis zum Neustart neue Ausgänge anlegen; offene TCP-Verbindungen der
+  Modul-Leichen. Ein erneuter `uninstall` räumt neue Ausgänge wieder ab.
 
 ## Folgen
 - `uninstall` hinterlässt keine laufenden AirPlay-Ausgänge mehr (außer systemweit eingerichtete nach dem nächsten

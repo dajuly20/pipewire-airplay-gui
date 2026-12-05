@@ -307,6 +307,10 @@ ohne PipeWire neu zu starten:
 - AirPlay-Module, die im Haupt-PipeWire (`libpipewire-module-raop-discover`/`-raop-sink`) oder in pipewire-pulse
   (`module-raop-discover`/`-raop-sink`) laufen, werden **entladen** (`pw-cli destroy <id>` bzw.
   `pactl unload-module <index>`). Nur diese Module, jede ID wird unmittelbar vorher erneut geprüft (ADR-0006).
+  PipeWire 1.0 erlaubt Programmen das Entladen von Modulen aber nicht (Rechte `r--m-`); dann entfernt uninstall die
+  **Ausgänge** dieser Module (`raop_sink.*` im Haupt-PipeWire, ebenfalls geprüft) und meldet ehrlich „[nicht möglich]“
+  für das Modul: Es bleibt bis zum nächsten Start im Speicher und verschwindet dann, weil seine Config schon entfernt
+  ist. Bis dahin könnte es für ein Gerät, das sich neu meldet, wieder einen Ausgang anlegen.
 - Alte Einrichtung aus `setup-airplay.sh` (`raop-discover.conf`, `raop-music-assistant.service`,
   `raop-music-assistant.conf`), Nutzer-Configs in `~/.config/pipewire/pipewire.conf.d/` und
   `pipewire-pulse.conf.d/`, die AirPlay-Module laden, und die eigenen Dateien (Suchdienst, Autostart, erzeugte
@@ -321,7 +325,8 @@ listet jedes Modul und jede Datei mit Herkunft.
 ```bash
 airplayctl uninstall                                   # Probelauf: zeigt alles, ändert nichts
 airplayctl uninstall --yes                             # ausführen (nie ein PipeWire-Neustart)
-airplayctl uninstall --yes --force                     # auch wenn über den alten Dienst gerade Ton läuft
+airplayctl uninstall --yes --force                     # auch wenn über einen AirPlay-Ausgang gerade Ton läuft
+make uninstall FORCE=1                                 # dasselbe über make
 airplayctl uninstall --restore ~/.local/state/pipewire-airplay-gui/backup/<zeit> --yes
 ```
 
@@ -347,8 +352,8 @@ airplayctl uninstall --restore ~/.local/state/pipewire-airplay-gui/backup/<zeit>
 Start: `pipewire-airplay-gui` (startet nach `airplayctl install` von selbst; ein zweiter Aufruf zeigt das
 Statusfenster). Auf Cinnamon öffnet ein Linksklick ein kleines Popup, ein Rechtsklick das Menü; anderswo zeigt der
 Klick das Menü. Ohne Tray-Bereich öffnet sich ein Fenster.
-- **Symbol:** Form und Farbe zeigen den Zustand: grauer Lautsprecher = nichts aktiv, türkis mit Wellen = es spielt,
-  türkis mit Balken = Pause, orange mit × = Ziel nicht erreichbar oder Suchdienst aus, rot mit ! = Fehler.
+- **Symbol:** eine rote Note; Zusatzzeichen zeigen den Zustand: Note allein = nichts aktiv, mit Wellen = es spielt,
+  mit Balken = Pause, graue Note mit orangem × = Ziel nicht erreichbar oder Suchdienst aus, mit ! = Fehler.
 - **Jetzt läuft:** Titel (wenn das Programm ihn meldet), Programm und Lautsprecher.
 - **Ausgang wählen:** Lautsprecher (oder „Laptop (lokal)“) aus der Liste wählen; er wird Standardausgang. Programme,
   die sich ein eigenes Ziel gemerkt hatten, werden freigegeben und folgen mit.

@@ -1,7 +1,8 @@
 # ADR-0002: Discover-Prozess, erzeugte `stream.rules`, apply, Migration, Ereignisse
 
 - **Status:** vorgeschlagen (Architekt, 2026-12-05, S1-2, überarbeitet S1-2b auf Konzept 2.1, Nachträge S1-2c:
-  Journal-Erkennung, `pw-dump --monitor`-Format, Besitzprüfung, Entscheidungen aus Abschnitt 0 eingetragen)
+  Journal-Erkennung, `pw-dump --monitor`-Format, Besitzprüfung, Entscheidungen aus Abschnitt 0 eingetragen;
+  P-1: Abschnitte 1, 3, 5 nach **ADR-0005** – nie PipeWire/WirePlumber neu starten)
 - **Bezug:** KONZEPT-GUI.md Abschnitt 0, 0a (Punkte 1, 2, 6, 7, 9–12, 14), 2, 3, 6, 7, 8 · ADR-0001, -0003, -0004
 
 ## Kontext
@@ -27,7 +28,8 @@ pw-dump-Fixture, lesend):
 - **raop-sink:** `node.name`/`node.description` nur gesetzt, wenn nicht vorhanden; `stream.props` gewinnen.
 - **Altes Modul im Haupt-PipeWire:** `libpipewire-module-raop-discover`, Objekt-ID 29 im Fixture, Rechte für unseren
   Client nur `r, m` (alle RAOP-Module: `r, m`; Nodes und Clients: `r, w, x, m`). `pw-cli destroy 29` wird
-  deshalb voraussichtlich abgelehnt; Konzept 0a.10 will es trotzdem als Versuch (Test 12).
+  **sicher** abgelehnt: `registry_destroy()` verlangt `x`, Module haben fest `PW_MODULE_PERM_MASK = r|m`
+  (Quelltext 1.0.5, ADR-0005 Kontext 1). Kein Versuch mehr im Code.
 - **Journal** (Fixture `journal-raop.json`, gekürzt, siehe README dort): raop-sink meldet Abbrüche nur dort und
   **ohne Gerät**: 8773× `mod.raop-sink: error sending control packet: -9` (PRIORITY 4, `send_udp_sync_packet`,
   -9 = EBADF: Sync-Pakete an einen schon geschlossenen Socket) und 11× `mod.raop-sink: error -32` (PRIORITY 3), je
@@ -88,9 +90,10 @@ RestartSec=5
 Slice=session.slice
 
 [Install]
-Also=pipewire.socket
 WantedBy=default.target pipewire.service
 ```
+- **Kein `Also=pipewire.socket`** (anders als die Vorlage): `systemctl --user disable` unserer Unit würde sonst
+  `pipewire.socket` mit abschalten (ADR-0005 Kontext 8). Test: Unit-Vorlagen ohne `Also=`.
 - Abweichungen von der Vorlage, begründet: `ExecCondition`/`ExecStartPre` (Migration, erste Config);
   `RestartSec=5` (kein schnelles Neustart-Karussell); zusätzlich `WantedBy=pipewire.service`, damit der Dienst nach
   einem automatischen Neustart von PipeWire (Restart=on-failure) wieder mitkommt – `BindsTo` stoppt ihn zwar mit,
@@ -99,7 +102,8 @@ WantedBy=default.target pipewire.service
   (libffi) stören; die beiden Unterbefehle importieren deshalb **kein gi und kein ctypes**. Prüfen mit
   `systemd-analyze --user verify` im Paketbau und Test 2.
 - `@AIRPLAYCTL@` = absoluter Pfad, beim Paketbau bzw. von `airplayctl install` eingesetzt. `%S` = `~/.local/state`.
-- Steuerung nur über `systemctl --user start|restart|stop pipewire-airplay-gui-discover.service`; PID, Zustand und
+- Steuerung nur über `systemctl --user start|restart|stop pipewire-airplay-gui-discover.service` (nie eine andere
+  Unit; `guard_argv` aus ADR-0005 sperrt pipewire/pipewire-pulse/wireplumber); PID, Zustand und
   Neustart-Zähler über `systemctl --user show -p MainPID,ActiveState,NRestarts` (oder D-Bus `org.freedesktop.systemd1`).
 
 **b) Kindprozess des Tray-Programms** (Store-Variante und Rückfall ohne systemd):
@@ -192,6 +196,12 @@ stream.rules = [
 11. Marker aus 6 löschen, Ereignis schreiben (journald im systemd-Modus über stdout, sonst Ereignisliste).
 `airplayctl apply --dry-run` zeigt Datei und Diff.
 
+**Grenzen von apply (ADR-0005):** apply startet ausschließlich das eigene Backend neu (Unit
+`pipewire-airplay-gui-discover.service` bzw. eigenes Gio.Subprocess), auch im Rückfall. Es fasst weder
+pipewire/pipewire-pulse/wireplumber noch `~/.config/pipewire/pipewire.conf.d/` noch `~/.local/state/wireplumber/` an.
+Ist der Dienst wegen Altlast gesperrt (8), bleibt es bei `blocked_by_legacy=True` + Issue `legacy_pending`; apply
+bietet **keinen** Neustart an.
+
 ### 4. `check` und `install` getrennt (0a.14)
 - `airplayctl check [--json]`: **nur lesen**, auch ohne Rechte, beliebig oft. Prüft: PipeWire läuft und Version ≥
   Mindestversion (Abschnitt 9); RAOP-Module vorhanden (`libpipewire-module-raop-{discover,sink}.so` im Modulpfad);
@@ -209,20 +219,27 @@ Haupt-pw-dump (Module anderer Prozesse erscheinen dort nicht) + Herkunftsdatei i
 `/etc/pipewire/…`, `/usr/share/pipewire/…`; Altdienste wie `raop-music-assistant.service` (User-Units mit
 `pipewire -c` und raop-Config), aktiv laut `systemctl --user is-active`.
 
-Ablauf in `install` (jeder Schritt nach Bestätigung, gezielt über Namen/IDs):
-1. Altdienst: `systemctl --user disable --now raop-music-assistant.service` (Datei bleibt).
-2. Nutzer-Datei `raop-discover.conf` → `raop-discover.conf.disabled-by-pipewire-airplay-gui`.
-3. **Versuch zur Laufzeit:** `pw-cli destroy <id>` mit der ID aus Schritt „Erkennung“ (nur wenn Name **und**
-   Besitzer passen). Danach pw-dump: Modul weg **und** seine raop-sink-Ausgänge weg → fertig, kein Neustart.
-   Erwartung nach den Rechten (`r, m`): wird abgelehnt → Schritt 4.
-4. **Angekündigter, einmaliger Neustart** des Haupt-PipeWire: Dialog mit Warnung („Ton von Chrome, Meetings und der
-   Claude-App bricht kurz ab; diese Programme danach neu starten“) und zwei Knöpfen: „Jetzt neu starten“
-   (`systemctl --user restart pipewire.service`, WirePlumber und pipewire-pulse folgen über ihre Bindung) und
-   „Bei der nächsten Anmeldung“ (Standard). Nie ohne diese Bestätigung, nie aus `apply`, nie im Hintergrund.
-5. Bis dahin verhindert `discover may-start` (ExecCondition bzw. Prüfung vor dem Kindprozess) den neuen Prozess →
-   nie doppelte Ausgänge. Status/Tray zeigen „Umstellung wirkt nach Neuanmeldung“.
+Ablauf in `install` (jeder Schritt nach Bestätigung, gezielt über Namen/IDs; **ohne jeden Neustart des
+Haupt-PipeWire, ADR-0005 Abschnitt 3**):
+1. Altdienst (eigener Prozess, unkritisch): läuft ein Stream auf seinem Ausgang → `BusyStreaming` wie bei apply;
+   sonst `systemctl --user stop raop-music-assistant.service`, dann `disable` (dessen `[Install]` hat kein `Also=`;
+   vor jedem `disable` wird `[Install]` gelesen – steht `Also=` auf einer geschützten Unit, werden statt `disable` nur
+   die eigenen `*.wants`-Links entfernt). Datei bleibt.
+2. Nutzer-Datei `raop-discover.conf` → `raop-discover.conf.disabled-by-pipewire-airplay-gui`. Wirkt erst beim
+   nächsten Start des Haupt-PipeWire.
+3. **Das laufende Modul wird geduldet** bis zum nächsten Start des Haupt-PipeWire (Rechnerneustart, Update, Absturz).
+   Kein `pw-cli destroy` (Module: `r, m`, nie erlaubt; Nodes: raop-discover legt sie bei der nächsten mDNS-Änderung
+   wieder an → Duplikate), kein Verstecken (bräuchte WirePlumber-Neustart).
+4. Bis dahin verhindert `discover may-start` (ExecCondition bzw. Prüfung vor dem Kindprozess) den neuen Prozess →
+   nie doppelte Ausgänge. Issue `legacy_pending`: „Umstellung wirkt nach dem nächsten Neustart des Rechners“
+   (bei `Linger=no` laut `loginctl show-user -p Linger`: „nach der nächsten Anmeldung“). Startet PipeWire irgendwann
+   ohne die Datei, startet unser Dienst über `WantedBy=pipewire.service` von selbst.
+5. Entfällt (früher: angekündigter Neustart des Haupt-PipeWire). Kein Knopf, keine Rückfrage, kein Hintergrund-Neustart.
 - raop-discover aus **System**-Verzeichnissen kann ohne root nicht abgeschaltet werden → Befund mit Befehl zum Kopieren.
 - `uninstall` stellt umbenannte Dateien nicht ungefragt wieder her.
+- **WirePlumber-Zustand** (`~/.local/state/wireplumber/default-nodes`, `restore-stream`) wird weder bei `install`
+  noch bei `uninstall`/`restore` geschrieben; tote `raop_sink.…`-Einträge sind harmlos und werden nur gemeldet
+  (ADR-0005 Abschnitt 4).
 
 ### 6. Neu auflösen und Ziele festschreiben (0a.11)
 `pwairplay.monitor` hört auf: Avahi `ItemNew/ItemRemove`, Avahi-A-Record-Änderungen, `Gio.NetworkMonitor`
@@ -284,7 +301,10 @@ beschrieben; ab welcher 0.3.x es zuverlässig geht, ist nicht belegt. Betroffen:
 Debian 12 (0.3.65). Wer Debian 12 braucht, bekommt einen eigenen Test vor der Freigabe.
 
 ## Alternativen
-- **Regeln im Haupt-PipeWire (`pipewire.conf.d`)**: jede Änderung braucht einen Haupt-Neustart. Verworfen (Konzept).
+- **Regeln im Haupt-PipeWire (`pipewire.conf.d`)**: jede Änderung braucht einen Haupt-Neustart. Verworfen (Konzept,
+  Abschnitt 0 MUSS, ADR-0005).
+- **Migration mit angekündigtem Haupt-Neustart** (S1-2b, Schritt 4 alt): brach am 05.12. dreimal Ton und Mikro.
+  Verworfen (ADR-0005).
 - **Nur explizite Regeln (ohne Auffangregel 3):** neue Geräte erst nach `apply`. Widerspricht Abschnitt 0 („überall
   automatisch“). Verworfen.
 - **Regeln 1/2 mit `raop.ip.version = 4`** (S1-2): dann entscheidet die Reihenfolge der Meldungen (0a.2). Verworfen.
@@ -312,8 +332,8 @@ Debian 12 (0.3.65). Wer Debian 12 braucht, bekommt einen eigenen Test vor der Fr
 | raop-discover läuft im eigenen Prozess, Regeln mit `!~` wirken, `node.name` aus `stream.props` kommt an, keine Duplikate; `airplay.config.hash` sichtbar? | 11 |
 | Regel ohne `raop.ip.version`: IPv6-Meldung zuerst ergibt trotzdem IPv4-Ausgang mit .77 | 10 |
 | Neustart des Discover-Dienstes während Wiedergabe: wohin fällt der Ton, kommt er zurück | 1 |
-| `BindsTo` + `WantedBy=pipewire.service`: Dienst kommt nach PipeWire-Neustart wieder, Härtung stört `ExecCondition` nicht | 2 |
-| `pw-cli destroy` auf das alte Modul; doppelte Ausgänge bei alt + neu | 12 |
+| `BindsTo` + `WantedBy=pipewire.service`: Dienst kommt nach PipeWire-Start wieder, Härtung stört `ExecCondition` nicht | 2 → ADR-0005 N2 (nach Rechnerneustart, nie absichtlich PipeWire neu starten) |
+| ~~`pw-cli destroy` auf das alte Modul~~ (laut Quelltext unmöglich); `may-start` sperrt bei Altlast, keine Duplikate | 12 → ADR-0005 N4 |
 | Neu-Auflösen nach Aufwachen und WLAN↔LAN-Wechsel während Wiedergabe | 13 |
 | Verlust: Weg und Dauer des hörbaren Tons | 9 |
 | Kindprozess im Flatpak/strikten Snap (Socket, Avahi, `setpriv`/pdeathsig) | 7 |

@@ -1,6 +1,8 @@
-"""airplayctl uninstall (S1-9): Probelauf, Besitzprüfung, Sicherung, WirePlumber-Dateien, Restore, Abbruch.
+"""airplayctl uninstall (S1-9, P-2/ADR-0005): Probelauf, Besitzprüfung, Sicherung, Restore, Abbruch, nie Neustart.
 
-Alles mit temporärem HOME und einem Fake für ``systemctl --user`` – nichts am echten System.
+Alles mit temporärem HOME und einem Fake für ``systemctl --user``/``pw-dump``/``loginctl`` – nichts am echten
+System. Der Fake läuft über ``validate_argv`` und damit über ``guard_argv``: jeder Versuch, den Audio-Stapel
+anzufassen, würde hier als ForbiddenAudioAction scheitern.
 """
 
 from __future__ import annotations
@@ -14,18 +16,26 @@ from pathlib import Path
 
 import pytest
 
-from pwairplay.cli import build_parser, cmd_uninstall
+from pwairplay.cli import build_parser, cmd_uninstall, dump_json, safe_text
 from pwairplay.errors import UnexpectedCommand
 from pwairplay.services import uninstall as un
 from pwairplay.services.wpstate import edit_default_nodes, edit_restore_stream, unescape
 from pwairplay.system import files
-from pwairplay.system.command import CommandResult, validate_argv
+from pwairplay.system.command import CommandResult, is_protected_unit, validate_argv
 from pwairplay.system.context import SystemContext
 from pwairplay.system.fake import FIXED_NOW, FakeAvahi, FakeLoop, FakeProc
 from pwairplay.system.ops import Op
 from pwairplay.system.paths import Paths
 
 FIX = Path(__file__).resolve().parent / "fixtures" / "uninstall"
+PW_DUMP = Path(__file__).resolve().parent / "fixtures" / "pw-dump.json"
+#: Im pw-dump-Fixture: Node 203 gehört Client 249 = PID 874680 = raop-music-assistant.service.
+MA_PID = 874680
+MA_NODE = 203
+CGROUPS = {
+    MA_PID: "0::/user.slice/user-1000.slice/user@1000.service/app.slice/raop-music-assistant.service\n",
+    733375: "0::/user.slice/user-1000.slice/user@1000.service/session.slice/pipewire.service\n",
+}
 OWN_UNIT_TEXT = """[Unit]
 Description=PipeWire AirPlay GUI (RAOP)
 [Service]
@@ -33,14 +43,34 @@ ExecStart=/usr/bin/pipewire -c %S/pipewire-airplay-gui/discover.conf
 [Install]
 WantedBy=default.target pipewire.service
 """
+PROTECTED = ("pipewire", "pipewire-pulse", "wireplumber", "pipewire-session-manager")
 
 
-# ---------------------------------------------------------------- Fake systemctl
+# ---------------------------------------------------------------- Fake systemctl / pw-dump / loginctl
+
+
+def pw_dump_text(running_node: int | None = None, *, main_discover: bool = True) -> str:
+    data = json.loads(PW_DUMP.read_text(encoding="utf-8"))
+    for o in data:
+        info = o.get("info") or {}
+        if running_node is not None and o.get("id") == running_node:
+            info["state"] = "running"
+    if not main_discover:
+        data = [
+            o
+            for o in data
+            if not (
+                o.get("type") == "PipeWire:Interface:Module"
+                and (o.get("info") or {}).get("name") == "libpipewire-module-raop-discover"
+            )
+        ]
+    return json.dumps(data)
 
 
 @dataclass
 class FakeSystemctl:
-    """Simuliert ``systemctl --user``: Zustände je Unit, disable entfernt *.wants-Links. Alles andere → Fehler."""
+    """Simuliert ``systemctl --user`` (Zustände je Unit, disable entfernt *.wants-Links), ``pw-dump`` und
+    ``loginctl show-user``. Alles andere → UnexpectedCommand."""
 
     home: Path
     enabled: dict[str, str] = field(default_factory=dict)
@@ -49,6 +79,8 @@ class FakeSystemctl:
     raise_on: dict[tuple[str, ...], BaseException] = field(default_factory=dict)
     calls: list[tuple[str, ...]] = field(default_factory=list)
     on_call: Callable[[tuple[str, ...]], None] | None = None
+    pw_dump: str | None = field(default_factory=pw_dump_text)
+    linger: str | None = "yes"
 
     def run(
         self, argv: Sequence[str], *, timeout: float, env: Mapping[str, str] | None = None
@@ -59,6 +91,14 @@ class FakeSystemctl:
             self.on_call(key)
         if key in self.raise_on:
             raise self.raise_on[key]
+        if key == ("pw-dump",):
+            if self.pw_dump is None:
+                return Op.resolved(CommandResult(key, 1, "", "keine Verbindung"))
+            return Op.resolved(CommandResult(key, 0, self.pw_dump, ""))
+        if key[:2] == ("loginctl", "show-user") and key[3:] == ("-p", "Linger"):
+            if self.linger is None:
+                return Op.resolved(CommandResult(key, 1, "", "kein Benutzer"))
+            return Op.resolved(CommandResult(key, 0, f"Linger={self.linger}\n", ""))
         if key[:2] != ("systemctl", "--user"):
             return Op.failed(UnexpectedCommand(" ".join(key)))
         verb, *units = key[2:]
@@ -72,7 +112,7 @@ class FakeSystemctl:
         elif verb == "stop":
             for u in units:
                 self.active[u] = "inactive"
-        elif verb in ("start", "restart"):
+        elif verb == "start":
             for u in units:
                 self.active[u] = "active"
         elif verb == "disable":
@@ -90,7 +130,11 @@ class FakeSystemctl:
         return Op.resolved(CommandResult(key, rc, out + "\n" if out else "", ""))
 
     def verbs(self) -> list[tuple[str, ...]]:
-        return [c[2:] for c in self.calls if c[2] not in ("is-enabled", "is-active")]
+        return [
+            c[2:]
+            for c in self.calls
+            if c[:2] == ("systemctl", "--user") and c[2] not in ("is-enabled", "is-active")
+        ]
 
 
 def make_ctx(home: Path, runner: FakeSystemctl | None = None) -> tuple[SystemContext, FakeSystemctl]:
@@ -100,12 +144,19 @@ def make_ctx(home: Path, runner: FakeSystemctl | None = None) -> tuple[SystemCon
         avahi=FakeAvahi(),
         loop=FakeLoop(),
         paths=Paths.from_env({"HOME": str(home)}),
-        proc=FakeProc(),
+        proc=FakeProc(dict(CGROUPS)),
         clock=lambda: FIXED_NOW,
         hostname="test",
-        env={"HOME": str(home)},
+        env={"HOME": str(home), "USER": "tester"},
     )
     return ctx, r
+
+
+def assert_audio_stack_untouched(r: FakeSystemctl) -> None:
+    """Kein einziger Aufruf darf eine geschützte Unit mit etwas anderem als Lesen ansprechen."""
+    for call in r.calls:
+        if call[:1] == ("systemctl",):
+            assert not any(is_protected_unit(a) for a in call[2:]), call
 
 
 # ---------------------------------------------------------------- Home-Aufbau
@@ -141,12 +192,12 @@ def write(path: Path, data: bytes | str, mode: int = 0o664) -> None:
     os.chmod(path, mode)
 
 
-def install_all(home: Path, *, enabled: bool = True) -> dict[str, Path]:
+def install_all(home: Path, *, enabled: bool = True, own_unit: str = OWN_UNIT_TEXT) -> dict[str, Path]:
     p = P(home)
     write(p["discover"], (FIX / "raop-discover.conf").read_bytes())
     write(p["ma_conf"], (FIX / "raop-music-assistant.conf").read_bytes(), 0o600)
     write(p["unit"], (FIX / "raop-music-assistant.service").read_bytes())
-    write(p["own_unit"], OWN_UNIT_TEXT, 0o644)
+    write(p["own_unit"], own_unit, 0o644)
     write(p["autostart"], "[Desktop Entry]\nType=Application\nExec=pipewire-airplay-gui --tray\n")
     write(p["own_conf"], "context.modules = []\n", 0o600)
     write(p["own_cfg"], "schema_version: 1\n")
@@ -186,11 +237,12 @@ def states(r: FakeSystemctl, active: bool = False) -> None:
 
 def test_nothing_installed(tmp_path: Path) -> None:
     ctx, r = make_ctx(tmp_path)
-    plan = un.plan_uninstall(ctx, restart_pipewire=False)
+    r.pw_dump = pw_dump_text(main_discover=False)
+    plan = un.plan_uninstall(ctx)
     assert plan.actions == []
     un.execute(ctx, plan)
     assert plan.ok and plan.backup_dir is None
-    assert r.calls == []
+    assert r.verbs() == []
     assert not (tmp_path / ".local").exists()
     assert "Nichts zu tun" in un.format_text(plan)
 
@@ -200,21 +252,24 @@ def test_dry_run_changes_nothing(tmp_path: Path) -> None:
     ctx, r = make_ctx(tmp_path)
     states(r)
     before = snapshot(tmp_path)
-    plan = un.plan_uninstall(ctx, restart_pipewire=True)
+    plan = un.plan_uninstall(ctx)
     assert snapshot(tmp_path) == before
     assert not p["backup"].exists()
-    assert all(c[2] in ("is-enabled", "is-active") for c in r.calls)  # nur lesend
+    assert r.verbs() == []  # nur lesend
     kinds = {(a.kind, a.reason) for a in plan.actions}
     assert ("remove_unit", "legacy_unit") in kinds and ("remove_unit", "own_unit") in kinds
     assert ("remove_file", "legacy_discover_conf") in kinds
     assert ("remove_file", "legacy_ma_conf") in kinds
     assert ("remove_file", "own_autostart") in kinds and ("remove_file", "own_discover_conf") in kinds
-    assert ("edit_file", "wp_default_nodes") in kinds and ("edit_file", "wp_restore_stream") in kinds
+    assert ("stale_state", "wp_default_nodes") in kinds and ("stale_state", "wp_restore_stream") in kinds
+    assert ("legacy_pending", "main_discover_running") in kinds
     text = un.format_text(plan)
     assert "Probelauf, es wird nichts geändert" in text
     assert "[würde] entfernen:" in text and "--yes" in text
-    assert "Chrome und Claude-App neu starten" in text
+    assert "[Hinweis, harmlos]" in text and "nicht geändert" in text
+    assert "bis zum nächsten Neustart des Rechners" in text
     assert "config.yaml" not in text  # Nutzer-Config bleibt unerwähnt und unangetastet
+    assert "--restart-pipewire" not in text
 
 
 def test_cli_dry_run_exit_0_and_json(tmp_path: Path) -> None:
@@ -224,18 +279,93 @@ def test_cli_dry_run_exit_0_and_json(tmp_path: Path) -> None:
     before = snapshot(tmp_path)
     out, err = io.StringIO(), io.StringIO()
     args = build_parser().parse_args(["uninstall", "--json"])
-    assert cmd_uninstall(args, out, err, make_ctx=lambda: ctx) == 0
+    assert cmd_uninstall(args, out, err, make_ctx=lambda: ctx, geteuid=lambda: 1000) == 0
     data = json.loads(out.getvalue())
-    assert data["schema_version"] == 1 and data["dry_run"] is True and data["ok"] is True
+    assert data["schema_version"] == 2 and data["dry_run"] is True and data["ok"] is True
+    assert "restart_pipewire" not in data
     assert data["command"] == "uninstall" and data["backup_dir"] is None
+    assert data["busy_streaming"] is False and data["force"] is False
+    assert data["legacy_pending"] == {"until": "reboot", "linger": "yes"}
     assert {a["status"] for a in data["actions"]} == {"planned"}
     wp = [a for a in data["actions"] if a["category"] == "wireplumber"]
-    assert {a["kind"] for a in wp} == {"pending_restart"}  # ohne --restart-pipewire
-    assert any(a["reason"] == "main_discover_running" for a in data["actions"])
+    assert {a["kind"] for a in wp} == {"stale_state"}
     assert set(data["actions"][0]) == {
-        "kind", "category", "reason", "path", "unit", "entries", "before", "status", "error",
+        "kind", "category", "reason", "path", "unit", "entries", "before", "streaming", "disable", "status",
+        "error",
     }  # fmt: skip
     assert snapshot(tmp_path) == before
+
+
+def test_restart_pipewire_option_is_gone() -> None:
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["uninstall", "--restart-pipewire"])
+    for name in (
+        "restart_audio",
+        "_wp_sequence",
+        "AUDIO_UNITS",
+        "WP_UNIT",
+        "RESTART_TIMEOUT_S",
+        "AFTER_RESTART_HINT",
+    ):
+        assert not hasattr(un, name), name
+
+
+def test_legacy_pending_linger_no_and_unknown(tmp_path: Path) -> None:
+    install_all(tmp_path)
+    ctx, r = make_ctx(tmp_path)
+    states(r)
+    r.linger = "no"
+    plan = un.plan_uninstall(ctx)
+    assert plan.linger == "no"
+    assert "bis zur nächsten Anmeldung" in un.format_text(plan)
+    assert un.to_json(plan)["legacy_pending"] == {"until": "login", "linger": "no"}
+    assert ("loginctl", "show-user", "tester", "-p", "Linger") in r.calls
+    r.linger = None  # loginctl scheitert → vorsichtiger Text
+    plan = un.plan_uninstall(ctx)
+    assert plan.linger is None and "Neustart des Rechners" in un.format_text(plan)
+
+
+def test_legacy_pending_only_when_module_runs_or_unknown(tmp_path: Path) -> None:
+    install_all(tmp_path)
+    ctx, r = make_ctx(tmp_path)
+    states(r)
+    r.pw_dump = pw_dump_text(main_discover=False)
+    plan = un.plan_uninstall(ctx)
+    assert not plan.legacy_pending
+    assert not any(c[:1] == ("loginctl",) for c in r.calls)
+    r.pw_dump = None  # PipeWire nicht lesbar: Datei wird entfernt → vorsichtshalber Hinweis
+    plan = un.plan_uninstall(ctx)
+    assert plan.legacy_pending
+
+
+def test_legacy_pending_after_earlier_rename(tmp_path: Path) -> None:
+    """Datei schon weg (z. B. früher umbenannt), Modul läuft noch → Hinweis bleibt."""
+    ctx, r = make_ctx(tmp_path)
+    plan = un.plan_uninstall(ctx)
+    assert [a.kind for a in plan.actions] == ["legacy_pending"]
+    assert plan.changes() == []
+
+
+def test_unknown_unit_state_is_plan_error_and_nothing_runs(tmp_path: Path) -> None:
+    install_all(tmp_path)
+    ctx, r = make_ctx(tmp_path)
+    states(r)
+    r.enabled["raop-music-assistant.service"] = ""  # leere Antwort → unknown
+    before = snapshot(tmp_path)
+    plan = un.plan_uninstall(ctx)
+    assert not plan.ok and "nicht ermittelbar" in plan.errors[0]
+    un.execute(ctx, plan)
+    assert snapshot(tmp_path) == before and r.verbs() == []
+    assert not P(tmp_path)["backup"].exists()
+    assert {a.status for a in plan.actions} == {"skipped"}
+
+
+def test_root_is_refused(tmp_path: Path) -> None:
+    ctx, _r = make_ctx(tmp_path)
+    args = build_parser().parse_args(["uninstall"])
+    with pytest.raises(un.UninstallError, match="nicht als root"):
+        cmd_uninstall(args, io.StringIO(), io.StringIO(), make_ctx=lambda: ctx, geteuid=lambda: 0)
+    un.refuse_root(1000)
 
 
 def test_foreign_files_same_name_are_kept(tmp_path: Path) -> None:
@@ -250,12 +380,12 @@ def test_foreign_files_same_name_are_kept(tmp_path: Path) -> None:
     write(p["autostart"], "[Desktop Entry]\nExec=etwas-anderes\n")
     ctx, r = make_ctx(tmp_path)
     before = snapshot(tmp_path)
-    plan = un.plan_uninstall(ctx, restart_pipewire=False)
+    plan = un.plan_uninstall(ctx)
     assert {a.kind for a in plan.actions} == {"keep"}
     assert all(a.reason == "foreign_content" for a in plan.actions)
     un.execute(ctx, plan)
     assert snapshot(tmp_path) == before
-    assert r.calls == []  # fremde Units werden nicht einmal abgefragt
+    assert not any(c[:1] == ("systemctl",) for c in r.calls)  # fremde Units werden nicht einmal abgefragt
     assert "[bleibt]" in un.format_text(plan)
 
 
@@ -271,19 +401,28 @@ def test_owns_checks() -> None:
     assert not un.owns_file("unbekannt", b"x")
 
 
+def test_install_also_parser() -> None:
+    data = (
+        b"[Unit]\nAlso=nicht-hier.service\n[Install]\n# Also=auskommentiert.socket\n"
+        b"Also=pipewire.socket  foo.service\nAlso = a.socket \\\n  b.socket\nWantedBy=default.target\n"
+    )
+    assert un.install_also(data) == ("pipewire.socket", "foo.service", "a.socket", "b.socket")
+    assert un.install_also((FIX / "raop-music-assistant.service").read_bytes()) == ()
+
+
 # ---------------------------------------------------------------- Ausführen
 
 
-def test_execute_without_restart(tmp_path: Path) -> None:
+def test_execute_removes_everything_without_touching_audio(tmp_path: Path) -> None:
     p = install_all(tmp_path)
     ctx, r = make_ctx(tmp_path)
     states(r, active=True)
     wp_before = (p["dn"].read_bytes(), p["rs"].read_bytes())
-    plan = un.execute(ctx, un.plan_uninstall(ctx, restart_pipewire=False))
+    plan = un.execute(ctx, un.plan_uninstall(ctx))
     assert plan.ok, plan.errors
     for key in ("discover", "ma_conf", "unit", "wants", "own_unit", "own_wants", "autostart", "own_conf"):
         assert not p[key].exists() and not p[key].is_symlink(), key
-    # Unangetastet: Nutzer-Config, fremde Unit, WirePlumber (läuft noch)
+    # Unangetastet: Nutzer-Config, fremde Unit, WirePlumber (wird nie geschrieben)
     assert p["own_cfg"].exists() and p["other_unit"].exists()
     assert (p["dn"].read_bytes(), p["rs"].read_bytes()) == wp_before
     assert r.verbs() == [
@@ -293,11 +432,12 @@ def test_execute_without_restart(tmp_path: Path) -> None:
         ("disable", "pipewire-airplay-gui-discover.service"),
         ("daemon-reload",),
     ]
-    # kein Neustart, nichts an wireplumber/pipewire
-    assert not any("pipewire.service" in c or "wireplumber.service" in c for c in r.calls)
+    assert_audio_stack_untouched(r)
     manifest = json.loads((plan.backup_dir / "manifest.json").read_text())  # type: ignore[operator]
+    assert manifest["schema_version"] == 1 and "restart_pipewire" not in manifest
     paths = {e["path"] for e in manifest["files"]}
     assert str(p["discover"]) in paths and str(p["wants"]) in paths
+    assert not any("wireplumber" in x for x in paths)
     unit = next(u for u in manifest["units"] if u["unit"] == "raop-music-assistant.service")
     assert unit == {
         "unit": "raop-music-assistant.service",
@@ -306,42 +446,98 @@ def test_execute_without_restart(tmp_path: Path) -> None:
         "active_before": "active",
     }
     text = un.format_text(plan)
-    assert "[bleibt bis Neustart]" in text and "Zurückholen: airplayctl uninstall --restore" in text
+    assert "[läuft weiter]" in text and "Zurückholen: airplayctl uninstall --restore" in text
+    assert "--restart-pipewire" not in text
 
 
-def test_execute_with_restart_order_and_wp_edit(tmp_path: Path) -> None:
-    p = install_all(tmp_path)
+def test_also_protected_unit_is_not_disabled(tmp_path: Path) -> None:
+    """Unit mit ``Also=pipewire.socket``: kein ``systemctl disable`` (würde pipewire.socket abschalten)."""
+    unit = OWN_UNIT_TEXT + "Also=pipewire.socket\n"
+    p = install_all(tmp_path, own_unit=unit)
+    ctx, r = make_ctx(tmp_path)
+    states(r, active=True)
+    plan = un.plan_uninstall(ctx)
+    own = next(a for a in plan.actions if a.unit == "pipewire-airplay-gui-discover.service")
+    assert own.disable is False and own.entries == ("Also=pipewire.socket",)
+    assert "nur die Links werden entfernt" in un.format_text(plan)
+    un.execute(ctx, plan)
+    assert plan.ok, plan.errors
+    assert ("disable", "pipewire-airplay-gui-discover.service") not in r.verbs()
+    assert ("stop", "pipewire-airplay-gui-discover.service") in r.verbs()
+    assert not p["own_wants"].is_symlink() and not p["own_unit"].exists()
+    assert_audio_stack_untouched(r)
+
+
+def test_also_in_dropin_counts(tmp_path: Path) -> None:
+    install_all(tmp_path)
+    write(
+        tmp_path / ".config/systemd/user/raop-music-assistant.service.d/x.conf",
+        "[Install]\nAlso=wireplumber.service\n",
+    )
     ctx, r = make_ctx(tmp_path)
     states(r)
-    seen: list[bytes] = []
+    plan = un.plan_uninstall(ctx)
+    legacy = next(a for a in plan.actions if a.unit == "raop-music-assistant.service")
+    assert legacy.disable is False
 
-    def on_call(argv: tuple[str, ...]) -> None:  # WP-Datei beim Neustart schon geändert?
-        if argv[2:3] == ("restart",):
-            seen.append(p["dn"].read_bytes())
 
-    r.on_call = on_call
-    orig_dn = p["dn"].read_bytes()
-    plan = un.execute(ctx, un.plan_uninstall(ctx, restart_pipewire=True))
+def test_busy_streaming_blocks_without_force(tmp_path: Path) -> None:
+    install_all(tmp_path)
+    ctx, r = make_ctx(tmp_path)
+    states(r, active=True)
+    r.pw_dump = pw_dump_text(running_node=MA_NODE)
+    before = snapshot(tmp_path)
+    plan = un.plan_uninstall(ctx)
+    legacy = next(a for a in plan.actions if a.unit == "raop-music-assistant.service")
+    assert legacy.streaming == ("raop_sink.music-assistant.lan",)
+    assert plan.busy_streaming and "--force" in un.format_text(plan)
+    un.execute(ctx, plan)
+    assert not plan.ok and "läuft gerade Ton" in plan.errors[0]
+    assert snapshot(tmp_path) == before and r.verbs() == []
+    assert not P(tmp_path)["backup"].exists()
+
+
+def test_busy_streaming_detected_again_at_execute(tmp_path: Path) -> None:
+    """Zwischen Probelauf und Ausführung beginnt die Wiedergabe → trotzdem kein Eingriff."""
+    install_all(tmp_path)
+    ctx, r = make_ctx(tmp_path)
+    states(r, active=True)
+    plan = un.plan_uninstall(ctx)
+    assert not plan.busy_streaming
+    r.pw_dump = pw_dump_text(running_node=MA_NODE)
+    un.execute(ctx, plan)
+    assert not plan.ok and r.verbs() == []
+
+
+def test_busy_streaming_with_force_and_unknown(tmp_path: Path) -> None:
+    install_all(tmp_path)
+    ctx, r = make_ctx(tmp_path)
+    states(r, active=True)
+    r.pw_dump = None  # nicht prüfbar, Dienste laufen → wie belegt
+    plan = un.plan_uninstall(ctx)
+    assert plan.busy_streaming
+    assert un.to_json(plan)["actions"][0]["streaming"] is None
+    un.execute(ctx, plan)
+    assert not plan.ok and r.verbs() == []
+    r.pw_dump = pw_dump_text(running_node=MA_NODE)
+    plan = un.execute(ctx, un.plan_uninstall(ctx, force=True))
     assert plan.ok, plan.errors
-    v = r.verbs()
-    tail = v[v.index(("daemon-reload",)) + 1 :]
-    assert tail == [
-        ("stop", "wireplumber.service"),
-        ("restart", "pipewire.service", "pipewire-pulse.service"),
-        ("start", "wireplumber.service"),
-    ]
-    assert seen and b"raop_sink." not in seen[0]
-    dn = p["dn"].read_text()
-    assert "raop_sink." not in dn
-    assert "default.configured.audio.sink=alsa_output.pci-0000_00_1f.3.analog-stereo\n" in dn
-    assert "default.configured.audio.sink.0=alsa_output.pci-0000_00_1f.3.analog-stereo\n" in dn
-    assert "RAOP\\sto" not in p["rs"].read_text()
-    assert "Audio/Sink:node.name:auto_null:volume=1.0" in p["rs"].read_text()
-    # Sicherung enthält den Stand direkt vor der Änderung
-    manifest = json.loads((plan.backup_dir / "manifest.json").read_text())  # type: ignore[operator]
-    dn_entry = next(e for e in manifest["files"] if e["path"] == str(p["dn"]))
-    assert dn_entry["change"] == "edit"
-    assert (plan.backup_dir / dn_entry["backup"]).read_bytes() == orig_dn
+    assert ("stop", "raop-music-assistant.service") in r.verbs()
+    assert_audio_stack_untouched(r)
+
+
+def test_streaming_outputs_by_cgroup_not_name() -> None:
+    from pwairplay.state.graph import parse_graph
+
+    graph = parse_graph(json.loads(pw_dump_text(running_node=MA_NODE)))
+    proc = FakeProc(dict(CGROUPS))
+    assert un.streaming_outputs(graph, proc, "raop-music-assistant.service") == (
+        "raop_sink.music-assistant.lan",
+    )
+    assert un.streaming_outputs(graph, proc, "pipewire-airplay-gui-discover.service") == ()
+    assert un.streaming_outputs(graph, FakeProc({}), "raop-music-assistant.service") == ()
+    idle = parse_graph(json.loads(pw_dump_text()))
+    assert un.streaming_outputs(idle, proc, "raop-music-assistant.service") == ()
 
 
 def test_symlinked_file_only_link_removed(tmp_path: Path) -> None:
@@ -352,11 +548,11 @@ def test_symlinked_file_only_link_removed(tmp_path: Path) -> None:
     p["discover"].parent.mkdir(parents=True)
     p["discover"].symlink_to(repo / "raop-discover.conf")
     ctx, _r = make_ctx(tmp_path / "home")
-    plan = un.execute(ctx, un.plan_uninstall(ctx, restart_pipewire=False))
+    plan = un.execute(ctx, un.plan_uninstall(ctx))
     assert plan.ok
     assert not p["discover"].is_symlink()
     assert (repo / "raop-discover.conf").read_bytes() == (FIX / "raop-discover.conf").read_bytes()
-    restore = un.execute(ctx, un.plan_restore(ctx, plan.backup_dir, restart_pipewire=False))  # type: ignore[arg-type]
+    restore = un.execute(ctx, un.plan_restore(ctx, plan.backup_dir))  # type: ignore[arg-type]
     assert restore.ok
     assert os.readlink(p["discover"]) == str(repo / "raop-discover.conf")
 
@@ -369,87 +565,219 @@ def test_restore_bit_exact(tmp_path: Path) -> None:
     ctx, r = make_ctx(tmp_path)
     states(r, active=True)
     before = snapshot(tmp_path)
-    plan = un.execute(ctx, un.plan_uninstall(ctx, restart_pipewire=True))
+    plan = un.execute(ctx, un.plan_uninstall(ctx))
     assert plan.ok and plan.backup_dir is not None
     assert snapshot(tmp_path) != before
 
     # Probelauf des Restore ändert nichts
     mid = snapshot(tmp_path)
-    dry = un.plan_restore(ctx, plan.backup_dir, restart_pipewire=True)
+    dry = un.plan_restore(ctx, plan.backup_dir)
     assert snapshot(tmp_path) == mid
     assert "Probelauf" in un.format_text(dry)
 
     r.calls.clear()
-    res = un.execute(ctx, un.plan_restore(ctx, plan.backup_dir, restart_pipewire=True))
+    res = un.execute(ctx, un.plan_restore(ctx, plan.backup_dir))
     assert res.ok, res.errors
     assert snapshot(tmp_path) == before  # Inhalt, Rechte, Symlinks
     v = r.verbs()
     assert ("enable", "raop-music-assistant.service") in v and ("start", "raop-music-assistant.service") in v
     assert v.index(("daemon-reload",)) < v.index(("enable", "raop-music-assistant.service"))
-    assert v[-3:] == [
-        ("stop", "wireplumber.service"),
-        ("restart", "pipewire.service", "pipewire-pulse.service"),
-        ("start", "wireplumber.service"),
-    ]
+    assert_audio_stack_untouched(r)
 
 
-def test_restore_without_restart_leaves_wireplumber(tmp_path: Path) -> None:
+def _old_manifest_with_wireplumber(tmp_path: Path) -> tuple[Path, dict[str, Path]]:
+    """Sicherung wie von der alten Version (``--restart-pipewire``) mit WirePlumber-Dateien."""
     p = install_all(tmp_path)
+    b = un.Backup(p["backup"], "20261205-180826", {"command": "uninstall", "restart_pipewire": True})
+    b.add_file(p["discover"], change="remove", category="legacy", reason="legacy_discover_conf")
+    b.add_file(p["dn"], change="edit", category="wireplumber", reason="wp_default_nodes")
+    b.add_file(p["rs"], change="edit", category="legacy", reason="wp_restore_stream")  # Kategorie gelogen
+    b.commit()
+    assert b.dir is not None
+    p["discover"].unlink()
+    write(p["dn"], "[default-nodes]\n")
+    write(p["rs"], "[restore-stream]\n")
+    return b.dir, p
+
+
+def test_restore_skips_wireplumber_from_old_manifest(tmp_path: Path) -> None:
+    bdir, p = _old_manifest_with_wireplumber(tmp_path)
     ctx, r = make_ctx(tmp_path)
-    states(r)
-    plan = un.execute(ctx, un.plan_uninstall(ctx, restart_pipewire=True))
-    edited = p["dn"].read_bytes()
-    r.calls.clear()
-    res = un.execute(ctx, un.plan_restore(ctx, plan.backup_dir, restart_pipewire=False))  # type: ignore[arg-type]
-    assert res.ok
-    assert p["dn"].read_bytes() == edited
+    plan = un.plan_restore(ctx, bdir)
+    wp = [a for a in plan.actions if a.category == "wireplumber"]
+    assert {(a.kind, a.reason) for a in wp} == {("keep", "wp_runtime_owned")} and len(wp) == 2
+    assert "werden übersprungen" in un.format_text(plan)
+    un.execute(ctx, plan)
+    assert plan.ok, plan.errors
     assert p["discover"].exists()
-    assert any(a.kind == "pending_restart" for a in res.actions)
-    assert not any("wireplumber.service" in c or "pipewire.service" in c for c in r.calls)
+    assert p["dn"].read_text() == "[default-nodes]\n" and p["rs"].read_text() == "[restore-stream]\n"
+    assert_audio_stack_untouched(r)
+
+
+def test_restore_also_protected_not_enabled(tmp_path: Path) -> None:
+    unit = OWN_UNIT_TEXT + "Also=pipewire.socket\n"
+    p = install_all(tmp_path, own_unit=unit)
+    ctx, r = make_ctx(tmp_path)
+    states(r, active=True)
+    before = snapshot(tmp_path)
+    plan = un.execute(ctx, un.plan_uninstall(ctx))
+    assert plan.ok, plan.errors
+    r.calls.clear()
+    res = un.plan_restore(ctx, plan.backup_dir)  # type: ignore[arg-type]
+    assert ("keep", "also_protected") in {(a.kind, a.reason) for a in res.actions}
+    un.execute(ctx, res)
+    assert res.ok, res.errors
+    assert ("enable", "pipewire-airplay-gui-discover.service") not in r.verbs()
+    assert ("enable", "raop-music-assistant.service") in r.verbs()
+    assert p["own_wants"].is_symlink()  # Link kommt aus der Sicherung
+    assert snapshot(tmp_path) == before
+    assert_audio_stack_untouched(r)
 
 
 def test_restore_rejects_foreign_paths_and_bad_checksum(tmp_path: Path) -> None:
     install_all(tmp_path)
     ctx, r = make_ctx(tmp_path)
     states(r)
-    plan = un.execute(ctx, un.plan_uninstall(ctx, restart_pipewire=False))
+    plan = un.execute(ctx, un.plan_uninstall(ctx))
     bdir = plan.backup_dir
     assert bdir is not None
     manifest_path = bdir / "manifest.json"
     good = manifest_path.read_text()
 
-    m = json.loads(good)
-    m["files"][0]["path"] = str(tmp_path / ".bashrc")
-    manifest_path.write_text(json.dumps(m))
-    with pytest.raises(un.UninstallError, match="nicht erlaubt"):
-        un.plan_restore(ctx, bdir, restart_pipewire=False)
+    def bad(change: Callable[[dict[str, object]], None], match: str) -> None:
+        m = json.loads(good)
+        change(m)
+        manifest_path.write_text(json.dumps(m))
+        with pytest.raises(un.UninstallError, match=match):
+            un.plan_restore(ctx, bdir)
 
-    m = json.loads(good)
-    m["files"][0]["backup"] = "../../../../.bashrc"
-    manifest_path.write_text(json.dumps(m))
-    with pytest.raises(un.UninstallError, match="Ungültiger Eintrag"):
-        un.plan_restore(ctx, bdir, restart_pipewire=False)
-
+    bad(lambda m: m["files"][0].update(path=str(tmp_path / ".bashrc")), "nicht erlaubt")  # type: ignore[index]
+    bad(lambda m: m["files"][0].update(backup="../../../../.bashrc"), "Ungültiger Eintrag")  # type: ignore[index]
     manifest_path.write_text(good)
     (bdir / json.loads(good)["files"][0]["backup"]).write_bytes(b"manipuliert")
     with pytest.raises(un.UninstallError, match="Prüfsumme"):
-        un.plan_restore(ctx, bdir, restart_pipewire=False)
+        un.plan_restore(ctx, bdir)
 
     with pytest.raises(un.UninstallError, match="Keine gültige Sicherung"):
-        un.plan_restore(ctx, tmp_path / "gibtsnicht", restart_pipewire=False)
+        un.plan_restore(ctx, tmp_path / "gibtsnicht")
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        ({"mode": "644"}, "Ungültiger Eintrag"),
+        ({"mode": True}, "Ungültiger Eintrag"),
+        ({"mode": -1}, "Ungültiger Eintrag"),
+        ({"mode": 0o1000}, "Ungültiger Eintrag"),
+        ({"mode": None}, "Ungültiger Eintrag"),
+        ({"link_target": "x"}, "Ungültiger Eintrag"),
+        ({"type": "fifo"}, "Ungültiger Eintrag"),
+        ({"path": 5}, "Ungültiger Eintrag"),
+        ({"sha256": None}, "Ungültiger Eintrag"),
+    ],
+)
+def test_validate_entry_rejects(change: dict[str, object], match: str) -> None:
+    entry = {
+        "type": "file",
+        "path": "/x",
+        "backup": "files/001-x",
+        "sha256": "0",
+        "mode": 0o644,
+        "link_target": None,
+    }
+    entry.update(change)
+    with pytest.raises(un.UninstallError, match=match):
+        un.validate_entry(entry)
+
+
+def test_validate_symlink_entry() -> None:
+    base = {
+        "type": "symlink",
+        "path": "/x",
+        "backup": "f",
+        "sha256": "0",
+        "mode": None,
+        "link_target": "/ziel",
+    }
+    assert un.validate_entry(dict(base))
+    for change in ({"mode": 0o777}, {"link_target": None}, {"link_target": ""}, {"link_target": 3}):
+        with pytest.raises(un.UninstallError):
+            un.validate_entry({**base, **change})
+
+
+def test_restore_rejects_duplicate_paths_and_link_mismatch(tmp_path: Path) -> None:
+    install_all(tmp_path)
+    ctx, r = make_ctx(tmp_path)
+    states(r)
+    plan = un.execute(ctx, un.plan_uninstall(ctx))
+    bdir = plan.backup_dir
+    assert bdir is not None
+    mp = bdir / "manifest.json"
+    good = json.loads(mp.read_text())
+    m = json.loads(json.dumps(good))
+    m["files"].append(dict(m["files"][0]))
+    mp.write_text(json.dumps(m))
+    with pytest.raises(un.UninstallError, match="doppelt"):
+        un.plan_restore(ctx, bdir)
+    m = json.loads(json.dumps(good))
+    link = next(e for e in m["files"] if e["type"] == "symlink")
+    link["link_target"] = "/etc/passwd"  # Prüfsumme der Nutzlast stimmt, Feld weicht ab
+    mp.write_text(json.dumps(m))
+    with pytest.raises(un.UninstallError, match="Linkziel"):
+        un.plan_restore(ctx, bdir)
+
+
+def test_restore_mode_zero_bit_exact(tmp_path: Path) -> None:
+    p = install_all(tmp_path)
+    os.chmod(p["ma_conf"], 0)
+    ctx, r = make_ctx(tmp_path)
+    states(r)
+    b = un.Backup(p["backup"], "t", {"command": "uninstall"})
+    os.chmod(p["ma_conf"], 0o600)
+    b.add_file(p["ma_conf"], change="remove", category="legacy", reason="legacy_ma_conf")
+    b.commit()
+    assert b.dir is not None
+    m = json.loads((b.dir / "manifest.json").read_text())
+    m["files"][0]["mode"] = 0  # Datei hatte keine Rechte
+    (b.dir / "manifest.json").write_text(json.dumps(m))
+    p["ma_conf"].unlink()
+    res = un.execute(ctx, un.plan_restore(ctx, b.dir))
+    assert res.ok, res.errors
+    assert p["ma_conf"].stat().st_mode & 0o7777 == 0
+    os.chmod(p["ma_conf"], 0o600)
 
 
 def test_restore_backs_up_current_version_first(tmp_path: Path) -> None:
     p = install_all(tmp_path)
     ctx, r = make_ctx(tmp_path)
     states(r)
-    plan = un.execute(ctx, un.plan_uninstall(ctx, restart_pipewire=False))
+    plan = un.execute(ctx, un.plan_uninstall(ctx))
     write(p["discover"], "# inzwischen neu geschrieben\n")
-    res = un.execute(ctx, un.plan_restore(ctx, plan.backup_dir, restart_pipewire=False))  # type: ignore[arg-type]
+    res = un.execute(ctx, un.plan_restore(ctx, plan.backup_dir))  # type: ignore[arg-type]
     assert res.ok and res.backup_dir is not None and res.backup_dir != plan.backup_dir
     m = json.loads((res.backup_dir / "manifest.json").read_text())
     assert [e["path"] for e in m["files"]] == [str(p["discover"])]
     assert (res.backup_dir / m["files"][0]["backup"]).read_text() == "# inzwischen neu geschrieben\n"
+    assert "Zurückholen: airplayctl uninstall --restore" in un.format_text(res)
+
+
+def test_backup_with_undecodable_path_roundtrips(tmp_path: Path) -> None:
+    """K-2: Pfade mit ungültigem UTF-8 (surrogateescape) → Manifest ASCII, Ausgabe ohne UnicodeEncodeError."""
+    root = tmp_path / "b"
+    odd = Path(os.fsdecode(bytes(tmp_path) + b"/kaputt\xff.conf"))
+    odd.write_bytes(b"x")
+    b = un.Backup(root, "t", {"command": "uninstall"})
+    b.add_file(odd, change="remove", category="legacy", reason="x")
+    b.commit()
+    assert b.dir is not None
+    raw = (b.dir / "manifest.json").read_bytes()
+    raw.decode("ascii")
+    assert json.loads(raw)["files"][0]["path"] == str(odd)
+    out = io.StringIO()
+    dump_json({"path": str(odd)}, out)
+    out.getvalue().encode("utf-8")
+    assert json.loads(out.getvalue())["path"] == str(odd)
+    safe_text(str(odd)).encode("utf-8")
 
 
 # ---------------------------------------------------------------- Abbruch
@@ -461,10 +789,8 @@ def test_abort_midway_backup_complete_and_restorable(tmp_path: Path) -> None:
     states(r, active=True)
     before = snapshot(tmp_path)
     r.fail[("systemctl", "--user", "stop", "pipewire-airplay-gui-discover.service")] = 1
-    plan = un.execute(ctx, un.plan_uninstall(ctx, restart_pipewire=True))
+    plan = un.execute(ctx, un.plan_uninstall(ctx))
     assert not plan.ok and plan.errors
-    # Erster Dienst ist schon weg, der zweite und alle Dateien noch da → kein Neustart ausgelöst
-    assert not any(c[2:3] == ("restart",) for c in r.calls)
     statuses = {(a.kind, a.reason): a.status for a in plan.actions}
     assert statuses[("remove_unit", "legacy_unit")] == "done"
     assert statuses[("remove_unit", "own_unit")] == "failed"
@@ -472,10 +798,11 @@ def test_abort_midway_backup_complete_and_restorable(tmp_path: Path) -> None:
     # Sicherung war vor der ersten Änderung vollständig und stellt alles wieder her
     assert plan.backup_dir is not None and (plan.backup_dir / "manifest.json").exists()
     r.fail.clear()
-    res = un.execute(ctx, un.plan_restore(ctx, plan.backup_dir, restart_pipewire=False))
+    res = un.execute(ctx, un.plan_restore(ctx, plan.backup_dir))
     assert res.ok, res.errors
     assert snapshot(tmp_path) == before
     assert "FEHLER" in un.format_text(plan)
+    assert_audio_stack_untouched(r)
 
 
 def test_abort_before_change_when_backup_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -493,34 +820,38 @@ def test_abort_before_change_when_backup_fails(tmp_path: Path, monkeypatch: pyte
         real(path, data, mode=mode)
 
     monkeypatch.setattr(un, "atomic_write_bytes", flaky)
-    plan = un.execute(ctx, un.plan_uninstall(ctx, restart_pipewire=True))
+    plan = un.execute(ctx, un.plan_uninstall(ctx))
     assert not plan.ok
     assert snapshot(tmp_path) == before  # nichts geändert
-    assert r.verbs() == []  # kein stop/disable/restart
+    assert r.verbs() == []  # kein stop/disable
     assert {a.status for a in plan.actions} == {"skipped"}
 
 
-def test_wp_edit_failure_still_restarts_audio(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    p = install_all(tmp_path)
+def test_backup_path_announced_before_first_change(tmp_path: Path) -> None:
+    install_all(tmp_path)
     ctx, r = make_ctx(tmp_path)
     states(r)
-    real = files.atomic_write_bytes
+    seen: list[tuple[Path, int]] = []
+    plan = un.plan_uninstall(ctx)
+    un.execute(ctx, plan, on_backup=lambda d: seen.append((d, len(r.verbs()))))
+    assert seen == [(plan.backup_dir, 0)]
+    assert (seen[0][0] / "manifest.json").exists()
 
-    def fail_wp(path: Path, data: bytes, *, mode: int = 0o644) -> None:
-        if path == p["rs"]:
-            raise OSError(5, "E/A-Fehler")
-        real(path, data, mode=mode)
 
-    monkeypatch.setattr(un, "atomic_write_bytes", fail_wp)
-    plan = un.execute(ctx, un.plan_uninstall(ctx, restart_pipewire=True))
-    assert not plan.ok
-    assert r.verbs()[-2:] == [
-        ("restart", "pipewire.service", "pipewire-pulse.service"),
-        ("start", "wireplumber.service"),
-    ]
-    # Sicherung der WP-Dateien liegt vor
-    m = json.loads((plan.backup_dir / "manifest.json").read_text())  # type: ignore[operator]
-    assert str(p["rs"]) in {e["path"] for e in m["files"]}
+def test_cli_prints_backup_path_and_handles_ctrl_c(tmp_path: Path) -> None:
+    p = install_all(tmp_path)
+    ctx, r = make_ctx(tmp_path)
+    states(r, active=True)
+    r.raise_on[("systemctl", "--user", "stop", "pipewire-airplay-gui-discover.service")] = KeyboardInterrupt()
+    out, err = io.StringIO(), io.StringIO()
+    args = build_parser().parse_args(["uninstall", "--yes"])
+    assert cmd_uninstall(args, out, err, make_ctx=lambda: ctx, geteuid=lambda: 1000) == 130
+    assert "Sicherung angelegt: " in err.getvalue()
+    text = out.getvalue()
+    assert "ABGEBROCHEN" in text and "abgebrochen (Strg+C)" in text
+    assert "Zurückholen: airplayctl uninstall --restore " in text
+    assert not p["unit"].exists()  # erster Dienst war schon entfernt
+    assert p["discover"].exists()  # Rest übersprungen
 
 
 def test_cli_execute_and_exit_1_on_error(tmp_path: Path) -> None:
@@ -530,7 +861,7 @@ def test_cli_execute_and_exit_1_on_error(tmp_path: Path) -> None:
     r.fail[("systemctl", "--user", "daemon-reload")] = 1
     out, err = io.StringIO(), io.StringIO()
     args = build_parser().parse_args(["uninstall", "--yes"])
-    assert cmd_uninstall(args, out, err, make_ctx=lambda: ctx) == 1
+    assert cmd_uninstall(args, out, err, make_ctx=lambda: ctx, geteuid=lambda: 1000) == 1
     assert "FEHLER" in out.getvalue() and "daemon-reload" in out.getvalue()
 
 
@@ -538,15 +869,15 @@ def test_cli_restore_requires_yes(tmp_path: Path) -> None:
     p = install_all(tmp_path)
     ctx, r = make_ctx(tmp_path)
     states(r)
-    plan = un.execute(ctx, un.plan_uninstall(ctx, restart_pipewire=False))
+    plan = un.execute(ctx, un.plan_uninstall(ctx))
     out = io.StringIO()
     args = build_parser().parse_args(["uninstall", "--restore", str(plan.backup_dir), "--json"])
-    assert cmd_uninstall(args, out, io.StringIO(), make_ctx=lambda: ctx) == 0
+    assert cmd_uninstall(args, out, io.StringIO(), make_ctx=lambda: ctx, geteuid=lambda: 1000) == 0
     data = json.loads(out.getvalue())
     assert data["command"] == "restore" and data["dry_run"] is True
     assert not p["discover"].exists()
     args = build_parser().parse_args(["uninstall", "--restore", str(plan.backup_dir), "--yes"])
-    assert cmd_uninstall(args, io.StringIO(), io.StringIO(), make_ctx=lambda: ctx) == 0
+    assert cmd_uninstall(args, io.StringIO(), io.StringIO(), make_ctx=lambda: ctx, geteuid=lambda: 1000) == 0
     assert p["discover"].read_bytes() == (FIX / "raop-discover.conf").read_bytes()
 
 
@@ -622,4 +953,29 @@ def test_restore_stream_target_entries_and_invalid_utf8() -> None:
 
 
 def test_unescape() -> None:
-    assert unescape("RAOP\\sto\\sKüche\\\\x\\o") == "RAOP to Küche\\x\\o"
+    assert unescape("RAOP\\sto\\sKüche\\\\x") == "RAOP to Küche\\x"
+    assert unescape("ALSA\\splug-in\\s\\oaudacity\\c") == "ALSA plug-in [audacity]"
+    assert unescape("a\\eb") == "a=b"
+    assert unescape("\\q\\") == "\\q\\"  # Unbekanntes und Escape am Ende bleiben
+
+
+def test_only_newline_splits_lines() -> None:
+    """U+2028, U+0085 & Co. sind Inhalt, keine Zeilenenden (GLib trennt nur an \\n)."""
+    data = (
+        "[restore-stream]\n"
+        "Output/Audio:application.name:X Output/Audio:application.name:Y:target=raop_sink.a\n"
+        "Output/Audio:application.name:Z\x85:volume=1.0 \n"
+    ).encode()
+    res = edit_restore_stream(data)
+    # Eine logische Zeile mit U+2028 im Schlüssel; ihr Wert beginnt mit raop_sink. → genau ein Eintrag
+    assert res.removed == (
+        "Output/Audio:application.name:X Output/Audio:application.name:Y:target=raop_sink.a",
+    )
+    # U+0085/U+2028 am Ende bleiben byte-gleich (kein Leerraum für GLib)
+    assert res.data.decode() == "[restore-stream]\nOutput/Audio:application.name:Z\x85:volume=1.0 \n"
+    dn = "[default-nodes]\ndefault.configured.audio.sink.0=alsa raop_sink.x\n".encode()
+    assert not edit_default_nodes(dn).changed  # Wert beginnt nicht mit raop_sink.
+    dn2 = "[default-nodes]\ndefault.configured.audio.sink.0=x\x85\ndefault.configured.audio.sink.1=raop_sink.y\n"
+    res2 = edit_default_nodes(dn2.encode())
+    assert res2.removed == ("default.configured.audio.sink.1=raop_sink.y",)
+    assert res2.data.decode() == "[default-nodes]\ndefault.configured.audio.sink.0=x\x85\n"

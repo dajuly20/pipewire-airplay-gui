@@ -1,9 +1,9 @@
 # PipeWire AirPlay GUI (RAOP) – `pipewire-airplay-gui`
 
-> **Installation jetzt und später:** siehe [INSTALL.md](INSTALL.md).
+> **Jetzt installieren:** siehe [Jetzt installieren](#jetzt-installieren-entwicklungsstand) · Ausführlich, auch für später: [INSTALL.md](INSTALL.md).
 
-> **Stand: Gerüst, noch nichts davon ist veröffentlicht.** Alles hier beschreibt den geplanten Zustand.
-> Befehle und Ausgaben können sich bis zur ersten Version noch ändern.
+> **Stand: Entwicklungsversion 0.1.0.dev0.** Heute gibt es `airplayctl status` und `airplayctl uninstall`.
+> Alles Weitere in dieser README (Tray, Pakete, `install`) ist geplant und kann sich bis zur ersten Version ändern.
 
 pipewire-airplay-gui macht AirPlay-Lautsprecher im Netz unter Linux zu ganz normalen Ausgängen, die man wie den
 eingebauten Lautsprecher auswählen kann. Dazu gehören ein Symbol im Tray (`pipewire-airplay-gui`) und ein Befehl für
@@ -39,6 +39,72 @@ das Terminal (`airplayctl`).
 
 Ob alles da ist, prüft `airplayctl install` selbst (siehe unten). Ohne Oberfläche läuft `airplayctl` auch
 allein, zum Beispiel per SSH.
+
+## Jetzt installieren (Entwicklungsstand)
+
+So installierst du den heutigen Stand. Er kann bisher **anzeigen** (`airplayctl status`) und die alte Einrichtung
+aus `setup-airplay.sh` **entfernen** (`airplayctl uninstall`). Tray, Fenster und der neue Suchdienst fehlen noch.
+Es wird nur für deinen Benutzer installiert, nichts systemweit, und PipeWire wird nie neu gestartet.
+
+**1. Voraussetzungen** (Linux Mint 22 / Ubuntu 24.04; meist schon vorhanden):
+
+```bash
+sudo apt install git pipx python3-gi python3-yaml gir1.2-glib-2.0 avahi-daemon pulseaudio-utils pipewire-bin
+```
+
+**2. Klonen und in den Ordner wechseln:**
+
+```bash
+git clone https://github.com/dajuly20/pipewire-airplay-gui ~/git/pipewire-airplay-gui
+cd ~/git/pipewire-airplay-gui
+```
+
+**3. Altlasten entfernen** (falls du früher `setup-airplay.sh` oder eine eigene `raop-discover.conf` benutzt hast).
+Läuft direkt aus dem Ordner; erst der Probelauf, dann mit `--yes` ausführen:
+
+```bash
+PYTHONPATH=src python3 -m pwairplay.cli uninstall
+PYTHONPATH=src python3 -m pwairplay.cli uninstall --yes
+```
+
+Alles wird vorher gesichert. Die alten Ausgänge verschwinden erst beim nächsten Neustart des Rechners, PipeWire
+wird nicht neu gestartet. Details: [INSTALL.md](INSTALL.md), Schritt A1.3.
+
+**4. Installieren** (mit pipx, verknüpft mit dem geklonten Ordner):
+
+```bash
+pipx install --editable --system-site-packages .
+```
+
+`--system-site-packages` ist nötig, damit das Programm die Python-GObject-Bibliothek des Systems benutzt.
+`--editable` heißt: Der Befehl läuft direkt aus dem geklonten Ordner.
+
+**5. Ausprobieren:**
+
+```bash
+airplayctl --version
+airplayctl status
+```
+
+Erwartet: `airplayctl 0.1.0.dev0`, danach eine Liste der AirPlay-Lautsprecher im Netz mit Adresse und Zustand.
+Meldet die Shell `command not found`, fehlt `~/.local/bin` im Pfad: einmal `pipx ensurepath` ausführen und ein
+neues Terminal öffnen.
+
+**Aktualisieren:**
+
+```bash
+git -C ~/git/pipewire-airplay-gui pull
+```
+
+Wegen `--editable` ist danach sofort die neue Version aktiv, ohne Neuinstallation.
+
+**Entfernen:**
+
+```bash
+pipx uninstall pipewire-airplay-gui
+```
+
+Getestet am 05.12.2026 auf Linux Mint 22.3 mit PipeWire 1.0.5.
 
 ## Installation
 
@@ -132,19 +198,20 @@ gleichen Namens mit fremdem Inhalt bleiben stehen. Die eigene `config.yaml` blei
 
 ```bash
 airplayctl uninstall                                   # Probelauf: zeigt alles, ändert nichts
-airplayctl uninstall --yes                             # ausführen (ohne PipeWire-Neustart)
-airplayctl uninstall --yes --restart-pipewire          # zusätzlich WirePlumber-Zustand bereinigen + Neustart
+airplayctl uninstall --yes                             # ausführen (nie ein PipeWire-Neustart)
+airplayctl uninstall --yes --force                     # auch wenn über den alten Dienst gerade Ton läuft
 airplayctl uninstall --restore ~/.local/state/pipewire-airplay-gui/backup/<zeit> --yes
 ```
 
 - Vor jeder Änderung wird gesichert: `~/.local/state/pipewire-airplay-gui/backup/<zeitstempel>/` mit
   `manifest.json` (Pfad, sha256, Art der Änderung, Unit-Zustand vorher). `--restore` schreibt genau das bitgenau
   zurück und schaltet Units wieder ein, die vorher eingeschaltet waren.
-- Ohne `--restart-pipewire` läuft raop-discover im Haupt-PipeWire bis zum nächsten Neustart weiter, und die
-  gemerkten RAOP-Einträge von WirePlumber (`default-nodes`, `restore-stream`) bleiben stehen.
-- Mit `--restart-pipewire` (einziger Fall, in dem das Programm PipeWire neu startet, nur auf ausdrücklichen
-  Wunsch): `stop wireplumber` → Dateien bereinigen → `restart pipewire pipewire-pulse` → `start wireplumber`.
-  Ton bricht kurz ab. Danach Chrome und Claude-App neu starten; ReSpeaker ggf. in pavucontrol aus/an.
+- PipeWire, pipewire-pulse und WirePlumber werden nie neu gestartet (ADR-0005, Ton und Mikro bleiben
+  ungestört). raop-discover im Haupt-PipeWire läuft deshalb bis zum nächsten Neustart des Rechners weiter (mit
+  Linger; ohne Linger bis zur nächsten Anmeldung). Die Option `--restart-pipewire` gibt es nicht mehr.
+- Tote RAOP-Einträge von WirePlumber (`default-nodes`, `restore-stream`) werden nur angezeigt, nie geändert; sie
+  sind harmlos. Alte Sicherungen mit WirePlumber-Dateien: diese Einträge überspringt `--restore`.
+- Läuft gerade Ton über den alten Dienst, bricht `--yes` ohne `--force` ab, bevor sich etwas ändert.
 - `--json` liefert einen Bericht mit stabilen Feldern (beschrieben in `pwairplay/services/uninstall.py`).
 
 ## Bedienung

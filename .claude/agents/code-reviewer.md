@@ -12,7 +12,7 @@ Prüfe besonders:
 2. **Sicherheit:** keine Shell-Strings, kein `shell=True`, Eingaben aus mDNS/Config gelten als feindlich
    (Namen können `;`, `/`, `"` enthalten); Dateirechte; keine Geheimnisse in Logs.
 3. **Prozesse:** nichts wird per Namensmuster beendet; nur über PID + Binärpfad + Elternprozess.
-4. **Systemschutz:** Haupt-PipeWire wird nie neu gestartet; `apply` hat einen Rückfall; nichts überschreibt
+4. **Systemschutz (MUSS, Julian, ADR-0005):** Keine Umgehung von `validate_argv`/`guard_argv`; nie Schreiben unter `~/.local/state/wireplumber/`; Kein Codepfad startet pipewire, pipewire-pulse oder wireplumber neu oder stoppt sie (blockierender Befund!); `apply` hat einen Rückfall; nichts überschreibt
    Nutzerdateien ohne Sicherung.
 5. **Konzepttreue:** widerspricht etwas Abschnitt 0 (Julians Entscheidungen)?
 6. **Tests:** decken die Tests das Verhalten ab, oder nur den glücklichen Pfad? Führe `pytest -q` selbst aus.

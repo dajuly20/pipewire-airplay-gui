@@ -48,8 +48,9 @@ TIMEOUT_MIN_S = 0.5
 TIMEOUT_MAX_S = 60.0
 
 
-#: Steuer-, Format-, Zeilen- und Absatztrennzeichen (U+2028/U+2029 brechen sonst Zeilen um).
-_MASKED_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
+#: Steuer-, Format-, Zeilen- und Absatztrennzeichen (U+2028/U+2029 brechen sonst Zeilen um) und einzelne
+#: Surrogate (ungültiges UTF-8 in Pfaden, surrogateescape) – die ließen sich sonst nicht ausgeben.
+_MASKED_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs"})
 
 
 def safe_text(s: str) -> str:
@@ -66,10 +67,17 @@ def safe_text(s: str) -> str:
 
 
 def dump_json(data: object, out: TextIO) -> None:
-    """JSON (UTF-8, eingerückt) mit maskierten C1-Steuerzeichen; bleibt gültiges JSON mit gleichem Inhalt."""
+    """JSON (UTF-8, eingerückt) mit maskierten C1-Steuerzeichen, U+2028/U+2029 und einzelnen Surrogaten
+    (surrogateescape aus Pfaden); bleibt gültiges JSON mit gleichem Inhalt und lässt sich immer als UTF-8
+    schreiben."""
     text = json.dumps(data, ensure_ascii=False, indent=2)
     out.write(
-        "".join(f"\\u{ord(c):04x}" if 0x80 <= ord(c) <= 0x9F or c in "\u2028\u2029" else c for c in text)
+        "".join(
+            f"\\u{ord(c):04x}"
+            if 0x80 <= ord(c) <= 0x9F or c in "\u2028\u2029" or 0xD800 <= ord(c) <= 0xDFFF
+            else c
+            for c in text
+        )
     )
     out.write("\n")
 
@@ -110,17 +118,15 @@ def build_parser() -> argparse.ArgumentParser:
         description=_(
             "Entfernt raop-discover.conf, raop-music-assistant.service/.conf aus setup-airplay.sh und die "
             "eigenen Dateien von pipewire-airplay-gui. Ohne --yes wird nur angezeigt, was passieren würde. "
-            "Vorher wird alles nach ~/.local/state/pipewire-airplay-gui/backup/<zeitstempel>/ gesichert."
+            "Vorher wird alles nach ~/.local/state/pipewire-airplay-gui/backup/<zeitstempel>/ gesichert. "
+            "PipeWire, pipewire-pulse und WirePlumber werden nie neu gestartet (Ton und Mikro bleiben ungestört)."
         ),
     )
     p_un.add_argument("--yes", action="store_true", help=_("wirklich ausführen (sonst Probelauf)"))
     p_un.add_argument(
-        "--restart-pipewire",
+        "--force",
         action="store_true",
-        help=_(
-            "zusätzlich WirePlumber-Zustand bereinigen und PipeWire neu starten "
-            "(Ton bricht kurz ab; Chrome und Claude-App danach neu starten)"
-        ),
+        help=_("auch ausführen, wenn über einen zu stoppenden Dienst gerade Ton läuft (der bricht dann ab)"),
     )
     p_un.add_argument(
         "--restore",
@@ -128,7 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help=_("Sicherungsordner zurückschreiben (wirkt nur mit --yes)"),
     )
-    p_un.add_argument("--json", action="store_true", help=_("Bericht als JSON (schema_version 1)"))
+    p_un.add_argument("--json", action="store_true", help=_("Bericht als JSON (schema_version 2)"))
     return parser
 
 
@@ -187,10 +193,16 @@ def cmd_uninstall(
     out: TextIO,
     err: TextIO,
     make_ctx: Callable[[], SystemContext] = _live_context,
+    geteuid: Callable[[], int] = os.geteuid,
 ) -> int:
-    """uninstall bzw. uninstall --restore: ohne --yes Probelauf (Exit 0), mit --yes ausführen (Fehler → 1)."""
+    """uninstall bzw. uninstall --restore: ohne --yes Probelauf, mit --yes ausführen (Fehler → 1).
+
+    Als root: Abbruch (Exit 1). Der Sicherungsordner steht sofort nach dem Anlegen auf stderr. Strg+C während
+    der Ausführung: Teilbericht mit „Zurückholen: …“ und Exit 130.
+    """
     from pwairplay.services import uninstall as un
 
+    un.refuse_root(geteuid())
     try:
         ctx = make_ctx()
     except ImportError as exc:
@@ -202,16 +214,28 @@ def cmd_uninstall(
         )
         return EXIT_ERROR
     if args.restore is not None:
-        plan = un.plan_restore(ctx, args.restore, restart_pipewire=args.restart_pipewire)
+        plan = un.plan_restore(ctx, args.restore)
     else:
-        plan = un.plan_uninstall(ctx, restart_pipewire=args.restart_pipewire)
+        plan = un.plan_uninstall(ctx, force=args.force)
+    plan.force = args.force
+
+    def announce(path: Path) -> None:
+        print(safe_text(_("Sicherung angelegt: {dir}").format(dir=path)), file=err, flush=True)
+
+    code = EXIT_OK
     if args.yes:
-        un.execute(ctx, plan)
+        try:
+            un.execute(ctx, plan, on_backup=announce)
+        except KeyboardInterrupt:
+            plan.interrupt()
+            code = EXIT_INTERRUPTED
     if args.json:
         dump_json(un.to_json(plan), out)
     else:
         out.write("\n".join(safe_text(line) for line in un.format_text(plan).splitlines()) + "\n")
-    return EXIT_OK if plan.ok else EXIT_ERROR
+    if code == EXIT_OK and not plan.ok:
+        code = EXIT_ERROR
+    return code
 
 
 # ---------------------------------------------------------------- Textausgabe

@@ -10,6 +10,12 @@ from pathlib import Path
 APP = "pipewire-airplay-gui"
 
 
+def _xdg(env: Mapping[str, str], key: str) -> str | None:
+    """Wert einer XDG-Variable, nur wenn absolut."""
+    value = env.get(key) or ""
+    return value if value.startswith("/") else None
+
+
 @dataclass(frozen=True, slots=True)
 class Paths:
     config_dir: Path
@@ -34,11 +40,13 @@ class Paths:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Paths:
+        """Pfade nach XDG. Relative ``XDG_*``-Werte sind laut Spezifikation ungültig und werden verworfen
+        (sonst hinge der Ort vom aktuellen Ordner ab)."""
         e = os.environ if env is None else env
         home = Path(e.get("HOME") or Path.home())
-        config = Path(e.get("XDG_CONFIG_HOME") or home / ".config")
-        state = Path(e.get("XDG_STATE_HOME") or home / ".local" / "state")
-        runtime = e.get("XDG_RUNTIME_DIR")
+        config = Path(_xdg(e, "XDG_CONFIG_HOME") or home / ".config")
+        state = Path(_xdg(e, "XDG_STATE_HOME") or home / ".local" / "state")
+        runtime = _xdg(e, "XDG_RUNTIME_DIR")
         return cls(
             config_dir=config / APP,
             state_dir=state / APP,

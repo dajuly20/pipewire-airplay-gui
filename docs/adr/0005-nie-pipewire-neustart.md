@@ -1,0 +1,250 @@
+# ADR-0005: Nie PipeWire, pipewire-pulse oder WirePlumber neu starten
+
+- **Status:** vorgeschlagen (Architekt, 2026-12-05, Auftrag P-1)
+- **Bezug:** KONZEPT-GUI.md Abschnitt 0 („MUSS: Ton und Mikro brechen nie weg“), 0a.10, 2, 6, 7 · ADR-0001
+  (Besitz, Fehlerarten), ADR-0002 (Abschnitte 1, 3, 5), ADR-0003 (`preferences`) · LIVE-TESTS.md (Test 1, 16:27;
+  Deinstallation 18:08)
+- **Ändert:** ADR-0002 Abschnitt 1 (Unit ohne `Also=`), 3 (apply), 5 (Migration komplett neu), Konzept 0a.10 und 6
+
+## Kontext
+Am 2026-12-05 brachen dreimal Ton (Chrome, Claude-App) und Mikro (ReSpeaker) weg, jedes Mal nach einem Neustart des
+Haupt-PipeWire: 17:42, 18:08 (`airplayctl uninstall --restart-pipewire`), 18:09:53 (`--restore --restart-pipewire`).
+Julian: „das darf im finalen nicht mehr passieren“ (Abschnitt 0, MUSS).
+
+Lesend am Laptop geprüft (PipeWire 1.0.5, WirePlumber 0.4.17, 18:13), dazu Quelltext 1.0.5 von `impl-core.c`,
+`impl-module.c`, `module-raop-discover.c`, `module-raop-sink.c` und `/usr/share/wireplumber/scripts/restore-stream.lua`:
+
+1. **Rechte im Haupt-Graphen (pw-dump):** alle Module `permissions: [r, m]` (fest im Code: `PW_MODULE_PERM_MASK`),
+   raop-sink-Nodes und Clients `[r, w, x, m]`, Metadata `default`/`route-settings` `[r, w, x]`.
+   `registry_destroy()` verlangt `X` → **`pw-cli destroy` auf ein Modul wird immer abgelehnt** (auch für
+   „unrestricted“-Clients); auf raop-sink-Nodes/Clients wäre es erlaubt.
+2. **raop-discover 1.0.5 legt zerstörte Ausgänge wieder an:** stirbt ein raop-sink-Untermodul (Node zerstört →
+   Stream-Fehler → `pw_impl_module_schedule_destroy`; Client zerstört → `core_destroy`), setzt `submodule_destroy`
+   nur `t->module = NULL`; der Tunnel bleibt. Bei der nächsten mDNS-Meldung nach einem `REMOVE` (Gerät Standby/zurück,
+   Netzwechsel, MA-Neustart, IPv6 weg) entsteht der Ausgang neu. Altausgänge lassen sich also nur **zeitweise** entfernen.
+3. **Altlast läuft gerade wieder:** nach dem Restore 18:09:53 ist `~/.config/pipewire/pipewire.conf.d/raop-discover.conf`
+   zurück, Modul id 29 geladen, drei Ausgänge (`raop_sink.…`); `raop-music-assistant.service` liegt wieder in
+   `~/.config/systemd/user/`.
+4. **`Linger=yes`** für julian: die systemd-Benutzerinstanz und damit PipeWire überleben das **Abmelden**. „Wirkt
+   nach der nächsten Anmeldung“ stimmt hier nicht; erst ein Neustart des Rechners (oder ein Absturz/Update von
+   PipeWire) lädt die Config neu.
+5. **WirePlumber 0.4.17 schreibt seinen Zustand selbst und komplett:** `restore-stream.lua` speichert die ganze
+   Tabelle 1 s nach jeder Änderung (`storeAfterTimeout`), `module-default-nodes` nach `save-interval-ms`
+   (Liste `default.configured.audio.sink.0…15`, neuester vorn). Eine Datei, die man bei laufendem WirePlumber ändert,
+   wird bei der nächsten Änderung überschrieben – deshalb hat `uninstall --restart-pipewire` WirePlumber gestoppt.
+   Es gibt **keinen Laufzeitweg zum Löschen** von `restore-stream`-Einträgen (`route-settings` ignoriert `value == nil`);
+   Ziel-Einträge verschwinden nur, wenn ein **laufender** Stream `target.object = -1` bekommt.
+6. **Tote Einträge sind harmlos:** `restoreTarget` sucht den Node per Name, findet keinen → tut nichts.
+   `default-nodes` nimmt beim Fehlen des Standardziels den nächsten **vorhandenen** Namen aus der Liste. Heute:
+   `default.configured.audio.sink = raop_sink.music.local.…7331` (gibt es nicht) → wirksam ist
+   `alsa_output.pci-0000_00_1f.3.analog-stereo`. Mit festen Namen `airplay.<id>` (ADR-0002) entstehen keine neuen
+   toten Einträge; die alten `raop_sink.…` kommen nach der Migration nur wieder, wenn ein Ausgang der Auffangregel
+   zufällig denselben Standardnamen bekommt (dann verhält er sich wie heute).
+7. **Discover als eigener Prozess** ist ein gewöhnlicher Client (`pipewire -c …`, Vorlage `filter-chain.service`).
+   Sein Neustart entfernt nur seine eigenen Nodes; Streams darauf wandern um und kommen zurück (Test 1, 16:27:
+   Claude-Stream sprang auf einen anderen AirPlay-Ausgang und kam von selbst zurück). Chrome, Claude und das Mikro
+   hängen an `pipewire-pulse` bzw. ALSA-Nodes des Haupt-PipeWire, nicht an diesem Prozess.
+8. **Achtung `Also=pipewire.socket`:** `filter-chain.service` (und ADR-0002 Abschnitt 1) hat es im `[Install]`.
+   `systemctl --user disable <unsere-unit>` schaltet `Also=`-Units **mit ab** → `uninstall` hätte `pipewire.socket`
+   deaktiviert. Für ein Paket von PipeWire selbst sinnvoll, für uns falsch.
+9. **Audio-Hilfsprozesse (lesend):** Chrome `1108178` (Eltern 60246, `/opt/google/chrome/chrome`), Claude-App
+   `1104174` (Eltern 4068, `/usr/lib/claude-desktop/claude-desktop (deleted)` – Binärdatei nach Update ersetzt),
+   whatsie (Flatpak, `/app/lib/libexec/QtWebEngineProcess`, gestartet 03.12., also vor dem Neustart). Chrome und
+   Claude haben ihren Audio-Dienst nach 18:09:53 neu (18:13:41 bzw. 18:11:01), ohne dass der Browser neu startete.
+   Ob das Chromium von selbst tut oder Julian nachgeholfen hat, ist offen (Test R1).
+
+## Entscheidung
+
+### 1. Grundsatz (ohne Ausnahme im Produkt)
+Kein Codepfad von `pwairplay`, `airplayctl` oder `pipewire-airplay-gui` stoppt, startet neu, beendet, maskiert oder
+deaktiviert `pipewire`, `pipewire-pulse`, `wireplumber` (Service **und** Socket) oder `pipewire-session-manager`.
+Auch kein Notfallknopf. Ein Neustart, der doch nötig scheint, wird **als Befehl zum Kopieren** angezeigt, nie
+ausgeführt. Das ist strenger als Abschnitt 0 („nur nach ausdrücklicher Rückfrage“) und erfüllt ihn; siehe offene Frage 1.
+
+Erlaubt bleiben lesende Abfragen (`systemctl --user show|is-active|is-enabled|status|cat` auf diese Units, `pw-dump`,
+`pw-metadata` lesen) und Schalten über die normalen Schnittstellen (`wpctl set-default|set-volume`,
+`pactl move-sink-input`, `pw-metadata -n default … target.object`), die auch das Panel benutzt.
+
+### 2. AirPlay-Suche nur als eigener Prozess
+Wie ADR-0002 Abschnitt 1. Änderungen an `stream.rules` = nur `pipewire-airplay-gui-discover.service` (bzw. das eigene
+Kindprozess-Objekt) neu starten. Ergänzungen:
+- **Kein `Also=` im `[Install]`** der Unit (Kontext 8). `WantedBy=default.target pipewire.service`, `BindsTo=pipewire.service`
+  bleiben (wirken nur in Richtung PipeWire → unser Dienst).
+- Ein Neustart des eigenen Dienstes berührt Chrome/Claude/Mikro nicht (Kontext 7). Er unterbricht nur AirPlay-Streams;
+  dafür gilt weiter ADR-0002 Abschnitt 3 (nur bei Änderung, `BusyStreaming` ohne `--force`, Verlust-Schutz-Frist).
+  Bestätigung durch Live-Test N1 (unten), weil Test 1 nur einen stummen Claude-Stream hatte.
+
+### 3. Migration aus `pipewire.conf.d` ohne Neustart: **dulden bis zum nächsten PipeWire-Start**
+Ablauf in `install` (ersetzt ADR-0002 Abschnitt 5, Schritte 3 und 4):
+1. Altdienst (`raop-music-assistant.service`, eigener Prozess): wie bisher stoppen und abschalten (nach Rückfrage,
+   `BusyStreaming`-Prüfung wie bei apply). Unkritisch, Kontext 7.
+2. Nutzer-Datei `raop-discover.conf` → `raop-discover.conf.disabled-by-pipewire-airplay-gui`. Harmlos: PipeWire liest
+   sie nur beim Start.
+3. **Das laufende Modul bleibt bis zum nächsten Start des Haupt-PipeWire** (Neustart des Rechners, PipeWire-Update,
+   Absturz). Kein `pw-cli destroy`, kein Verstecken.
+4. Bis dahin verhindert `discover may-start` (ExecCondition bzw. Prüfung vor dem Kindprozess) den neuen Prozess →
+   **keine Duplikate**. Die alten Ausgänge funktionieren weiter wie heute. `apply` schreibt die Config trotzdem
+   (`blocked_by_legacy=True`). Sobald PipeWire irgendwann ohne die Datei startet, startet unser Dienst über
+   `WantedBy=pipewire.service` von selbst.
+5. Status/Tray/CLI: Issue `legacy_pending` („Umstellung wirkt nach dem nächsten Neustart des Rechners. Bis dahin
+   gelten die alten AirPlay-Ausgänge.“). Bei `Linger=no` darf der Text „nach der nächsten Anmeldung“ lauten
+   (`loginctl show-user -p Linger`, lesend).
+- raop-discover aus **System**-Verzeichnissen: unverändert Befund mit Befehl zum Kopieren.
+
+Begründung: Module sind nicht entladbar (Kontext 1). Nodes zerstören ginge, aber raop-discover legt sie bei der nächsten
+mDNS-Änderung wieder an (Kontext 2) – dann gäbe es Duplikate zum neuen Prozess, und ist ein `raop_sink.…`-Name noch das
+gemerkte Standardziel, springt der Standardausgang auf den Wiedergänger. „Verstecken“ geht in WirePlumber 0.4 nur per
+Config-Regel, die selbst einen WirePlumber-Neustart braucht. Dulden kostet nur Zeit (neue Regeln wirken erst nach dem
+nächsten Rechnerstart) und hat kein Risiko für Ton und Mikro.
+
+### 4. WirePlumber-Zustand: **nicht anfassen**
+- Kein Schreiben in `~/.local/state/wireplumber/*` (weder `uninstall` noch `restore` noch `install`). Ohne Stopp von
+  WirePlumber sinnlos (Kontext 5), mit Stopp verboten.
+- Tote Einträge werden nur **gemeldet** (Diagnose/`uninstall`-Probelauf, Kategorie `wireplumber`, Art `stale_state`,
+  „harmlos“). `pwairplay.services.wpstate` bleibt als reiner Parser für diese Anzeige.
+- Laufzeit-Schalter, die WirePlumber selbst speichert, sind erlaubt und genügen:
+  - Standardziel: `wpctl set-default <id>` bzw. `pw-metadata -n default 0 default.configured.audio.sink
+    '{ "name": "<node.name>" }' Spa:String:JSON` (dasselbe, was das Panel tut).
+  - Gemerktes Programm-Ziel löschen (0a.6, „nur jetzt“): bei **laufendem** Stream `target.object = -1` in Metadata
+    `default` (`restore-stream` entfernt dann `…:target`). Für beendete Programme bleibt der tote Eintrag (harmlos).
+- Nebenbefund für 0a.8 (Startlautstärke): `restore-stream` merkt Lautstärken der Ausgänge über `media.name`
+  („RAOP to Küche“), nicht über `node.name`. Der neue Prozess erbt also die alten 100–125 %. Vorschlag für ADR-0002
+  Regel 1: `stream.props` mit `state.restore-props = false` **oder** eigenem `media.name`; Entscheidung bei S2-Planung.
+
+### 5. Reparieren nach einem fremden Neustart: `pwairplay.control.recover`
+Das Programm startet nie neu, aber PipeWire kann trotzdem neu starten (Update, Absturz, Julian von Hand). Danach
+repariert `recover` die bekannten Folgen. Es ist der **einzige** Ort, an dem fremde Prozesse ein Signal bekommen.
+```python
+# pwairplay.control.recover  (Kern ohne gi; Signale nur über pwairplay.system.signals)
+@dataclass(frozen=True, slots=True)
+class AudioStack:                       # nur lesend: systemctl --user show -p MainPID,ExecMainStartTimestampMonotonic
+    pipewire_pid: int | None; pulse_pid: int | None; wireplumber_pid: int | None
+    started_mono_us: int | None         # Start von pipewire-pulse (Chrome/Electron hängen dort), sonst pipewire
+
+@dataclass(frozen=True, slots=True)
+class ProcIdentity:                     # Beweis gegen PID-Wiederverwendung
+    pid: int; starttime_ticks: int      # /proc/<pid>/stat Feld 22
+    exe: str                            # /proc/<pid>/exe, Suffix " (deleted)" abgeschnitten, deleted: bool extra
+    deleted: bool; uid: int; ppid: int; parent_exe: str
+
+@dataclass(frozen=True, slots=True)
+class AudioHelper:
+    ident: ProcIdentity
+    app: str                            # Anzeige: Programmname aus parent_exe (chrome, claude-desktop, …)
+    sandboxed: bool                     # Flatpak/Snap (exe beginnt mit /app/ oder /snap/, oder cgroup app-flatpak-*)
+
+class HelperAction(StrEnum): RESTARTED="restarted"; WAITING="waiting_for_playback"; SKIPPED="skipped"; FAILED="failed"
+class InputAction(StrEnum):  OK="ok"; RESET_OK="reset_ok"; RESET_FAILED="reset_failed"; SKIPPED="skipped"
+
+@dataclass(frozen=True, slots=True)
+class InputCard:
+    card_name: str; profile: str; source_name: str      # nur Karten mit Eingang, device.bus = usb
+
+@dataclass(frozen=True, slots=True)
+class RecoverReport:
+    stack: AudioStack
+    helpers: tuple[tuple[AudioHelper, HelperAction, str | None], ...]
+    inputs: tuple[tuple[InputCard, InputAction, float | None], ...]   # Peak nachher (0..1) oder None
+    dry_run: bool
+
+def audio_stack(ctx) -> Op[AudioStack]
+def find_stale_audio_helpers(ctx, stack: AudioStack) -> Op[list[AudioHelper]]
+def restart_audio_helper(ctx, helper: AudioHelper, *, wait_s: float = 5.0) -> Op[HelperAction]
+def find_input_cards(ctx) -> Op[list[InputCard]]
+def input_peak(ctx, source_name: str, *, seconds: float = 1.0) -> Op[float]   # parec --raw, eigenes Zeitlimit
+def reset_input_card(ctx, card: InputCard) -> Op[InputAction]
+def recover(ctx, *, dry_run: bool = True, helpers: bool = True, inputs: bool = True) -> Op[RecoverReport]
+```
+**Audio-Hilfsprozess = alles zugleich** (nie per Namensmuster, Konzept 7):
+`/proc/<pid>/cmdline` als argv enthält genau `--type=utility` **und** `--utility-sub-type=audio.mojom.AudioService`;
+gleiche UID; `starttime` **vor** `AudioStack.started_mono_us` (Umrechnung über `CLK_TCK` und Boot-Zeit); `exe` des
+Prozesses = `exe` des Elternprozesses (Chromium/Electron startet Helfer aus demselben Binary; QtWebEngine: Elternteil
+lädt `QtWebEngineProcess` → als bekannte Ausnahme über Pfad-Endung `/QtWebEngineProcess`); Elternprozess lebt.
+`sandboxed` → nicht anfassen, nur melden (Store-Variante, Konzept 8).
+**`restart_audio_helper`:** Identität **unmittelbar vorher neu lesen** und vergleichen (PID, starttime, exe, ppid);
+dann `SIGTERM` an genau diese PID (`pwairplay.system.signals.terminate(ident)` vergleicht noch einmal), höchstens
+`wait_s` warten. Danach: neuer Helfer mit demselben Elternprozess → `RESTARTED`; keiner → `WAITING` (Chromium startet
+ihn erfahrungsgemäß bei der nächsten Wiedergabe; Test R1). Nie `SIGKILL`, nie den Elternprozess.
+**Mikro:** `find_input_cards` aus pw-dump (Device mit `device.bus = usb` und mindestens einem `Audio/Source`-Node).
+`input_peak` startet `parec --device=<source> --raw --format=s16le --channels=1` als **eigenes** Gio.Subprocess,
+liest `seconds`, beendet nur dieses Objekt. Peak > 0 → `OK`, keine Änderung. Peak = 0 oder kein Datenstrom →
+`pactl set-card-profile <karte> off`, 1 s, altes Profil zurück, erneut messen → `RESET_OK`/`RESET_FAILED`. Nie während
+das Mikro von einem Programm aufgenommen wird **und** Pegel > 0 hat.
+**Auslöser:**
+- CLI: `airplayctl repair audio [--yes] [--json]` (ohne `--yes` Probelauf: zeigt, wen es träfe).
+- Tray: „Kein Ton? Reparieren“ und automatisch, wenn der Monitor einen **neuen** pipewire-/pipewire-pulse-MainPID
+  sieht (pw-dump-Monitor bricht ab und verbindet neu). Verhalten nach ADR-0003 `preferences.recover_after_audio_restart:
+  auto | ask | "off"`, Vorschlag **`ask`** (Benachrichtigung mit Knopf), weil das Beenden fremder Prozesse eine
+  Rückfrage verdient; Abschnitt 0 sagt „automatisch“ → offene Frage 2.
+
+### 6. Durchsetzung im Code (P-3)
+- **Laufzeit-Sperre** `pwairplay.system.command.guard_argv(argv)`, aufgerufen in `validate_argv` (also für
+  `GioRunner` **und** `FakeRunner`). Neue Fehlerart `ForbiddenAudioAction(PwairplayError)`, `code =
+  "forbidden_audio_action"`, Exit 1. Regel: Programmname (Basename, auch nach `env`) `systemctl` und irgendein Argument
+  ist eine geschützte Unit (`pipewire`, `pipewire-pulse`, `wireplumber`, `pipewire-session-manager`, jeweils ohne
+  Endung oder mit `.service`/`.socket`) **und** das Verb ist **nicht** in der Lesemenge {`show`, `status`, `is-active`,
+  `is-enabled`, `is-failed`, `cat`, `list-units`, `list-dependencies`} → Sperre. Ebenso gesperrt: `systemctl … isolate`,
+  `systemctl --user exit`, `kill`/`pkill`/`killall` als Programm, `pactl exit`, `pactl unload-module` (bis Test 14 einen
+  Parkplatz per pactl beschließt; dann nur IDs aus dem eigenen Register), `pw-cli destroy`,
+  `pw-cli quit`, `busctl`/`gdbus`/`dbus-send` mit `RestartUnit|StopUnit|KillUnit|TryRestartUnit|ReloadOrRestartUnit|
+  ReloadOrTryRestartUnit|RestartUnitWithMode|EnqueueUnitJob`, `systemd-run` mit `systemctl` dahinter.
+- **Signale** nur in `pwairplay.system.signals` (`terminate(ident)`); eigene Kindprozesse nur über ihr
+  Gio.Subprocess-Objekt (`force_exit`/`send_signal`).
+- **Statischer Test** `tests/test_no_audio_restart.py`:
+  1. AST über `src/**/*.py`: Jede `Call`/`List`/`Tuple`, deren Zeichenketten (auch über Modulkonstanten aufgelöst, z. B.
+     `AUDIO_UNITS`) ein Schreib-Verb **und** eine geschützte Unit enthalten → Fehler. Keine Ausnahmeliste.
+  2. Text-Suche über `src/`, `data/`, `packaging/` (Unit-Vorlagen, Skripte): Regex
+     `(restart|stop|kill|try-restart|reload-or-restart|condrestart|mask|disable)\b.{0,80}\b(pipewire|wireplumber)` und
+     umgekehrt; Treffer nur in Kommentaren/Docstrings erlaubt, die mit `# erlaubt: ADR-0005` markiert sind.
+  3. Die D-Bus-Methodennamen oben kommen außerhalb von `command.py` (Sperrliste) nicht vor.
+  4. `os.kill`, `os.killpg`, `signal.pthread_kill`, `subprocess`, `os.system`, `os.exec*` nur in den erlaubten Modulen
+     (`system/signals.py`; `subprocess` nirgends).
+  5. Unit-Vorlagen: kein `Also=`, kein `PartOf=`/`Requisite=` auf geschützte Units; nur `BindsTo/After/WantedBy`.
+  6. `guard_argv`-Tabelle: verbotene Varianten (`systemctl --user --no-block restart pipewire`, `/usr/bin/systemctl
+     restart --user wireplumber.service`, `env LC_ALL=C systemctl stop pipewire-pulse.socket`, `systemctl --user
+     disable pipewire.socket`, `busctl --user call … RestartUnit ss pipewire.service replace`) → `ForbiddenAudioAction`;
+     erlaubte (`systemctl --user restart pipewire-airplay-gui-discover.service`, `systemctl --user show -p MainPID
+     pipewire.service`, `systemctl --user stop raop-music-assistant.service`) → ok.
+- **Review-Prüfpunkt** (code-reviewer.md Punkt 4): zusätzlich „keine Umgehung von `validate_argv` (kein eigener
+  Subprocess-Start)“ und „kein Schreiben unter `~/.local/state/wireplumber/`“.
+
+## Alternativen
+- **`pw-cli destroy` auf das alte Modul:** unmöglich (`PW_MODULE_PERM_MASK = r|m`, Kontext 1). Verworfen.
+- **Alte raop-sink-Nodes/Clients zerstören + Wächter, der Wiedergänger sofort wieder zerstört:** technisch erlaubt (`x`),
+  aber Duplikate und springende Standardausgänge bis der Wächter greift; Eingriff in Objekte des Haupt-PipeWire
+  im Dauerbetrieb. Verworfen; als Forschung Test N3 (optional, nur mit Julian).
+- **WirePlumber-Regel zum Verstecken:** braucht WirePlumber-Neustart. Verworfen.
+- **WirePlumber stoppen, Dateien ändern, starten** (S1-9): genau die Ursache der Ausfälle. Verworfen.
+- **Default-Liste durch 16× `set-default` „wegschieben“:** schaltet den Ton 16-mal um. Verworfen.
+- **Neustart nach Rückfrage im Produkt** (Wortlaut Abschnitt 0): nicht nötig, weil die Migration ohne auskommt;
+  jeder vorhandene Codepfad wäre eine Gefahr bei Fehlbedienung. Zurückgestellt (offene Frage 1).
+
+## Folgen
+- `uninstall`/`restore` verlieren `--restart-pipewire`, das Schreiben der WirePlumber-Dateien und die Aktion
+  `restart_audio`; JSON `schema_version` 2 (Feld `restart_pipewire` entfällt, Art `pending_restart` → `stale_state`
+  bzw. `legacy_pending`). Alte Sicherungen mit WirePlumber-Dateien: diese Einträge werden beim Restore übersprungen
+  (`keep`, Grund `wp_runtime_owned`).
+- Nach `install` laufen bis zum nächsten Rechnerstart die alten Ausgänge; neue Regeln (Ausblenden, Umbenennen,
+  Adressreparatur) wirken erst danach. Das muss im Tray sichtbar sein (Issue `legacy_pending`).
+- Konzept 10, Test 2 („Haupt-PipeWire neu starten“) darf kein Teammitglied ausführen; er wird zu „nach Neustart des
+  Rechners prüfen“ (N2).
+- Neues Modul `control/recover.py`, `system/signals.py`, Fehlerart `ForbiddenAudioAction`, Config-Schlüssel
+  `preferences.recover_after_audio_restart`, Issue-Codes `legacy_pending`, `audio_restart_detected`, `stale_state`.
+
+## Live-Tests, die das bestätigen müssen
+| # | Test | Bedingung |
+|---|---|---|
+| N1 | Discover-Dienst (bzw. heute `raop-music-assistant.service`) neu starten, während Chrome **hörbar** auf dem Laptop spielt, die Claude-App offen ist und `parec` vom ReSpeaker misst: PIDs von pipewire/pulse/wireplumber gleich, Chrome-sink-input-ID gleich, Peak durchgehend > 0 | Julian da, kein Meeting |
+| N2 | Nach Neustart des **Rechners** (ersetzt Test 2): alte Datei umbenannt → kein Modul 29, unser Dienst läuft, keine Duplikate, Standardausgang sinnvoll | ergibt sich bei der Migration |
+| N3 | optional: `pw-cli destroy <node>` auf einen alten raop-sink (nicht Modul): verschwindet er, kommt er wieder (wann)? | nur Julian, nichts spielt |
+| N4 | `install` mit laufender Altlast: `may-start` sperrt, `legacy_pending` sichtbar, kein Ton bricht weg | nach P-2 |
+| R1 | Nur wenn PipeWire **ohnehin** neu gestartet ist (Update/Absturz): `airplayctl repair audio` (Probelauf, dann `--yes`): findet nur Helfer mit Startzeit davor; Chrome/Claude spielen danach wieder; startet Chromium den Helfer selbst neu? | Julian entscheidet, nie absichtlich neu starten |
+| R2 | ReSpeaker-Pegelprüfung ohne Neustart (nur `input_peak`, lesend) und, falls Peak = 0, Profil aus/an | Julian, kein Meeting |
+
+## Offene Fragen an Julian
+1. Abschnitt 0 erlaubt einen Neustart „nach ausdrücklicher Rückfrage“. Vorschlag hier: **gar keiner im Programm**,
+   nur Befehl zum Kopieren. Einverstanden?
+2. Reparatur nach fremdem PipeWire-Neustart: **automatisch** (Abschnitt 0) oder **Rückfrage per Benachrichtigung**
+   (Vorschlag, weil fremde Prozesse beendet werden)?
+3. Migration: bis zum nächsten **Rechnerstart** mit den alten Ausgängen leben (Linger ist an)? Oder Linger ausschalten,
+   damit Abmelden reicht?

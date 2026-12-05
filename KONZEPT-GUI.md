@@ -22,6 +22,10 @@ Mockups (Design-Canvas, privat): https://claude.ai/artifact/S1kncVRcULN2PaS4nbGM
 | App-ID | `io.github.dajuly20.PipewireAirplayGui` |
 | Lautstärke | Obergrenze fest **100 %**, nicht einstellbar höher; Mausrad in Variante B = Lautstärke mit Deckel |
 | Bei Zielverlust | vorläufig pausieren, endgültig nach Live-Test 9 |
+| **MUSS: Ton und Mikro brechen nie weg** | Julian 05.12.: „das darf im finalen nicht mehr passieren“. **Kein Codepfad** (install, uninstall, apply, Regeln, GUI) startet pipewire, pipewire-pulse oder wireplumber neu. AirPlay-Suche läuft nur als eigener Prozess (`pipewire -c …` in eigener User-Unit), Änderungen = nur diese Unit neu starten. Migration aus pipewire.conf.d ohne Neustart (Datei weg, die laufenden alten Ausgänge bis zum nächsten Rechnerstart dulden, neuer Dienst wartet; ADR-0005 §3); ist ein Neustart unvermeidbar: nur nach ausdrücklicher Rückfrage und danach automatisch Chrome/Claude-Audio neu verbinden (Audio-Hilfsprozesse mit Startzeit vor dem Neustart, per PID + Binärpfad) und USB-Mikro-Profil zurücksetzen mit Pegelprüfung. Ein Test verbietet Restart-Aufrufe im Code. |
+| Notfall-Neustart | Julian 05.12.: **nur nach ausdrücklicher Rückfrage** (Dialog mit deutlicher Warnung), nie automatisch, nie in install/uninstall/apply. Einziger erlaubter Codepfad, gekapselt und vom Test gesondert geprüft |
+| Reparatur nach fremdem Neustart | **mit Rückfrage** per Benachrichtigung („Ton in Chrome und Claude getrennt – jetzt reparieren?“) |
+| Linger | bleibt an; Umstieg wirkt nach dem nächsten Rechnerstart, bis dahin laufen die alten Ausgänge ohne Duplikate weiter |
 | Tray | **A auf Cinnamon** (XApp-Statussymbol, eigenes Popup mit Reglern), **B überall sonst** (AppIndicator-Textmenü mit Symbolen, ohne Lauter/Leiser); ohne Tray-Host öffnet das Fenster |
 
 ## 0a. Änderungen 2.1 (Review Claude 2026-12-05, am Laptop nachgeprüft)
@@ -43,8 +47,9 @@ Mockups (Design-Canvas, privat): https://claude.ai/artifact/S1kncVRcULN2PaS4nbGM
 9. **apply:** Erfolg = Prozess läuft + Config geladen; fehlende Ausgänge (Standby) nur Warnung. Nur neu starten, wenn die
    erzeugte Config sich geändert hat. apply kennt den eigenen Verlust-Schutz. Sperre gegen gleichzeitiges apply,
    atomisch schreiben.
-10. **Migration:** das alte raop-discover im Haupt-PipeWire erst zur Laufzeit entladen versuchen (`pw-cli destroy`,
-    Test); sonst einmaliger, angekündigter PipeWire-Neustart mit Hinweis auf Chrome/Claude.
+10. **Migration:** ~~zur Laufzeit entladen (`pw-cli destroy`), sonst angekündigter PipeWire-Neustart~~ – ersetzt
+    durch ADR-0005: Module sind nicht entladbar (Rechte `r, m`), ein Neustart ist verboten (Abschnitt 0, MUSS).
+    Datei umbenennen, das laufende Modul bis zum nächsten Rechnerstart dulden, neuer Dienst bis dahin gesperrt.
 11. **Neu auflösen** auch nach dem Aufwachen (logind) und bei Netzwechsel (NetworkManager).
 12. **Fehler aus dem Journal lesen:** raop-sink meldet Abbrüche nur dort (heute 8773× „error sending control packet“,
     Ausgänge zeigten „suspended“).
@@ -187,11 +192,26 @@ MATE, Budgie direkt, in GNOME mit der AppIndicator-Erweiterung)
 4. **Eigene Dateien anlegen:** Discover-Config, User-Dienst, Autostart-Eintrag für den Tray. Bestehende
    Einstellungen werden nie überschrieben.
 5. **Altes übernehmen:** findet es `raop-discover.conf` oder `raop-music-assistant.service` aus setup-airplay.sh,
-   bietet es an, sie abzuschalten (nicht zu löschen), damit keine doppelten Ausgänge entstehen.
+   bietet es an, sie abzuschalten (nicht zu löschen), damit keine doppelten Ausgänge entstehen. **Ohne Neustart**
+   (ADR-0005): der Altdienst ist ein eigener Prozess und wird nur selbst gestoppt; `raop-discover.conf` wird
+   umbenannt, das schon geladene Modul im Haupt-PipeWire läuft bis zum nächsten Rechnerstart weiter (mit
+   Linger überlebt PipeWire das Abmelden). Bis dahin startet der neue Suchdienst nicht (keine Duplikate), und
+   Tray/`status` zeigen „Umstellung wirkt nach dem nächsten Neustart des Rechners“.
 6. **Prüfen:** Dienst läuft, Ausgänge erscheinen, Zusammenfassung wie `setup-airplay.sh --check`.
 
-`airplayctl uninstall` entfernt nur, was pipewire-airplay-gui selbst angelegt hat. Kein PipeWire-Neustart, weder bei
-Installation noch bei Deinstallation.
+`airplayctl uninstall` entfernt nur, was pipewire-airplay-gui selbst angelegt hat (bzw. auf Wunsch die Altlast aus
+setup-airplay.sh, mit Sicherung). **Kein Neustart von pipewire, pipewire-pulse oder wireplumber**, weder bei
+Installation noch bei Deinstallation noch bei `--restore`; die Option `--restart-pipewire` entfällt (ADR-0005).
+WirePlumber-Zustandsdateien (`~/.local/state/wireplumber/`) werden nie geschrieben: WirePlumber überschreibt sie
+selbst, solange es läuft, und tote `raop_sink.…`-Einträge sind harmlos (es nimmt einfach den nächsten vorhandenen
+Ausgang). Sie werden nur als Hinweis gezeigt. Standardausgang umstellen geht zur Laufzeit wie im Panel
+(`wpctl set-default`).
+
+**Reparieren nach einem fremden PipeWire-Neustart** (Update, Absturz, von Hand): `airplayctl repair audio` bzw. Tray
+„Kein Ton? Reparieren“ (`pwairplay.control.recover`, ADR-0005 Abschnitt 5) startet nur Audio-Hilfsprozesse von
+Chrome/Electron-Apps neu, die **vor** dem PipeWire-Start entstanden sind (PID + Startzeit + Binärpfad +
+Elternprozess, nie per Name), und setzt USB-Mikrofone nur dann per Profil aus/an zurück, wenn die Pegelprüfung
+(kurz `parec`, Peak > 0) scheitert. Das Programm selbst löst nie einen Neustart aus.
 
 | Fähigkeit | Debian/Ubuntu/Mint (geprüft) | Fedora | Arch | openSUSE |
 |---|---|---|---|---|
@@ -208,6 +228,8 @@ Containern der jeweiligen Distribution verifiziert.
 ## 7. Robustheit
 - **apply mit Rückfall:** neue Config prüfen → schreiben → nur den Discover-Dienst neu starten → warten, bis die
   erwarteten Ausgänge da sind → sonst alte Config zurückspielen und Fehler zeigen.
+- **Nie den Audio-Stapel neu starten** (Abschnitt 0, ADR-0005): eine Sperre in der Befehlsausführung und ein Test
+  verbieten `systemctl restart/stop/kill/disable/mask …` für pipewire, pipewire-pulse und wireplumber.
 - **Reparieren nur zielgenau:** Prozesse über PID, Binärpfad und Elternprozess bestimmen, nie per Namensmuster.
   (Heute passiert: ein breites `pgrep`-Muster traf vier Prozesse, darunter den Audio-Dienst der Claude-App.)
   Zustand vorher und nachher erfassen und das Ergebnis melden.
@@ -280,7 +302,7 @@ sofern das Repository AppStream-Daten mitliefert (bei PPAs zu prüfen).
 | # | Test | Warum |
 |---|---|---|
 | 1 | Discover-Dienst neu starten, während ein AirPlay-Stream läuft | Kommt der Stream zurück, oder landet er auf dem Laptop? |
-| 2 | Haupt-PipeWire neu starten | Startet der Discover-Dienst sauber mit (BindsTo/WantedBy)? |
+| 2 | ~~Haupt-PipeWire neu starten~~ → nach einem **Rechnerneustart** prüfen (ADR-0005 N2) | Startet der Discover-Dienst sauber mit (BindsTo/WantedBy)? |
 | 3 | Hörtest über reparierte Adressen (alle vier „… \| Music Assistant“, Küche) | Ausgänge entstehen, angespielt wurde noch keiner |
 | 4 | Trennen bei Chrome-Stille-Stream | Ist der Lautsprecher danach wirklich frei? |
 | 5 | Chrome mit zwei Tabs, die Ton machen | Wie eindeutig ist die MPRIS-Zuordnung? |
@@ -290,10 +312,12 @@ sofern das Repository AppStream-Daten mitliefert (bei PPAs zu prüfen).
 | 9 | Ziel verschwindet während der Wiedergabe | wohin springt der Ton, wie lange hörbar? |
 | 10 | IPv6-Meldung zuerst und per Regel verworfen | entsteht der IPv4-Ausgang trotzdem? |
 | 11 | raop-discover im eigenen Prozess | bisher nur raop-sink bewiesen |
-| 12 | Migration: alte raop-discover.conf + neuer Dienst | doppelte Ausgänge? `pw-cli destroy` möglich? |
+| 12 | Migration: alte raop-discover.conf + neuer Dienst | sperrt `may-start`, keine Duplikate? (`pw-cli destroy` auf Module ist laut Quelltext unmöglich, ADR-0005 N4) |
 | 13 | Standby/Aufwachen, WLAN↔LAN-Wechsel während Wiedergabe | wird neu aufgelöst? |
 | 14 | Parkplatz/Null-Sink aus Client-Prozess, wird das Ziel gemerkt? | Grundlage für Trennen |
 | 15 | Zweites Gerät spielt schon auf denselben Lautsprecher | was meldet PipeWire („belegt“)? |
+| 16 | Discover-Dienst neu starten, während Chrome hörbar auf dem Laptop spielt und `parec` vom ReSpeaker misst (ADR-0005 N1) | bleiben Chrome-Ton und Mikro-Pegel ungestört? |
+| 17 | Nur nach einem ohnehin passierten PipeWire-Neustart: `airplayctl repair audio` (ADR-0005 R1/R2) | trifft es nur die alten Audio-Hilfsprozesse, spielt Chrome/Claude danach wieder? |
 
 ## 11. Offen
 - Endgültiger Name (Vorschläge aus den Reviews: airplayctl, airpipe).

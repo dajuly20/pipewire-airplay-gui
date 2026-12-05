@@ -1,9 +1,15 @@
-"""WirePlumber-Zustandsdateien (GLib-Keyfile) von alten RAOP-Einträgen befreien. Rein, ohne I/O.
+"""WirePlumber-Zustandsdateien (GLib-Keyfile) lesen: tote RAOP-Einträge **nur für die Anzeige** finden. Rein, ohne I/O.
 
-Format (WirePlumber 0.4, ``~/.local/state/wireplumber/``): Gruppen ``[name]``, Zeilen ``schlüssel=wert``. Im
-Schlüssel stehen Leerzeichen als ``\\s`` (GLib-Escape), Umlaute bleiben UTF-8. Alle nicht betroffenen Zeilen
-bleiben byte-gleich (auch Zeilenenden, Kommentare, fremde Gruppen); ohne Treffer kommt der Text unverändert
-zurück.
+ADR-0005 Abschnitt 4: pwairplay schreibt diese Dateien nie (WirePlumber überschreibt sie selbst, solange es
+läuft; tote Einträge sind harmlos). ``EditResult.data`` zeigt nur, wie die Datei ohne die Einträge aussähe, und
+dient den Tests als Beleg, dass die Zuordnung stimmt; ``uninstall`` nutzt allein ``removed`` (Art
+``stale_state``).
+
+Format (WirePlumber 0.4, ``~/.local/state/wireplumber/``): Gruppen ``[name]``, Zeilen ``schlüssel=wert``. Zeilen
+enden nur an ``\\n`` (GLib); andere Unicode-Zeilentrenner (U+0085, U+2028 …) gehören zum Inhalt. Im Schlüssel
+escapet WirePlumber ``' '`` als ``\\s``, ``=`` als ``\\e``, ``[`` als ``\\o``, ``]`` als ``\\c`` und ``\\`` als
+``\\\\``; Umlaute bleiben UTF-8. Alle nicht betroffenen Zeilen bleiben byte-gleich (auch Zeilenenden,
+Kommentare, fremde Gruppen); ohne Treffer kommt der Text unverändert zurück.
 
 - ``default-nodes``: Werte, die mit ``raop_sink.`` beginnen, fallen aus den Listen ``<basis>.N``; die übrigen
   werden lückenlos neu nummeriert (Reihenfolge nach altem N). Zeigt ``<basis>`` selbst auf ``raop_sink.…``, bekommt
@@ -36,10 +42,11 @@ class EditResult:
 
 
 def unescape(value: str) -> str:
-    """GLib-Keyfile-Escapes für die Anzeige auflösen (``\\s`` → Leerzeichen, ``\\\\`` → ``\\``, …)."""
+    """Escapes für die Anzeige auflösen: GLib (``\\s \\n \\t \\r \\\\``) und WirePlumber-Schlüssel
+    (``\\e`` → ``=``, ``\\o`` → ``[``, ``\\c`` → ``]``). Unbekannte Escapes bleiben stehen."""
     out = []
     i = 0
-    table = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
+    table = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\", "e": "=", "o": "[", "c": "]"}
     while i < len(value):
         ch = value[i]
         if ch == "\\" and i + 1 < len(value) and value[i + 1] in table:
@@ -51,18 +58,31 @@ def unescape(value: str) -> str:
     return "".join(out)
 
 
+#: Nur ASCII-Leerraum wie GLib (g_strstrip); U+0085/U+2028 sind Inhalt, kein Leerraum.
+_WS = " \t\r\n\f\v"
+
+
+def lines_keepends(text: str) -> list[str]:
+    """Text nur an ``\\n`` in Zeilen teilen (mit Zeilenende), anders als ``str.splitlines``."""
+    parts = text.split("\n")
+    out = [p + "\n" for p in parts[:-1]]
+    if parts[-1]:
+        out.append(parts[-1])
+    return out
+
+
 def _split(line: str) -> tuple[str, str] | None:
     """``schlüssel=wert`` ohne Zeilenende; None für Gruppen, Kommentare, Leerzeilen."""
     body = line.rstrip("\r\n")
-    stripped = body.strip()
+    stripped = body.strip(_WS)
     if not stripped or stripped.startswith(("#", "[")) or "=" not in body:
         return None
     key, value = body.split("=", 1)
-    return key.strip(), value.strip()
+    return key.strip(_WS), value.strip(_WS)
 
 
 def _group(line: str) -> str | None:
-    s = line.strip()
+    s = line.strip(_WS)
     if s.startswith("[") and s.endswith("]"):
         return s[1:-1]
     return None
@@ -77,9 +97,9 @@ def _is_legacy(value: str) -> bool:
 
 
 def edit_default_nodes(data: bytes) -> EditResult:
-    """RAOP-Altlasten aus ``default-nodes`` entfernen (siehe Moduldoku)."""
+    """Tote RAOP-Einträge in ``default-nodes`` finden (siehe Moduldoku; nur Anzeige, nie geschrieben)."""
     text = data.decode(_ENCODING, _ERRORS)
-    lines = text.splitlines(keepends=True)
+    lines = lines_keepends(text)
     group: str | None = None
     # Erster Durchgang: Listen je Basis (nur Gruppe default-nodes).
     lists: dict[str, list[tuple[int, str]]] = {}
@@ -148,13 +168,13 @@ def _stream_label(key: str) -> str:
 
 
 def edit_restore_stream(data: bytes) -> EditResult:
-    """RAOP-Altlasten aus ``restore-stream`` entfernen (siehe Moduldoku).
+    """Tote RAOP-Einträge in ``restore-stream`` finden (siehe Moduldoku; nur Anzeige, nie geschrieben).
 
     ``removed`` nennt je betroffenem Stream einen Eintrag (Schlüssel ohne letzte Eigenschaft, unescaped), bei
     Ziel-Einträgen zusätzlich den Wert.
     """
     text = data.decode(_ENCODING, _ERRORS)
-    lines = text.splitlines(keepends=True)
+    lines = lines_keepends(text)
     group: str | None = None
     out: list[str] = []
     removed: list[str] = []

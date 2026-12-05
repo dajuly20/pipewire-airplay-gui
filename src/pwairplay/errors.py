@@ -72,6 +72,13 @@ class LegacyActive(PwairplayError):
     code = "legacy_active"
 
 
+class ForbiddenAudioAction(PwairplayError):
+    """Befehl würde pipewire, pipewire-pulse, wireplumber oder den Session-Manager stoppen, neu starten, beenden
+    oder abschalten (ADR-0005 Abschnitt 6). Wird vor dem Start des Prozesses ausgelöst."""
+
+    code = "forbidden_audio_action"
+
+
 class UnexpectedCommand(PwairplayError):
     """Nur in Tests: FakeRunner kennt den Befehl nicht."""
 

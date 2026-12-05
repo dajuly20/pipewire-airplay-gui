@@ -69,6 +69,26 @@ def test_paths_from_env() -> None:
     assert Paths.from_env({"HOME": "/h"}).runtime_dir is None
 
 
+def test_paths_reject_relative_xdg() -> None:
+    """K-3: relative XDG_*-Werte sind ungültig (XDG-Spezifikation) und werden verworfen."""
+    p = Paths.from_env(
+        {"HOME": "/h", "XDG_CONFIG_HOME": "cfg", "XDG_STATE_HOME": "./s", "XDG_RUNTIME_DIR": "run/user/1000"}
+    )
+    assert p.config_dir == Path("/h/.config/pipewire-airplay-gui")
+    assert p.state_dir == Path("/h/.local/state/pipewire-airplay-gui")
+    assert p.runtime_dir is None
+    assert Paths.from_env({"HOME": "/h", "XDG_CONFIG_HOME": ""}).config_dir == Path(
+        "/h/.config/pipewire-airplay-gui"
+    )
+
+
+def test_safe_text_masks_lone_surrogates() -> None:
+    from pwairplay.cli import safe_text
+
+    assert safe_text("a\udcffb") == "a\\udcffb"
+    safe_text("a\udcffb").encode("utf-8")
+
+
 def test_unit_from_cgroup() -> None:
     assert (
         unit_from_cgroup(

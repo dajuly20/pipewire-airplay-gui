@@ -1,36 +1,48 @@
 """``airplayctl uninstall``: alte Einrichtung (setup-airplay.sh) und eigene Dateien entfernen, mit Sicherung.
 
-Ablauf (S1-9, ADR-0002 Abschnitt 5):
+Ablauf (S1-9, ADR-0002 Abschnitt 5, ADR-0005):
 
 1. :func:`plan_uninstall` liest nur: welche Dateien da sind, ob sie wirklich von uns bzw. setup-airplay.sh stammen
    (Inhalt prüfen; fremde Dateien gleichen Namens bleiben), Zustand der Units (``systemctl --user is-enabled`` /
-   ``is-active``), was in den WirePlumber-Zustandsdateien entfernt würde. Ohne ``--yes`` ist das der Probelauf.
-2. :func:`execute` sichert **zuerst** jede betroffene Datei nach
-   ``$XDG_STATE_HOME/pipewire-airplay-gui/backup/<zeitstempel>/`` (``manifest.json`` zuletzt und atomar = Commit-
-   Punkt), dann: Units stoppen/abschalten (nur genau diese Namen), Unit-Dateien und ``*.wants``-Links entfernen,
-   ``daemon-reload``, übrige Dateien entfernen. Mit ``restart_pipewire``: ``stop wireplumber`` → WirePlumber-Dateien
-   sichern und ändern → ``restart pipewire pipewire-pulse`` → ``start wireplumber`` (WirePlumber überschreibt die
-   Dateien, solange es läuft). Ohne Neustart werden die WirePlumber-Einträge nur als „bleibt bis Neustart“ gemeldet.
+   ``is-active``; ``unknown`` → Fehler im Plan, es wird nichts ausgeführt), ``[Install]`` der Units (``Also=``),
+   ob gerade Ton über die Ausgänge eines Dienstes läuft (pw-dump), ob raop-discover noch im Haupt-PipeWire läuft
+   und tote Einträge in den WirePlumber-Zustandsdateien (nur zur Anzeige). Ohne ``--yes`` ist das der Probelauf.
+2. :func:`execute` prüft die Wiedergabe erneut (``BusyStreaming`` ohne ``force``), sichert **zuerst** jede
+   betroffene Datei nach ``$XDG_STATE_HOME/pipewire-airplay-gui/backup/<zeitstempel>/`` (``manifest.json``
+   zuletzt und atomar = Commit-Punkt, Pfad sofort über ``on_backup``), dann: Units stoppen und abschalten (nur
+   genau diese Namen; steht in ``[Install]`` ein ``Also=`` auf eine geschützte Unit, kein ``disable``, nur die
+   eigenen ``*.wants``-Links entfernen), Unit-Dateien und Links entfernen, ``daemon-reload``, übrige Dateien.
 3. :func:`plan_restore` / :func:`execute` mit einem Restore-Plan schreiben die Sicherung bitgenau zurück (Inhalt,
    Rechte, Symlinks), sichern vorher die aktuelle abweichende Version (neuer Sicherungsordner), ``daemon-reload``,
-   ``enable``/``start`` für Units, die vorher enabled/active waren. WirePlumber-Dateien nur mit ``restart_pipewire``.
-   Wiederhergestellt werden nur Pfade, die ``uninstall`` selbst anfassen würde (Manifest wird nicht blind vertraut).
+   ``enable``/``start`` für Units, die vorher enabled/active waren. Wiederhergestellt werden nur Pfade, die
+   ``uninstall`` selbst entfernen würde; jedes Manifest-Feld wird geprüft. WirePlumber-Einträge alter Sicherungen
+   werden übersprungen (``keep``, Grund ``wp_runtime_owned``).
 
-Nie: Prozesse beenden, sudo, Dateien außerhalb der Liste unten, Symlink-Ziele (nur der Link wird entfernt).
+Nie (ADR-0005): pipewire, pipewire-pulse oder wireplumber stoppen, neu starten oder abschalten (``guard_argv``
+sperrt es zusätzlich), WirePlumber-Dateien schreiben, Prozesse beenden, sudo, als root laufen, Dateien außerhalb
+der Liste unten, Symlink-Ziele (nur der Link wird entfernt).
 
-JSON (``airplayctl uninstall --json``, ``schema_version`` 1, Felder stabil):
+JSON (``airplayctl uninstall --json``, ``schema_version`` 2, Felder stabil; 2 = ohne ``restart_pipewire``):
 
-- ``command``: ``"uninstall"`` | ``"restore"``; ``dry_run``: bool; ``restart_pipewire``: bool; ``ok``: bool
+- ``command``: ``"uninstall"`` | ``"restore"``; ``dry_run``: bool; ``force``: bool; ``ok``: bool
+- ``busy_streaming``: bool – über die Ausgänge eines zu stoppenden Dienstes läuft Ton (bzw. nicht prüfbar)
+- ``legacy_pending``: null | ``{"until": "reboot" | "login", "linger": "yes" | "no" | null}``
 - ``backup_dir``: angelegter Sicherungsordner (bzw. bei restore die Quelle) oder null
-- ``actions``: Liste von ``{kind, category, reason, path, unit, entries, before, status, error}``
+- ``actions``: Liste von ``{kind, category, reason, path, unit, entries, before, streaming, disable, status,
+  error}``
 
-  - ``kind``: ``remove_file`` | ``remove_unit`` | ``edit_file`` | ``keep`` | ``pending_restart`` |
-    ``restore_file`` | ``enable_unit`` | ``start_unit`` | ``daemon_reload`` | ``restart_audio``
+  - ``kind``: ``remove_file`` | ``remove_unit`` | ``keep`` | ``stale_state`` | ``legacy_pending`` |
+    ``restore_file`` | ``enable_unit`` | ``start_unit`` | ``daemon_reload``
   - ``category``: ``legacy`` (setup-airplay.sh/Handarbeit) | ``own`` (pipewire-airplay-gui) | ``wireplumber`` |
     ``system``
   - ``reason``: stabiler Code, siehe :data:`REASON_TEXTS`
-  - ``entries``: betroffene Einträge (WirePlumber) bzw. ``[]``; ``before``: ``{enabled, active}`` bei Units, sonst null
-  - ``status``: ``planned`` (Probelauf) | ``done`` | ``unchanged`` | ``skipped`` | ``failed``; ``error``: Text oder null
+  - ``entries``: tote WirePlumber-Einträge (``stale_state``) bzw. geschützte ``Also=``-Units (``remove_unit``,
+    ``keep``/``also_protected``), sonst ``[]``
+  - ``before``: ``{enabled, active}`` bei Units, sonst null
+  - ``streaming``: Ausgänge (node.name) mit laufendem Ton bei ``remove_unit``, ``null`` = nicht prüfbar, sonst ``[]``
+  - ``disable``: bei ``remove_unit`` true (``systemctl disable``) oder false (nur Links, wegen ``Also=``), sonst null
+  - ``status``: ``planned`` (Probelauf) | ``done`` | ``unchanged`` | ``skipped`` | ``failed`` | ``interrupted``;
+    ``error``: Text oder null
 - ``errors``: Liste von Texten; ``hints``: Liste von Texten
 """
 
@@ -46,10 +58,12 @@ from pathlib import Path
 from typing import Any
 
 from pwairplay import __version__
-from pwairplay.errors import PwairplayError
+from pwairplay.errors import BusyStreaming, PwairplayError
 from pwairplay.i18n import N_, _
 from pwairplay.services.wpstate import EditResult, edit_default_nodes, edit_restore_stream
-from pwairplay.system.command import CommandResult
+from pwairplay.state.graph import PwGraph, parse_graph
+from pwairplay.system import pipewire as _pw
+from pwairplay.system.command import CommandResult, is_protected_unit
 from pwairplay.system.context import SystemContext
 from pwairplay.system.files import (
     atomic_symlink,
@@ -60,8 +74,12 @@ from pwairplay.system.files import (
 )
 from pwairplay.system.ops import run_sync
 from pwairplay.system.paths import APP
+from pwairplay.system.proc import ProcReader, unit_from_cgroup
 
-SCHEMA_VERSION = 1
+#: Version der JSON-Ausgabe von ``airplayctl uninstall --json``.
+SCHEMA_VERSION = 2
+#: Version von ``manifest.json`` in Sicherungen (unverändert, alte Sicherungen bleiben lesbar).
+MANIFEST_VERSION = 1
 MANIFEST = "manifest.json"
 APP_ID = "io.github.dajuly20.PipewireAirplayGui"
 LEGACY_UNIT = "raop-music-assistant.service"
@@ -69,14 +87,10 @@ LEGACY_UNIT = "raop-music-assistant.service"
 OWN_UNITS = ("pipewire-airplay-gui-discover.service", "airplay-discover.service")
 DISABLED_SUFFIX = ".disabled-by-pipewire-airplay-gui"
 SYSTEMCTL_TIMEOUT_S = 20.0
-RESTART_TIMEOUT_S = 45.0
-AUDIO_UNITS = ("pipewire.service", "pipewire-pulse.service")
-WP_UNIT = "wireplumber.service"
-
-AFTER_RESTART_HINT = N_(
-    "Nach dem Neustart: Chrome und Claude-App neu starten; ReSpeaker ggf. in pavucontrol aus/an. "
-    "AirPlay-Ausgänge gibt es danach erst wieder mit dem neuen Suchdienst (Phase 1) oder per --restore."
-)
+LOGINCTL_TIMEOUT_S = 5.0
+PW_DUMP_TIMEOUT_S = 10.0
+MODE_MASK = 0o777
+_ACTIVE_STATES = ("active", "activating", "reloading", "deactivating")
 
 REASON_TEXTS: Mapping[str, str] = {
     "legacy_discover_conf": N_("raop-discover im Haupt-PipeWire, aus setup-airplay.sh"),
@@ -92,16 +106,25 @@ REASON_TEXTS: Mapping[str, str] = {
     "own_rules": N_("Eingabe der Regel-Erzeugung"),
     "wp_default_nodes": N_("WirePlumber: gemerkte Standardausgänge"),
     "wp_restore_stream": N_("WirePlumber: gemerkte Lautstärken und Ziele"),
+    "wp_runtime_owned": N_("WirePlumber-Zustand gehört WirePlumber, wird nicht zurückgeschrieben"),
+    "also_protected": N_("[Install] nennt eine Audio-Unit unter Also=, nur Links werden zurückgeschrieben"),
     "foreign_content": N_("fremder Inhalt, bleibt"),
     "main_discover_running": N_("raop-discover läuft im Haupt-PipeWire weiter"),
     "units_changed": N_("systemd neu einlesen"),
-    "audio_restart": N_("PipeWire neu starten"),
     "restore": N_("aus der Sicherung"),
 }
 
 
 class UninstallError(PwairplayError):
     code = "uninstall_failed"
+
+
+def refuse_root(euid: int) -> None:
+    """Als root abbrechen: uninstall arbeitet nur im eigenen HOME und mit ``systemctl --user``."""
+    if euid == 0:
+        raise UninstallError(
+            _("airplayctl uninstall läuft nicht als root. Bitte als normaler Benutzer ohne sudo starten.")
+        )
 
 
 # ---------------------------------------------------------------- Pfade
@@ -156,10 +179,14 @@ class Layout:
         return [(LEGACY_UNIT, "legacy"), *((u, "own") for u in OWN_UNITS)]
 
     def wp_files(self) -> list[tuple[Path, str, Callable[[bytes], EditResult]]]:
+        """WirePlumber-Zustand: wird nur gelesen und gemeldet, nie geschrieben (ADR-0005 Abschnitt 4)."""
         return [
             (self.wireplumber_dir / "default-nodes", "wp_default_nodes", edit_default_nodes),
             (self.wireplumber_dir / "restore-stream", "wp_restore_stream", edit_restore_stream),
         ]
+
+    def is_wireplumber(self, path: Path) -> bool:
+        return path.parent == self.wireplumber_dir
 
     def unit_links(self, unit: str) -> list[Path]:
         """Symlinks ``<unit_dir>/*.wants|*.requires/<unit>`` (nur Links, keine echten Dateien)."""
@@ -174,8 +201,8 @@ class Layout:
         return out
 
     def is_allowed(self, path: Path) -> bool:
-        """Darf restore diesen Pfad schreiben? Nur Pfade, die uninstall selbst anfassen würde."""
-        known = {p for p, _c, _r in self.files()} | {p for p, _r, _f in self.wp_files()}
+        """Darf restore diesen Pfad schreiben? Nur Pfade, die uninstall selbst entfernen würde (nie WirePlumber)."""
+        known = {p for p, _c, _r in self.files()}
         units = {u for u, _c in self.units()}
         known |= {self.unit_dir / u for u in units}
         if path in known:
@@ -222,6 +249,56 @@ def owns_unit(unit: str, data: bytes) -> bool:
     return bool(_OWN_EXEC_RE.search(text))
 
 
+def install_also(data: bytes) -> tuple[str, ...]:
+    """Alle Units aus ``Also=`` im Abschnitt ``[Install]`` (Fortsetzungszeilen mit ``\\`` berücksichtigt)."""
+    text = data.decode("utf-8", "replace").replace("\\\n", " ")
+    section: str | None = None
+    out: list[str] = []
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip()
+            continue
+        if section != "Install":
+            continue
+        key, sep, value = line.partition("=")
+        if sep and key.strip() == "Also":
+            out.extend(value.split())
+    return tuple(out)
+
+
+def protected_also(lay: Layout, unit: str, data: bytes) -> tuple[str, ...]:
+    """Geschützte Units aus ``Also=`` der Unit und ihrer Drop-ins (``<unit>.d/*.conf``)."""
+    also = list(install_also(data))
+    dropin = lay.unit_dir / f"{unit}.d"
+    if dropin.is_dir():
+        for conf in sorted(dropin.glob("*.conf")):
+            extra = _read(conf)
+            if extra is not None:
+                also.extend(install_also(extra))
+    return tuple(u for u in also if is_protected_unit(u))
+
+
+def streaming_outputs(graph: PwGraph, proc: ProcReader, unit: str) -> tuple[str, ...]:
+    """Ausgänge (Audio/Sink) des Prozesses von ``unit``, auf denen gerade Ton läuft (Node oder Stream running).
+
+    Zuordnung über die PID des Clients und dessen cgroup (``/proc/<pid>/cgroup``), nicht über Namen.
+    """
+    out: list[str] = []
+    for node in graph.nodes.values():
+        if node.media_class != "Audio/Sink":
+            continue
+        pid = graph.client_pid(node.client_id)
+        if pid is None or unit_from_cgroup(proc.cgroup(pid)) != unit:
+            continue
+        feeding = (graph.nodes.get(src) for src, dst in graph.links if dst == node.id)
+        if node.state == "running" or any(n is not None and n.state == "running" for n in feeding):
+            out.append(node.name or str(node.id))
+    return tuple(out)
+
+
 # ---------------------------------------------------------------- Datenmodell
 
 
@@ -236,9 +313,22 @@ class Action:
     before: dict[str, str] | None = None
     status: str = "planned"
     error: str | None = None
+    #: remove_unit: Ausgänge mit laufendem Ton; None = nicht prüfbar (pw-dump fehlt)
+    streaming: tuple[str, ...] | None = ()
+    #: remove_unit: ``systemctl disable`` (True) oder nur Links entfernen (False, ``Also=`` geschützt)
+    disable: bool | None = None
     #: nur restore: Eintrag aus dem Manifest
     manifest_entry: dict[str, Any] | None = None
     links: tuple[Path, ...] = ()
+
+    @property
+    def busy(self) -> bool:
+        """Läuft Ton über diesen Dienst (bzw. ist es bei laufendem Dienst nicht prüfbar)?"""
+        if self.kind != "remove_unit":
+            return False
+        if self.streaming is None:
+            return (self.before or {}).get("active") in _ACTIVE_STATES
+        return bool(self.streaming)
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -249,6 +339,8 @@ class Action:
             "unit": self.unit,
             "entries": list(self.entries),
             "before": self.before,
+            "streaming": None if self.streaming is None else list(self.streaming),
+            "disable": self.disable,
             "status": self.status,
             "error": self.error,
         }
@@ -257,23 +349,42 @@ class Action:
 @dataclass
 class Plan:
     command: str  # "uninstall" | "restore"
-    restart_pipewire: bool
     actions: list[Action] = field(default_factory=list)
     source_dir: Path | None = None  # restore: Sicherungsordner
     backup_dir: Path | None = None  # angelegte Sicherung
     errors: list[str] = field(default_factory=list)
     dry_run: bool = True
     backup_root: Path | None = None
+    force: bool = False
+    #: Linger der Benutzerinstanz (``loginctl``): "yes" | "no" | None (unbekannt)
+    linger: str | None = None
+    #: Aktion, die gerade läuft (für den Teilbericht bei Strg+C)
+    current: Action | None = None
 
     @property
     def ok(self) -> bool:
-        return not self.errors and not any(a.status == "failed" for a in self.actions)
+        return not self.errors and not any(a.status in ("failed", "interrupted") for a in self.actions)
+
+    @property
+    def busy_streaming(self) -> bool:
+        return any(a.busy for a in self.actions)
+
+    @property
+    def legacy_pending(self) -> bool:
+        return any(a.kind == "legacy_pending" for a in self.actions)
 
     def changes(self) -> list[Action]:
-        return [a for a in self.actions if a.kind not in ("keep", "pending_restart")]
+        return [a for a in self.actions if a.kind not in ("keep", "stale_state", "legacy_pending")]
+
+    def interrupt(self) -> None:
+        """Nach Strg+C: laufende Aktion als ``interrupted``, alle geplanten als ``skipped`` markieren."""
+        if self.current is not None and self.current.status == "planned":
+            self.current.status = "interrupted"
+        _skip_rest(self)
+        self.errors.append(_("abgebrochen (Strg+C)"))
 
 
-# ---------------------------------------------------------------- systemctl
+# ---------------------------------------------------------------- Lesen: systemctl, loginctl, pw-dump
 
 
 def _run(ctx: SystemContext, argv: Sequence[str], timeout: float = SYSTEMCTL_TIMEOUT_S) -> CommandResult:
@@ -294,6 +405,33 @@ def unit_state(ctx: SystemContext, unit: str) -> dict[str, str]:
         except PwairplayError:
             out[key] = "unknown"
     return out
+
+
+def linger_state(ctx: SystemContext) -> str | None:
+    """``yes``/``no`` aus ``loginctl show-user <user> -p Linger`` (nur lesend), sonst None."""
+    user = ctx.env.get("USER") or ctx.env.get("LOGNAME") or str(os.getuid())
+    try:
+        res = _run(ctx, ["loginctl", "show-user", user, "-p", "Linger"], LOGINCTL_TIMEOUT_S)
+    except PwairplayError:
+        return None
+    if not res.ok:
+        return None
+    for line in res.stdout.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip() == "Linger" and value.strip() in ("yes", "no"):
+            return value.strip()
+    return None
+
+
+def read_graph(ctx: SystemContext) -> PwGraph | None:
+    """pw-dump einmal lesen; None, wenn PipeWire nicht erreichbar ist."""
+    try:
+        objects: list[dict[str, Any]] = run_sync(
+            _pw.dump(ctx, timeout=PW_DUMP_TIMEOUT_S), ctx.loop, timeout=PW_DUMP_TIMEOUT_S + 5
+        )
+    except PwairplayError:
+        return None
+    return parse_graph(objects)
 
 
 def _check(res: CommandResult, what: str) -> None:
@@ -319,10 +457,11 @@ def _exists(path: Path) -> bool:
     return path.is_symlink() or path.exists()
 
 
-def plan_uninstall(ctx: SystemContext, *, restart_pipewire: bool) -> Plan:
+def plan_uninstall(ctx: SystemContext, *, force: bool = False) -> Plan:
     """Nur lesen: was uninstall tun würde."""
     lay = Layout.from_ctx(ctx)
-    plan = Plan("uninstall", restart_pipewire, backup_root=lay.backup_root)
+    plan = Plan("uninstall", backup_root=lay.backup_root, force=force)
+    graph = read_graph(ctx)
     for unit, category in lay.units():
         path = lay.unit_dir / unit
         if not _exists(path):
@@ -332,6 +471,14 @@ def plan_uninstall(ctx: SystemContext, *, restart_pipewire: bool) -> Plan:
             plan.actions.append(Action("keep", category, "foreign_content", path=path, unit=unit))
             continue
         reason = "legacy_unit" if category == "legacy" else "own_unit"
+        before = unit_state(ctx, unit)
+        if "unknown" in before.values():
+            plan.errors.append(
+                _("Zustand von {unit} nicht ermittelbar (systemctl --user), es wird nichts geändert.").format(
+                    unit=unit
+                )
+            )
+        protected = protected_also(lay, unit, data)
         plan.actions.append(
             Action(
                 "remove_unit",
@@ -339,8 +486,11 @@ def plan_uninstall(ctx: SystemContext, *, restart_pipewire: bool) -> Plan:
                 reason,
                 path=path,
                 unit=unit,
-                before=unit_state(ctx, unit),
+                before=before,
                 links=tuple(lay.unit_links(unit)),
+                entries=tuple(f"Also={u}" for u in protected),
+                disable=not protected,
+                streaming=None if graph is None else streaming_outputs(graph, ctx.proc, unit),
             )
         )
     if any(a.kind == "remove_unit" for a in plan.actions):
@@ -353,22 +503,25 @@ def plan_uninstall(ctx: SystemContext, *, restart_pipewire: bool) -> Plan:
             plan.actions.append(Action("keep", category, "foreign_content", path=path))
             continue
         plan.actions.append(Action("remove_file", category, reason, path=path))
-    removes_main_discover = any(
-        a.kind == "remove_file" and a.reason == "legacy_discover_conf" for a in plan.actions
-    )
-    for path, reason, editor in lay.wp_files():
+    for path, reason, finder in lay.wp_files():
         data = _read(path)
         if data is None:
             continue
-        res = editor(data)
-        if not res.changed:
-            continue
-        kind = "edit_file" if restart_pipewire else "pending_restart"
-        plan.actions.append(Action(kind, "wireplumber", reason, path=path, entries=res.removed))
-    if restart_pipewire:
-        plan.actions.append(Action("restart_audio", "system", "audio_restart"))
-    elif removes_main_discover:
-        plan.actions.append(Action("pending_restart", "legacy", "main_discover_running"))
+        stale = finder(data).removed
+        if stale:
+            plan.actions.append(Action("stale_state", "wireplumber", reason, path=path, entries=stale))
+    # raop-discover im Haupt-PipeWire bleibt geladen, bis PipeWire das nächste Mal startet (ADR-0005 Abschnitt 3).
+    removes_conf = any(
+        a.kind == "remove_file" and a.reason in ("legacy_discover_conf", "legacy_discover_disabled")
+        for a in plan.actions
+    )
+    kept_conf = any(
+        a.kind == "keep" and a.path is not None and a.path.name == "raop-discover.conf" for a in plan.actions
+    )
+    running = None if graph is None else graph.has_main_discover
+    if (running is True and not kept_conf) or (running is None and removes_conf):
+        plan.linger = linger_state(ctx)
+        plan.actions.append(Action("legacy_pending", "legacy", "main_discover_running"))
     return plan
 
 
@@ -387,7 +540,7 @@ class Backup:
         self._stamp = stamp
         self._dir: Path | None = None  # wird erst beim ersten Eintrag angelegt
         self.manifest: dict[str, Any] = {
-            "schema_version": SCHEMA_VERSION,
+            "schema_version": MANIFEST_VERSION,
             "tool": f"airplayctl {__version__}",
             **meta,
             "files": [],
@@ -426,7 +579,7 @@ class Backup:
                 payload = path.read_bytes()
             except FileNotFoundError:
                 return None
-            entry = {"type": "file", "link_target": None, "mode": stat.S_IMODE(st.st_mode)}
+            entry = {"type": "file", "link_target": None, "mode": stat.S_IMODE(st.st_mode) & MODE_MASK}
         atomic_write_bytes(self._ensure() / name, payload, mode=0o600)
         entry.update(
             {
@@ -454,14 +607,19 @@ class Backup:
         )
 
     def commit(self) -> None:
-        """Manifest atomar schreiben (Commit-Punkt). Ohne Einträge: nichts anlegen."""
+        """Manifest atomar schreiben (Commit-Punkt). Ohne Einträge: nichts anlegen.
+
+        ``ensure_ascii``: Pfade mit ungültigem UTF-8 (surrogateescape) bleiben als ``\\udcXX`` erhalten.
+        """
         if self._dir is None:
             return
-        data = json.dumps(self.manifest, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
+        data = json.dumps(self.manifest, ensure_ascii=True, indent=2).encode("ascii") + b"\n"
         atomic_write_bytes(self._dir / MANIFEST, data, mode=0o600)
 
 
 # ---------------------------------------------------------------- Ausführen
+
+BackupCallback = Callable[[Path], None]
 
 
 def _fail(plan: Plan, action: Action | None, exc: BaseException) -> None:
@@ -478,48 +636,45 @@ def _skip_rest(plan: Plan) -> None:
             a.status = "skipped"
 
 
-def _wp_sequence(
-    ctx: SystemContext, plan: Plan, work: Callable[[], None], restart_action: Action | None
-) -> None:
-    """``stop wireplumber`` → work() → ``restart pipewire pipewire-pulse`` → ``start wireplumber``.
+def _announce(plan: Plan, backup: Backup, on_backup: BackupCallback | None) -> None:
+    backup.commit()
+    if backup.dir is not None and plan.backup_dir != backup.dir:
+        plan.backup_dir = backup.dir
+        if on_backup is not None:
+            on_backup(backup.dir)
 
-    Scheitert work(), werden PipeWire und WirePlumber trotzdem wieder gestartet (nie ohne Ton zurücklassen).
-    """
-    try:
-        _check(_systemctl(ctx, "stop", WP_UNIT), "systemctl --user stop wireplumber")
-    except PwairplayError as exc:
-        _fail(plan, restart_action, exc)
+
+def _busy_check(ctx: SystemContext, plan: Plan) -> None:
+    """Unmittelbar vor dem ersten Eingriff erneut prüfen, ob Ton über einen zu stoppenden Dienst läuft."""
+    units = [a for a in plan.actions if a.kind == "remove_unit" and a.unit is not None]
+    if not units:
         return
-    try:
-        work()
-    finally:
-        try:
-            _check(
-                _systemctl(ctx, "restart", *AUDIO_UNITS, timeout=RESTART_TIMEOUT_S),
-                "systemctl --user restart pipewire pipewire-pulse",
-            )
-            if restart_action is not None and restart_action.status == "planned":
-                restart_action.status = "done"
-        except PwairplayError as exc:
-            _fail(plan, restart_action, exc)
-        try:
-            _check(_systemctl(ctx, "start", WP_UNIT), "systemctl --user start wireplumber")
-        except PwairplayError as exc:
-            _fail(plan, restart_action, exc)
+    graph = read_graph(ctx)
+    for a in units:
+        assert a.unit is not None
+        a.streaming = None if graph is None else streaming_outputs(graph, ctx.proc, a.unit)
+    if plan.busy_streaming and not plan.force:
+        names = [n for a in units for n in (a.streaming or ()) if a.busy] or [
+            a.unit or "?" for a in units if a.busy
+        ]
+        raise BusyStreaming(
+            _(
+                "Über {outputs} läuft gerade Ton (oder es ist nicht prüfbar). Erst die Wiedergabe beenden "
+                "oder mit --force ausführen."
+            ).format(outputs=", ".join(names)),
+            outputs=", ".join(names),
+        )
 
 
-def _execute_uninstall(ctx: SystemContext, plan: Plan) -> None:
+def _execute_uninstall(ctx: SystemContext, plan: Plan, on_backup: BackupCallback | None) -> None:
     lay = Layout.from_ctx(ctx)
+    _busy_check(ctx, plan)
     backup = Backup(
         lay.backup_root,
         _stamp(ctx),
-        {
-            "command": "uninstall",
-            "created_at": ctx.clock().isoformat(),
-            "restart_pipewire": plan.restart_pipewire,
-        },
+        {"command": "uninstall", "created_at": ctx.clock().isoformat()},
     )
-    # 1. Sicherung aller Dateien, die gleich entfernt werden (WirePlumber erst nach dessen Stopp, siehe unten).
+    # 1. Sicherung aller Dateien, die gleich entfernt werden.
     for a in plan.actions:
         if a.kind == "remove_unit" and a.path is not None and a.unit is not None:
             backup.add_unit(a.unit, a.path, a.before or {})
@@ -529,83 +684,43 @@ def _execute_uninstall(ctx: SystemContext, plan: Plan) -> None:
                 backup.add_file(link, change="remove", category=a.category, reason=link_reason)
         elif a.kind == "remove_file" and a.path is not None:
             backup.add_file(a.path, change="remove", category=a.category, reason=a.reason)
-    backup.commit()
-    plan.backup_dir = backup.dir
+    _announce(plan, backup, on_backup)
 
     # 2. Units: genau diese Namen stoppen und abschalten, dann Dateien/Links weg.
-    current: Action | None = None
     try:
         for a in plan.actions:
             if a.kind != "remove_unit" or a.path is None or a.unit is None:
                 continue
-            current = a
+            plan.current = a
             before = a.before or {}
             res = _systemctl(ctx, "stop", a.unit)
-            if before.get("active") in ("active", "activating", "reloading"):
+            if before.get("active") in _ACTIVE_STATES:
                 _check(res, f"systemctl --user stop {a.unit}")
-            res = _systemctl(ctx, "disable", a.unit)
-            if before.get("enabled") == "enabled":
-                _check(res, f"systemctl --user disable {a.unit}")
+            if a.disable:
+                res = _systemctl(ctx, "disable", a.unit)
+                if before.get("enabled") == "enabled":
+                    _check(res, f"systemctl --user disable {a.unit}")
+            # Ohne disable (Also= auf eine Audio-Unit) entfernen wir nur die eigenen Links.
             for link in lay.unit_links(a.unit):
                 remove_entry(link)
             remove_entry(a.path)
             a.status = "done"
-        current = None
         for a in plan.actions:
             if a.kind == "daemon_reload":
-                current = a
+                plan.current = a
                 _check(_systemctl(ctx, "daemon-reload"), "systemctl --user daemon-reload")
                 a.status = "done"
         # 3. Übrige Dateien.
         for a in plan.actions:
             if a.kind == "remove_file" and a.path is not None:
-                current = a
+                plan.current = a
                 remove_entry(a.path)
                 a.status = "done"
-        current = None
+        plan.current = None
     except (PwairplayError, OSError) as exc:
-        _fail(plan, current, exc)
+        _fail(plan, plan.current, exc)
+        plan.current = None
         _skip_rest(plan)
-        return
-
-    # 4. WirePlumber-Zustand und Neustart.
-    if not plan.restart_pipewire:
-        return
-    restart = next((a for a in plan.actions if a.kind == "restart_audio"), None)
-    edits = [a for a in plan.actions if a.kind == "edit_file"]
-
-    def work() -> None:
-        cur: Action | None = None
-        try:
-            # WirePlumber ist gestoppt: jetzt den endgültigen Stand lesen, sichern, dann ändern.
-            pending: list[tuple[Action, bytes]] = []
-            for a in edits:
-                cur = a
-                assert a.path is not None
-                data = _read(a.path)
-                editor = next(f for p, _r, f in lay.wp_files() if p == a.path)
-                res = editor(data) if data is not None else None
-                if res is None or not res.changed:
-                    a.status = "unchanged"
-                    continue
-                a.entries = res.removed
-                backup.add_file(a.path, change="edit", category=a.category, reason=a.reason)
-                pending.append((a, res.data))
-            backup.commit()
-            plan.backup_dir = backup.dir
-            for a, new in pending:
-                cur = a
-                assert a.path is not None
-                mode = stat.S_IMODE(a.path.stat().st_mode)
-                atomic_write_bytes(a.path, new, mode=mode)
-                a.status = "done"
-        except (PwairplayError, OSError) as exc:
-            _fail(plan, cur, exc)
-            for a in edits:
-                if a.status == "planned":
-                    a.status = "skipped"
-
-    _wp_sequence(ctx, plan, work, restart)
 
 
 # ---------------------------------------------------------------- Restore
@@ -620,11 +735,42 @@ def load_manifest(source: Path) -> dict[str, Any]:
         ) from None
     try:
         data = json.loads(raw)
-    except ValueError as exc:
+    except ValueError as exc:  # auch UnicodeDecodeError
         raise UninstallError(_("manifest.json ist kein gültiges JSON: {detail}").format(detail=exc)) from None
-    if not isinstance(data, dict) or data.get("schema_version") != SCHEMA_VERSION:
+    if not isinstance(data, dict) or data.get("schema_version") != MANIFEST_VERSION:
         raise UninstallError(_("manifest.json hat eine unbekannte Version."))
+    if not isinstance(data.get("files", []), list) or not isinstance(data.get("units", []), list):
+        raise UninstallError(_("manifest.json: files/units sind keine Listen."))
     return data
+
+
+def _bad(name: object) -> UninstallError:
+    return UninstallError(_("Ungültiger Eintrag im Manifest: {name}").format(name=name))
+
+
+def validate_entry(entry: object) -> dict[str, Any]:
+    """Felder eines Datei-Eintrags prüfen (Typen, Wertebereiche). Ungültig → UninstallError."""
+    if not isinstance(entry, dict):
+        raise _bad(entry)
+    path = entry.get("path")
+    if not isinstance(path, str) or not path:
+        raise _bad(path)
+    if not isinstance(entry.get("backup"), str) or not isinstance(entry.get("sha256"), str):
+        raise _bad(path)
+    kind = entry.get("type")
+    mode = entry.get("mode")
+    target = entry.get("link_target")
+    if kind == "file":
+        if isinstance(mode, bool) or not isinstance(mode, int) or not 0 <= mode <= MODE_MASK:
+            raise _bad(path)
+        if target is not None:
+            raise _bad(path)
+    elif kind == "symlink":
+        if mode is not None or not isinstance(target, str) or not target:
+            raise _bad(path)
+    else:
+        raise _bad(path)
+    return entry
 
 
 def _backup_payload(source: Path, entry: Mapping[str, Any]) -> bytes:
@@ -634,55 +780,91 @@ def _backup_payload(source: Path, entry: Mapping[str, Any]) -> bytes:
     data = (source / rel).read_bytes()
     if sha256_bytes(data) != entry.get("sha256"):
         raise UninstallError(_("Prüfsumme stimmt nicht: {name}").format(name=rel))
+    if entry.get("type") == "symlink" and data != str(entry.get("link_target")).encode(
+        "utf-8", "surrogateescape"
+    ):
+        raise UninstallError(_("Linkziel passt nicht zur Sicherung: {name}").format(name=rel))
     return data
 
 
 def _current_matches(path: Path, entry: Mapping[str, Any], payload: bytes) -> bool:
-    if entry.get("type") == "symlink":
-        return path.is_symlink() and os.readlink(path) == entry.get("link_target")
-    if path.is_symlink() or not path.is_file():
+    try:
+        if entry.get("type") == "symlink":
+            return path.is_symlink() and os.readlink(path) == entry.get("link_target")
+        if path.is_symlink() or not path.is_file():
+            return False
+        return (stat.S_IMODE(path.stat().st_mode) & MODE_MASK) == entry.get(
+            "mode"
+        ) and path.read_bytes() == payload
+    except OSError:
         return False
-    return path.read_bytes() == payload and stat.S_IMODE(path.stat().st_mode) == entry.get("mode")
 
 
-def plan_restore(ctx: SystemContext, source: Path, *, restart_pipewire: bool) -> Plan:
+def plan_restore(ctx: SystemContext, source: Path) -> Plan:
     """Nur lesen: Manifest und Prüfsummen prüfen, Plan zum Zurückschreiben erstellen."""
     lay = Layout.from_ctx(ctx)
     source = source.expanduser()
     manifest = load_manifest(source)
-    plan = Plan("restore", restart_pipewire, source_dir=source, backup_root=lay.backup_root)
-    for entry in manifest.get("files", []):
-        path = Path(str(entry.get("path", "")))
-        if not path.is_absolute() or not lay.is_allowed(path):
+    plan = Plan("restore", source_dir=source, backup_root=lay.backup_root)
+    seen: set[str] = set()
+    unit_payloads: dict[Path, bytes] = {}
+    for raw in manifest.get("files", []):
+        entry = validate_entry(raw)
+        if entry["path"] in seen:
+            raise UninstallError(_("Pfad doppelt im Manifest: {path}").format(path=entry["path"]))
+        seen.add(entry["path"])
+        path = Path(entry["path"])
+        if not path.is_absolute():
             raise UninstallError(_("Pfad aus dem Manifest ist nicht erlaubt: {path}").format(path=path))
-        if entry.get("type") not in ("file", "symlink"):
-            raise UninstallError(_("Ungültiger Eintrag im Manifest: {name}").format(name=path))
-        payload = _backup_payload(source, entry)
         category = str(entry.get("category", ""))
-        wp = category == "wireplumber"
-        kind = "restore_file" if (restart_pipewire or not wp) else "pending_restart"
-        a = Action(kind, category, "restore", path=path, manifest_entry=dict(entry))
-        if kind == "restore_file" and _current_matches(path, entry, payload):
+        if category == "wireplumber" or lay.is_wireplumber(path):
+            # Sicherungen älterer Versionen (S1-9) enthalten WirePlumber-Dateien: nie zurückschreiben.
+            plan.actions.append(Action("keep", "wireplumber", "wp_runtime_owned", path=path))
+            continue
+        if not lay.is_allowed(path):
+            raise UninstallError(_("Pfad aus dem Manifest ist nicht erlaubt: {path}").format(path=path))
+        payload = _backup_payload(source, entry)
+        if entry["type"] == "file":
+            unit_payloads[path] = payload
+        a = Action("restore_file", category, "restore", path=path, manifest_entry=dict(entry))
+        if _current_matches(path, entry, payload):
             a.status = "unchanged"
         plan.actions.append(a)
     units = manifest.get("units", [])
     touches_units = any(
-        a.path is not None and lay.unit_dir in (a.path.parent, a.path.parent.parent) for a in plan.actions
+        a.kind == "restore_file"
+        and a.path is not None
+        and lay.unit_dir in (a.path.parent, a.path.parent.parent)
+        for a in plan.actions
     )
     if units or touches_units:
         plan.actions.append(Action("daemon_reload", "system", "units_changed"))
     for u in units:
+        if not isinstance(u, dict):
+            raise _bad(u)
         unit = str(u.get("unit", ""))
         if unit not in {name for name, _c in lay.units()}:
             raise UninstallError(_("Unit aus dem Manifest ist nicht erlaubt: {unit}").format(unit=unit))
         before = {"enabled": str(u.get("enabled_before")), "active": str(u.get("active_before"))}
         cat = "legacy" if unit == LEGACY_UNIT else "own"
         if before["enabled"] == "enabled":
-            plan.actions.append(Action("enable_unit", cat, "restore", unit=unit, before=before))
+            data = unit_payloads.get(lay.unit_dir / unit) or _read(lay.unit_dir / unit) or b""
+            protected = protected_also(lay, unit, data)
+            if protected:
+                # enable würde die Audio-Unit mit einschalten; die *.wants-Links kommen aus der Sicherung.
+                plan.actions.append(
+                    Action(
+                        "keep",
+                        cat,
+                        "also_protected",
+                        unit=unit,
+                        entries=tuple(f"Also={p}" for p in protected),
+                    )
+                )
+            else:
+                plan.actions.append(Action("enable_unit", cat, "restore", unit=unit, before=before))
         if before["active"] == "active":
             plan.actions.append(Action("start_unit", cat, "restore", unit=unit, before=before))
-    if restart_pipewire:
-        plan.actions.append(Action("restart_audio", "system", "audio_restart"))
     return plan
 
 
@@ -691,38 +873,30 @@ def _write_back(source: Path, a: Action) -> None:
     assert a.path is not None
     payload = _backup_payload(source, entry)
     if entry.get("type") == "symlink":
-        atomic_symlink(a.path, str(entry.get("link_target")))
+        atomic_symlink(a.path, str(entry["link_target"]))
     else:
-        atomic_write_bytes(a.path, payload, mode=int(entry.get("mode") or 0o644))
+        atomic_write_bytes(a.path, payload, mode=int(entry["mode"]) & MODE_MASK)
 
 
-def _execute_restore(ctx: SystemContext, plan: Plan) -> None:
+def _execute_restore(ctx: SystemContext, plan: Plan, on_backup: BackupCallback | None) -> None:
     lay = Layout.from_ctx(ctx)
     assert plan.source_dir is not None
     source = plan.source_dir
     files = [a for a in plan.actions if a.kind == "restore_file"]
-    normal = [a for a in files if a.category != "wireplumber"]
-    wp = [a for a in files if a.category == "wireplumber"]
     backup = Backup(
         lay.backup_root,
         _stamp(ctx) + "-vor-restore",
         {"command": "restore", "created_at": ctx.clock().isoformat(), "source": str(source)},
     )
-
-    def save_current(actions: list[Action]) -> None:
-        for a in actions:
-            if a.status == "planned" and a.path is not None and _exists(a.path):
-                backup.add_file(a.path, change="overwrite", category=a.category, reason="restore")
-        backup.commit()
-        plan.backup_dir = backup.dir
-
-    current: Action | None = None
+    for a in files:
+        if a.status == "planned" and a.path is not None and _exists(a.path):
+            backup.add_file(a.path, change="overwrite", category=a.category, reason="restore")
+    _announce(plan, backup, on_backup)
     try:
-        save_current(normal)
-        for a in normal:
+        for a in files:
             if a.status != "planned":
                 continue
-            current = a
+            plan.current = a
             _write_back(source, a)
             a.status = "done"
         for kind, verb in (
@@ -733,51 +907,34 @@ def _execute_restore(ctx: SystemContext, plan: Plan) -> None:
             for a in plan.actions:
                 if a.kind != kind:
                     continue
-                current = a
+                plan.current = a
                 args = (verb,) if a.unit is None else (verb, a.unit)
                 _check(_systemctl(ctx, *args), "systemctl --user " + " ".join(args))
                 a.status = "done"
-        current = None
+        plan.current = None
     except (PwairplayError, OSError) as exc:
-        _fail(plan, current, exc)
+        _fail(plan, plan.current, exc)
+        plan.current = None
         _skip_rest(plan)
-        return
-    if not plan.restart_pipewire:
-        return
-    restart = next((a for a in plan.actions if a.kind == "restart_audio"), None)
-
-    def work() -> None:
-        cur: Action | None = None
-        try:
-            for a in wp:  # WirePlumber steht: jetzt erst vergleichen und sichern
-                assert a.path is not None and a.manifest_entry is not None
-                if _current_matches(a.path, a.manifest_entry, _backup_payload(source, a.manifest_entry)):
-                    a.status = "unchanged"
-            save_current(wp)
-            for a in wp:
-                if a.status != "planned":
-                    continue
-                cur = a
-                _write_back(source, a)
-                a.status = "done"
-        except (PwairplayError, OSError) as exc:
-            _fail(plan, cur, exc)
-            for a in wp:
-                if a.status == "planned":
-                    a.status = "skipped"
-
-    _wp_sequence(ctx, plan, work, restart)
 
 
-def execute(ctx: SystemContext, plan: Plan) -> Plan:
-    """Plan ausführen (``--yes``). Fehler landen in ``plan.errors``/``action.error``, nicht als Ausnahme."""
+def execute(ctx: SystemContext, plan: Plan, *, on_backup: BackupCallback | None = None) -> Plan:
+    """Plan ausführen (``--yes``). Fehler landen in ``plan.errors``/``action.error``, nicht als Ausnahme.
+
+    Hat der Plan schon Fehler (z. B. Unit-Zustand ``unknown``), wird nichts ausgeführt. ``on_backup`` bekommt
+    den Sicherungsordner, sobald ``manifest.json`` geschrieben ist (vor der ersten Änderung). Strg+C
+    (KeyboardInterrupt) wird nicht abgefangen; der Aufrufer ruft dann :meth:`Plan.interrupt`.
+    """
     plan.dry_run = False
+    if plan.errors:
+        _skip_rest(plan)
+        return plan
     try:
         if plan.command == "restore":
-            _execute_restore(ctx, plan)
+            _execute_restore(ctx, plan, on_backup)
         else:
-            _execute_uninstall(ctx, plan)
-    except (PwairplayError, OSError) as exc:  # z. B. Sicherung nicht schreibbar: noch nichts geändert
+            _execute_uninstall(ctx, plan, on_backup)
+    except (PwairplayError, OSError, ValueError) as exc:  # z. B. Sicherung nicht schreibbar, BusyStreaming
         _fail(plan, None, exc)
         _skip_rest(plan)
     return plan
@@ -786,22 +943,46 @@ def execute(ctx: SystemContext, plan: Plan) -> Plan:
 # ---------------------------------------------------------------- Ausgabe
 
 
+def legacy_pending_text(linger: str | None) -> str:
+    if linger == "no":
+        return _(
+            "raop-discover läuft im Haupt-PipeWire weiter bis zur nächsten Anmeldung; bis dahin bleiben die alten "
+            "AirPlay-Ausgänge. PipeWire wird nicht neu gestartet (Ton und Mikro bleiben ungestört)."
+        )
+    return _(
+        "raop-discover läuft im Haupt-PipeWire weiter bis zum nächsten Neustart des Rechners; bis dahin bleiben "
+        "die alten AirPlay-Ausgänge. PipeWire wird nicht neu gestartet (Ton und Mikro bleiben ungestört)."
+    )
+
+
 def hints(plan: Plan) -> list[str]:
     out: list[str] = []
-    if plan.backup_dir is not None and plan.command == "uninstall" and not plan.dry_run:
-        out.append(
-            _("Zurückholen: airplayctl uninstall --restore {dir} --yes{restart}").format(
-                dir=plan.backup_dir, restart=" --restart-pipewire" if plan.restart_pipewire else ""
-            )
-        )
-    if any(a.kind == "pending_restart" for a in plan.actions):
+    if plan.backup_dir is not None and not plan.dry_run:
+        out.append(_("Zurückholen: airplayctl uninstall --restore {dir} --yes").format(dir=plan.backup_dir))
+    if plan.busy_streaming and not plan.force:
+        names = [n for a in plan.actions if a.busy for n in (a.streaming or (a.unit or "?",))]
         out.append(
             _(
-                "Ohne --restart-pipewire bleiben raop-discover im Haupt-PipeWire und die WirePlumber-Einträge bis "
-                "zum nächsten Neustart von PipeWire (spätestens nach der nächsten Anmeldung)."
+                "Über {outputs} läuft gerade Ton (oder es ist nicht prüfbar): ohne --force wird nichts geändert; "
+                "mit --force bricht der Ton dort ab."
+            ).format(outputs=", ".join(names))
+        )
+    if plan.legacy_pending:
+        out.append(legacy_pending_text(plan.linger))
+    if any(a.kind == "stale_state" for a in plan.actions):
+        out.append(
+            _(
+                "Tote WirePlumber-Einträge sind harmlos (WirePlumber nimmt den nächsten vorhandenen Ausgang) "
+                "und werden nicht geändert. Standardausgang umstellen: wpctl set-default <id> oder im Panel."
             )
         )
-    out.append(_(AFTER_RESTART_HINT))
+    if any(a.reason == "wp_runtime_owned" for a in plan.actions):
+        out.append(
+            _(
+                "WirePlumber-Dateien aus dieser Sicherung werden übersprungen: WirePlumber verwaltet sie selbst, "
+                "solange es läuft."
+            )
+        )
     return out
 
 
@@ -810,8 +991,14 @@ def to_json(plan: Plan) -> dict[str, Any]:
         "schema_version": SCHEMA_VERSION,
         "command": plan.command,
         "dry_run": plan.dry_run,
-        "restart_pipewire": plan.restart_pipewire,
+        "force": plan.force,
         "ok": plan.ok,
+        "busy_streaming": plan.busy_streaming,
+        "legacy_pending": (
+            {"until": "login" if plan.linger == "no" else "reboot", "linger": plan.linger}
+            if plan.legacy_pending
+            else None
+        ),
         "backup_dir": str(plan.backup_dir or plan.source_dir or "") or None,
         "actions": [a.to_json() for a in plan.actions],
         "errors": list(plan.errors),
@@ -825,6 +1012,7 @@ _STATUS_TEXT = {
     "unchanged": N_("unverändert"),
     "skipped": N_("übersprungen"),
     "failed": N_("FEHLER"),
+    "interrupted": N_("ABGEBROCHEN"),
 }
 
 
@@ -838,30 +1026,45 @@ def _action_line(a: Action) -> list[str]:
     lines: list[str]
     if a.kind == "remove_unit":
         b = a.before or {}
+        verb = (
+            _("stoppen, abschalten und entfernen") if a.disable else _("stoppen und entfernen (ohne disable)")
+        )
         lines = [
-            _("[{st}] Dienst {unit} stoppen, abschalten und entfernen ({why}; vorher {en}, {act})").format(
-                st=st, unit=a.unit, why=_reason(a.reason), en=b.get("enabled", "?"), act=b.get("active", "?")
+            _("[{st}] Dienst {unit} {verb} ({why}; vorher {en}, {act})").format(
+                st=st,
+                unit=a.unit,
+                verb=verb,
+                why=_reason(a.reason),
+                en=b.get("enabled", "?"),
+                act=b.get("active", "?"),
             ),
             f"      {path}",
         ]
         lines += [f"      {link}" for link in a.links]
+        if a.entries:
+            lines.append(
+                "      "
+                + _("[Install] {also}: nur die Links werden entfernt").format(also=", ".join(a.entries))
+            )
+        if a.streaming is None and a.busy:
+            lines.append("      " + _("Wiedergabe nicht prüfbar (pw-dump fehlt)"))
+        elif a.streaming:
+            lines.append("      " + _("spielt gerade: {list}").format(list=", ".join(a.streaming)))
     elif a.kind == "remove_file":
         lines = [_("[{st}] entfernen: {path}  ({why})").format(st=st, path=path, why=_reason(a.reason))]
-    elif a.kind == "edit_file":
+    elif a.kind == "keep":
+        what = path or a.unit or ""
+        lines = [_("[bleibt] {path}  ({why})").format(path=what, why=_reason(a.reason))]
+        lines += [f"      - {e}" for e in a.entries]
+    elif a.kind == "stale_state":
         lines = [
-            _("[{st}] ändern: {path}  ({why}, {n} Einträge)").format(
-                st=st, path=path, why=_reason(a.reason), n=len(a.entries)
+            _("[Hinweis, harmlos] {path}  ({why}, {n} tote Einträge, bleiben)").format(
+                path=path, why=_reason(a.reason), n=len(a.entries)
             )
         ]
         lines += [f"      - {e}" for e in a.entries]
-    elif a.kind == "keep":
-        lines = [_("[bleibt] {path}  ({why})").format(path=path, why=_reason(a.reason))]
-    elif a.kind == "pending_restart":
-        target = path or _reason(a.reason)
-        lines = [_("[bleibt bis Neustart] {what}").format(what=target)]
-        if a.path is not None:
-            lines[0] += "  " + _("({why}, {n} Einträge)").format(why=_reason(a.reason), n=len(a.entries))
-        lines += [f"      - {e}" for e in a.entries]
+    elif a.kind == "legacy_pending":
+        lines = [_("[läuft weiter] {what}").format(what=_reason(a.reason))]
     elif a.kind == "restore_file":
         lines = [_("[{st}] zurückschreiben: {path}").format(st=st, path=path)]
     elif a.kind in ("enable_unit", "start_unit"):
@@ -869,13 +1072,6 @@ def _action_line(a: Action) -> list[str]:
         lines = [f"[{st}] systemctl --user {verb} {a.unit}"]
     elif a.kind == "daemon_reload":
         lines = [f"[{st}] systemctl --user daemon-reload"]
-    elif a.kind == "restart_audio":
-        lines = [
-            _(
-                "[{st}] PipeWire neu starten: stop wireplumber → WirePlumber-Dateien → "
-                "restart pipewire pipewire-pulse → start wireplumber"
-            ).format(st=st)
-        ]
     else:  # pragma: no cover - alle Arten oben
         lines = [f"[{st}] {a.kind} {path}"]
     if a.error:
@@ -919,11 +1115,16 @@ __all__ = [
     "UninstallError",
     "execute",
     "format_text",
+    "install_also",
+    "linger_state",
     "load_manifest",
     "owns_file",
     "owns_unit",
     "plan_restore",
     "plan_uninstall",
+    "refuse_root",
+    "streaming_outputs",
     "to_json",
     "unit_state",
+    "validate_entry",
 ]

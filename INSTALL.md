@@ -2,8 +2,8 @@
 
 Es gibt zwei Stände:
 
-- **[A] Jetzt:** die bewährte Übergangslösung `setup-airplay.sh` (spielt) und der Entwicklungsstand von
-  `airplayctl` (kann bisher nur anzeigen).
+- **[A] Jetzt:** klonen, alte Einrichtung entfernen, Entwicklungsstand von `airplayctl` installieren
+  (kann bisher anzeigen und Altlasten entfernen).
 - **[B] Wenn es fertig ist:** ein normales Paket plus `airplayctl install`, Tray und Fenster.
 
 Voraussetzung in beiden Fällen: Linux mit **PipeWire ab 1.0** und **Avahi**. Prüfen:
@@ -18,34 +18,61 @@ Erwartet: `PulseAudio (on PipeWire 1.x.y)`.
 
 ## A) Jetzt (Stand 05.12.2026)
 
-### A1. Übergangslösung: AirPlay-Lautsprecher als Ausgänge (funktioniert, Hörtest ok)
+Der heutige Stand kann AirPlay-Lautsprecher **anzeigen** (`airplayctl status`) und eine **alte Einrichtung
+entfernen** (`airplayctl uninstall`). Der neue Suchdienst, der die Lautsprecher als Ausgänge anlegt, kommt mit
+Phase 1. PipeWire wird bei keinem dieser Schritte neu gestartet, Ton und Mikro laufen weiter.
 
-Das Skript liegt eine Ebene höher im Projektordner. Es legt eine Einstellungsdatei für PipeWire an, die alle
-AirPlay-Geräte im Netz als Ausgänge anbietet und kaputte Docker-Adressen herausfiltert.
+### A1. Klonen, Altlasten entfernen, installieren
 
-```bash
-cd ~/BashScripts/claudeProjects/musicAssistantStreamToByAirPLay   # liegt in BashScripts, nicht in diesem Repo
-./setup-airplay.sh --check     # nur prüfen, ändert nichts
-./setup-airplay.sh             # einrichten, fragt vor dem PipeWire-Neustart
-```
-
-**Nach dem PipeWire-Neustart:** Chrome und die Claude-App neu starten (sie verlieren sonst den Ton). Bleibt
-das USB-Mikrofon stumm: in pavucontrol unter *Konfiguration* das Profil auf „Aus“ und zurück stellen.
-
-Danach im Sound-Menü den Lautsprecher wählen. „… | Music Assistant“ geht über Music Assistant, Einträge ohne
-Zusatz gehen direkt zum Gerät.
-
-### A2. Entwicklungsstand von `airplayctl` (nur anzeigen, ändert nichts)
-
-Für Tests und zum Mitverfolgen. Installiert nur für deinen Benutzer, nichts systemweit:
+**1. Voraussetzungen** (Linux Mint 22 / Ubuntu 24.04; meist schon vorhanden):
 
 ```bash
-pipx install --editable --system-site-packages \
-  ~/git/pipewire-airplay-gui
+sudo apt install git pipx python3-gi python3-yaml gir1.2-glib-2.0 avahi-daemon pulseaudio-utils pipewire-bin
 ```
 
-`--system-site-packages` ist nötig, damit `airplayctl` die Python-GObject-Bibliothek des Systems benutzt.
-`--editable` heißt: Änderungen im Code wirken sofort, ohne Neuinstallation.
+**2. Klonen und in den Ordner wechseln:**
+
+```bash
+git clone https://github.com/dajuly20/pipewire-airplay-gui ~/git/pipewire-airplay-gui
+cd ~/git/pipewire-airplay-gui
+```
+
+**3. Altlasten entfernen.** Hast du früher `setup-airplay.sh` oder eine eigene `raop-discover.conf` benutzt, räumt
+das der Deinstaller ab. Er läuft direkt aus dem Ordner, ohne Installation. Erst ansehen, was passieren würde:
+
+```bash
+PYTHONPATH=src python3 -m pwairplay.cli uninstall
+```
+
+Erwartet: eine Liste mit `[würde] …`-Zeilen, es wird nichts geändert. Steht dort „nichts zu tun“, gibt es keine
+Altlasten, weiter mit Schritt 4. Sonst ausführen:
+
+```bash
+PYTHONPATH=src python3 -m pwairplay.cli uninstall --yes
+```
+
+Vorher wird alles gesichert. Die Ausgabe nennt den Sicherungsordner und den Befehl zum Zurückholen
+(`… uninstall --restore <sicherung> --yes`).
+
+Gut zu wissen:
+- Die alten AirPlay-Ausgänge verschwinden erst beim **nächsten Neustart des Rechners** (bei abgeschaltetem
+  „Linger“ schon bei der nächsten Anmeldung). Bis dahin laufen sie weiter; das Programm startet PipeWire absichtlich
+  nicht neu.
+- Danach gibt es keine AirPlay-Ausgänge mehr, bis der neue Suchdienst (Phase 1) fertig ist, oder bis du mit
+  `--restore` zurückgehst.
+- Tote Einträge, die sich WirePlumber gemerkt hat, werden nur als „harmlos“ angezeigt und nicht verändert.
+- Läuft gerade Ton über einen alten AirPlay-Ausgang, bricht der Deinstaller ab. Erst die Wiedergabe beenden.
+
+**4. Installieren** (nur für deinen Benutzer, verknüpft mit dem geklonten Ordner):
+
+```bash
+pipx install --editable --system-site-packages .
+```
+
+`--system-site-packages` ist nötig, damit das Programm die Python-GObject-Bibliothek des Systems benutzt.
+`--editable` heißt: Der Befehl läuft direkt aus dem geklonten Ordner.
+
+**5. Ausprobieren:**
 
 ```bash
 airplayctl --version          # airplayctl 0.1.0.dev0
@@ -53,28 +80,21 @@ airplayctl status             # alle AirPlay-Ziele, reparierte Adressen, Zustand
 airplayctl status --json      # dasselbe maschinenlesbar
 ```
 
-Fehlt `pipx`: `sudo apt install pipx` (Mint/Ubuntu/Debian). Wieder entfernen:
+Meldet die Shell `command not found`: einmal `pipx ensurepath` ausführen und ein neues Terminal öffnen.
+
+### A2. Aktualisieren und entfernen
 
 ```bash
-pipx uninstall pipewire-airplay-gui
+git -C ~/git/pipewire-airplay-gui pull      # neue Version, wirkt sofort (wegen --editable)
+pipx uninstall pipewire-airplay-gui         # Programm entfernen
 ```
 
-### A3. Alte Einrichtung entfernen (`airplayctl uninstall`, in Arbeit)
+### A3. Alte Übergangslösung (nur noch zum Nachlesen)
 
-Wird gerade gebaut (Sprint 1, S1-9). Geplante Bedienung:
-
-```bash
-airplayctl uninstall                          # Probelauf: zeigt nur, was entfernt würde
-airplayctl uninstall --yes --restart-pipewire # entfernt alles, sichert vorher, startet PipeWire neu
-airplayctl uninstall --restore <sicherung>    # alles wieder zurück
-```
-
-Entfernt wird, was `setup-airplay.sh` angelegt hat (`raop-discover.conf`, den alten Music-Assistant-Dienst samt
-Konfiguration) und tote AirPlay-Einträge, die sich WirePlumber gemerkt hat. Jede Datei wird vorher unter
-`~/.local/state/pipewire-airplay-gui/backup/<Zeitpunkt>/` gesichert.
-
-**Achtung:** Danach gibt es keine AirPlay-Ausgänge mehr, bis der neue Suchdienst (Phase 1) fertig ist,
-oder bis du mit `--restore` zurückgehst.
+Bis zum 05.12.2026 liefen die Lautsprecher über `setup-airplay.sh` aus
+`~/BashScripts/claudeProjects/musicAssistantStreamToByAirPLay` (nicht in diesem Repo). Diese Lösung nimmt je
+Lautsprecher nur die zuerst gemeldete Adresse und verliert dadurch Music Assistant, sobald es sich mit einer
+Docker-Adresse meldet. Sie wird von Schritt 3 entfernt und durch Phase 1 ersetzt.
 
 ---
 

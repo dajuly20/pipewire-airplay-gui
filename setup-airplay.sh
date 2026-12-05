@@ -84,12 +84,11 @@ if [ "$WITH_MA" = 1 ]; then
             | awk -F';' '$1=="=" && $3=="IPv4" && $4 ~ /Onkyo/ && $4 ~ /Music.*Assistant/ {print $9; exit}')"
         [ -n "$MA_PORT" ] && ok "Port aus AirPlay-Meldung: $MA_PORT" || warn "Port nicht gefunden – nehme Vorlage"
     fi
-    # Adresse: Music Assistant meldet oft nur die Docker-Adresse 172.30.32.1. Es läuft als HA-Add-on
-    # mit Host-Netz, also gilt die LAN-Adresse des Home-Assistant-Rechners.
+    # Adresse: per mDNS kommt teils nur eine Docker-Adresse (172.x). Music Assistant läuft seit 05.12.2026
+    # als eigene Instanz; maßgeblich ist der Pi-hole-Name music.mrz.ip (zeigt auf deren LAN-IP).
     if [ -z "$MA_HOST" ]; then
-        MA_HOST="$(timeout 6 avahi-browse -rtp _home-assistant._tcp 2>/dev/null \
-            | awk -F';' '$1=="=" && $3=="IPv4" && $8 !~ /^172\./ {print $8; exit}')"
-        [ -n "$MA_HOST" ] && ok "Home-Assistant-Rechner im LAN: $MA_HOST" || warn "HA-Rechner nicht gefunden – nehme Vorlage"
+        MA_HOST="$(getent ahostsv4 music.mrz.ip 2>/dev/null | awk '$1 !~ /^172\./ {print $1; exit}')"
+        [ -n "$MA_HOST" ] && ok "music.mrz.ip → $MA_HOST" || warn "music.mrz.ip nicht auflösbar (anderes Netz?) – nehme Vorlage"
     fi
     MA_HOST="${MA_HOST:-$MA_HOST_DEFAULT}"; MA_PORT="${MA_PORT:-$MA_PORT_DEFAULT}"
     if timeout 3 bash -c "echo > /dev/tcp/$MA_HOST/$MA_PORT" 2>/dev/null; then

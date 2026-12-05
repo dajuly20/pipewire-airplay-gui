@@ -39,7 +39,7 @@ neu ist.
 ## Ausgänge
 | Ausgang (Anzeige) | Sink | Ziel | Geht? |
 |---|---|---|---|
-| Music Assistant (Onkyo, via LAN) | `raop_sink.music-assistant.lan` | MA-Eingang 192.168.188.178:7331 → Onkyo | ✅ Standard |
+| Music Assistant (Onkyo, via LAN) | `raop_sink.music-assistant.lan` | MA-Eingang 192.168.188.197:7331 (music.mrz.ip) → Onkyo | ✅ Standard |
 | Onkyo TX-NR575E | `raop_sink.Onkyo-TX-NR575E…192.168.188.173.5000` | Onkyo direkt | ✅ getestet |
 | pi4remoteAudioSink / Küche | `raop_sink.pi4remoteAudioSink…192.168.188.77.7000` | Küche (pi4, shairport) | technisch ok, kein Hörtest |
 | sony-wohnzimmer | `raop_sink.sony-wohnzimmer…192.168.188.70.1064` | Sony Wohnzimmer direkt | nicht getestet |
@@ -58,6 +58,11 @@ neu ist.
 Latenz ca. 2 s (AirPlay-typisch) – für Musik ok, für Videos nicht lippensynchron.
 
 ## Warum „… | Music Assistant“ eine Docker-IP hat
+> **Stand 05.12.2026:** Music Assistant läuft nicht mehr als HA-Add-on auf 192.168.188.178, sondern als
+> eigene Instanz auf **192.168.188.197** (`music.mrz.ip`, Pi-hole). AirPlay-Eingänge dort: 7331 (Onkyo),
+> 7607 (Sony). Vorlage und `setup-airplay.sh` (löst `music.mrz.ip` auf) sind umgestellt. Der Abschnitt
+> unten beschreibt, warum es den festen Ausgang überhaupt gibt (alte Add-on-Situation).
+
 „Onkyo | Music Assistant“ ist nicht der Onkyo, sondern ein AirPlay-Eingang von Music Assistant, der
 alles an den Onkyo weitergibt. Music Assistant läuft als Add-on in Home Assistant OS, also in Docker.
 Der HA-Rechner hat dadurch zwei Adressen: 192.168.188.178 (WG-LAN) und 172.30.32.1 (internes
@@ -70,7 +75,7 @@ PipeWire-Prozess (Dienst `raop-music-assistant.service`, hängt an `pipewire.ser
 
     systemctl --user status raop-music-assistant
 
-Vergibt Music Assistant einen anderen Port: `setup-airplay.sh` erneut laufen lassen (erkennt ihn selbst). Von Hand nachschauen:
+Vergibt Music Assistant einen anderen Port oder zieht um: `setup-airplay.sh` erneut laufen lassen (Port per mDNS, Adresse über `music.mrz.ip`). Von Hand nachschauen:
 
     avahi-browse -rt _raop._tcp | grep -A4 'Music Assistant'
 

@@ -6,8 +6,10 @@ Host: julian-Precision-7560-3000 (Linux Mint 22.3, PipeWire 1.0.5) · Stand: 202
 - Laptop-Ton geht per AirPlay auf alle WG-Lautsprecher, Auswahl im Sound-Menü oder in `pavucontrol`.
 - **Standard-Ausgang:** „Music Assistant (Onkyo, via LAN)“ → Stream läuft über Music Assistant zum Onkyo.
 - Alternativ direkt: „Onkyo TX-NR575E“ (ohne Music Assistant).
-- **Nicht** wählen: „Onkyo … | Music Assistant“ und „sony-wohnzimmer | Music Assistant“ (automatisch
-  gefunden, falsche Docker-Adresse, es kommt nichts an → siehe unten).
+- Seit 05.12.2026 abends filtert `raop-discover.conf` Docker-Adressen weg (`stream.rules`). Die
+  „… | Music Assistant“-Einträge erscheinen deshalb nur noch mit der LAN-Adresse 192.168.188.197 und sind
+  erreichbar (Port-Test ok, Hörtest steht aus). „Onkyo … | Music Assistant“ ist damit dasselbe Ziel wie
+  „Music Assistant (Onkyo, via LAN)“.
 
 ## Bestandteile
 | Datei (hier im Ordner) | Liegt aktiv unter | Zweck |
@@ -43,8 +45,12 @@ neu ist.
 | Onkyo TX-NR575E | `raop_sink.Onkyo-TX-NR575E…192.168.188.173.5000` | Onkyo direkt | ✅ getestet |
 | pi4remoteAudioSink / Küche | `raop_sink.pi4remoteAudioSink…192.168.188.77.7000` | Küche (pi4, shairport) | technisch ok, kein Hörtest |
 | sony-wohnzimmer | `raop_sink.sony-wohnzimmer…192.168.188.70.1064` | Sony Wohnzimmer direkt | nicht getestet |
-| Onkyo … \| Music Assistant | `raop_sink.d5369777-music-assistant…172.30.32.1.7331` | MA, aber Docker-IP | ❌ |
-| sony-wohnzimmer \| Music Assistant | `raop_sink.d5369777-music-assistant…172.30.32.1.7607` | MA, aber Docker-IP | ❌ |
+| Onkyo … \| Music Assistant | `raop_sink.music.local.192.168.188.197.7331` | MA → Onkyo (gleich wie oben) | Port ok, kein Hörtest |
+| sony-wohnzimmer \| Music Assistant | `raop_sink.music.local.192.168.188.197.7607` | MA → Sony | Port ok, kein Hörtest |
+| Speaker Lars Boxen \| Music Assistant | `raop_sink.music.local.192.168.188.197.7269` | MA → Lars' Boxen | Port ok, kein Hörtest |
+
+Einträge mit Docker-Adresse (172.x) oder fremder fe80-Adresse legt `raop-discover.conf` gar nicht mehr an.
+Erlaubt sind nur 192.168.x und fe80 für die Küche (pi4). Ändern heißt PipeWire neu starten (siehe Stolpersteine).
 
 ## Benutzen
 - **Sound-Menü** (Cinnamon): Ausgang wählen.

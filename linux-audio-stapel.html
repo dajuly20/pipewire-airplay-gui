@@ -1,0 +1,429 @@
+<title>Der Linux-Audio-Stapel</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: eine Lesespalte wie ein Werkstatt-Handbuch; Schichten-Diagramm als Herzstück, darunter Rollen, dann Schritt-für-Schritt */
+:root {
+  --bg: #f5f7f9;
+  --surface: #ffffff;
+  --fg: #17202b;
+  --muted: #566475;
+  --line: #d5dde6;
+  --accent: #0b7a75;      /* „Signalweg“-Türkis: AirPlay-Pfad, Hervorhebungen */
+  --accent-soft: #dff1ef;
+  --path2: #b4530a;       /* zweiter Weg nach draußen */
+  --path2-soft: #fbe8d8;
+  --warn: #9a5b00;
+  --warn-soft: #fbefd9;
+  --code-bg: #edf1f5;
+  --f-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --f-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: "JetBrains Mono", ui-monospace, "DejaVu Sans Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11171e; --surface: #18212b; --fg: #e4eaf0; --muted: #9aa8b7; --line: #2c3946;
+    --accent: #4cc7bf; --accent-soft: #173533; --path2: #f2a35e; --path2-soft: #3b2616; --warn: #f0b45c; --warn-soft: #3a2c15; --code-bg: #1f2a35;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11171e; --surface: #18212b; --fg: #e4eaf0; --muted: #9aa8b7; --line: #2c3946;
+  --accent: #4cc7bf; --accent-soft: #173533; --path2: #f2a35e; --path2-soft: #3b2616; --warn: #f0b45c; --warn-soft: #3a2c15; --code-bg: #1f2a35;
+  color-scheme: dark;
+}
+body { background: var(--bg); color: var(--fg); font: 16px/1.6 var(--f-body); }
+.wrap { max-width: 860px; margin: 0 auto; padding-block: 2.5rem 4rem;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 2.75rem; }
+h1, h2, h3 { font-family: var(--f-display); line-height: 1.2; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2rem, 5vw, 2.8rem); letter-spacing: -0.01em; }
+h2 { font-size: 1.55rem; }
+h3 { font-size: 1.1rem; }
+p { margin: 0; max-width: 68ch; }
+section { display: flex; flex-direction: column; gap: 1rem; }
+.eyebrow { font: 600 .75rem/1 var(--f-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+.lede { font-size: 1.1rem; color: var(--muted); }
+code, kbd { font-family: var(--f-mono); font-size: .88em; background: var(--code-bg); padding: .1em .35em; border-radius: 4px; }
+a { color: var(--accent); }
+
+.facts { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; font: .85rem/1.4 var(--f-mono); color: var(--muted); }
+.facts b { color: var(--fg); font-weight: 600; }
+
+figure { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 1.25rem; display: flex; flex-direction: column; gap: .75rem; }
+.diagram { overflow-x: auto; }
+.diagram svg { display: block; width: 100%; min-width: 640px; height: auto; color: var(--fg); }
+figcaption { font-size: .92rem; color: var(--muted); max-width: 70ch; }
+svg .box { fill: var(--surface); stroke: var(--line); stroke-width: 1.5; }
+svg .box.core { fill: var(--code-bg); stroke: var(--fg); }
+svg .box.air { fill: var(--accent-soft); stroke: var(--accent); }
+svg .box.two { fill: var(--path2-soft); stroke: var(--path2); }
+svg .t { fill: var(--fg); font: 600 13px var(--f-body); }
+svg .s { fill: var(--muted); font: 11px var(--f-mono); }
+svg .lbl { fill: var(--muted); font: 11px var(--f-body); }
+svg .lbl.air { fill: var(--accent); font-weight: 600; }
+svg .lbl.two { fill: var(--path2); font-weight: 600; }
+svg .ar { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+svg .ar.air { stroke: var(--accent); stroke-width: 2.2; }
+svg .ar.two { stroke: var(--path2); stroke-width: 2.2; }
+svg .ar.dash { stroke-dasharray: 5 4; }
+svg .layer { fill: var(--muted); font: 600 10px var(--f-mono); letter-spacing: .08em; }
+
+.roles { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; }
+.role { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 1rem 1.1rem; display: flex; flex-direction: column; gap: .45rem; min-width: 0; }
+.role .tag { font: 600 .72rem/1 var(--f-mono); color: var(--muted); letter-spacing: .05em; text-transform: uppercase; }
+.role p { font-size: .94rem; }
+.role .ex { font: .8rem/1.4 var(--f-mono); color: var(--muted); }
+.role.old { border-style: dashed; }
+
+table { border-collapse: collapse; width: 100%; font-size: .92rem; }
+.chip { display: inline-block; font: 600 .72rem/1.4 var(--f-mono); padding: .05rem .45rem; border-radius: 99px; white-space: nowrap; }
+.chip.on { background: var(--accent-soft); color: var(--accent); }
+.chip.auto { background: var(--code-bg); color: var(--muted); }
+.chip.no { background: var(--warn-soft); color: var(--warn); }
+.tbl { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+th, td { text-align: left; padding: .6rem .8rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font: 600 .75rem/1.2 var(--f-mono); text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+tr:last-child td { border-bottom: 0; }
+td code { white-space: nowrap; }
+
+.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1.25rem; counter-reset: s; }
+.steps > li { counter-increment: s; display: grid; grid-template-columns: 2.4rem 1fr; gap: .9rem; }
+.steps > li::before { content: counter(s); font: 700 1.1rem/2.4rem var(--f-display); text-align: center; width: 2.4rem; height: 2.4rem; border-radius: 50%; background: var(--accent); color: var(--bg); }
+.steps .body { display: flex; flex-direction: column; gap: .55rem; min-width: 0; }
+.cmd { position: relative; background: var(--code-bg); border-radius: 8px; padding: .75rem 4.5rem .75rem .9rem; font: .85rem/1.55 var(--f-mono); overflow-x: auto; white-space: pre; }
+.copy { position: absolute; top: .45rem; right: .45rem; font: 600 .75rem var(--f-body); border: 1px solid var(--line); background: var(--surface); color: var(--fg); border-radius: 6px; padding: .3rem .6rem; cursor: pointer; }
+.copy:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.expect { font-size: .9rem; color: var(--muted); }
+.expect b { color: var(--fg); }
+
+.note { border-left: 3px solid var(--warn); background: var(--warn-soft); padding: .8rem 1rem; border-radius: 0 8px 8px 0; display: flex; flex-direction: column; gap: .35rem; }
+.note h3 { color: var(--warn); font-size: 1rem; }
+.note p { font-size: .94rem; }
+.pitfalls { display: flex; flex-direction: column; gap: .8rem; }
+footer { font-size: .85rem; color: var(--muted); border-top: 1px solid var(--line); padding-top: 1rem; }
+</style>
+
+<div class="wrap">
+
+<header style="display:flex;flex-direction:column;gap:1rem">
+  <span class="eyebrow">Ton unter Linux · Stand Linux Mint 22 / Ubuntu 24.04</span>
+  <h1>Der Linux-Audio-Stapel</h1>
+  <p class="lede">ALSA, PipeWire, PulseAudio, WirePlumber, JACK: fünf Namen, aber auf einem aktuellen
+  System arbeiten eigentlich nur zwei Schichten. Diese Seite zeigt, wer was macht, wie Ton vom Programm
+  zum Lautsprecher kommt, und wie du AirPlay-Lautsprecher mit automatischer Suche dazuholst.</p>
+  <div class="facts" aria-label="Gemessen auf dem Laptop">
+    <span>Laptop: <b>Mint 22.3</b></span><span>Kernel <b>7.0</b></span>
+    <span>PipeWire <b>1.0.5</b></span><span>WirePlumber <b>0.4.17</b></span>
+    <span>Takt <b>48000 Hz</b>, Quantum <b>1024</b></span>
+  </div>
+</header>
+
+<section>
+  <span class="eyebrow">Das Bild</span>
+  <h2>Wie Ton durch die Schichten läuft</h2>
+  <figure>
+    <div class="diagram">
+    <svg viewBox="0 0 900 550" role="img" aria-label="Zwei Programme spielen gleichzeitig auf verschiedene Ausgänge: Chrome über PipeWire per AirPlay zum Onkyo, Spotify per AirPlay zur Küche. Daneben gibt es Ausgänge für eingebaute Hardware über ALSA und für Bluetooth. WirePlumber entscheidet die Verbindungen, Avahi meldet die AirPlay-Geräte.">
+      <defs>
+        <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--muted)"/></marker>
+        <marker id="aha" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--accent)"/></marker>
+        <marker id="ahb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--path2)"/></marker>
+      </defs>
+
+      <text class="layer" x="20" y="14">PROGRAMME</text>
+      <text class="layer" x="20" y="114">KOMPATIBILITÄT (TEIL VON PIPEWIRE)</text>
+      <text class="layer" x="20" y="214">SOUNDSERVER</text>
+      <text class="layer" x="200" y="354">AUSGÄNGE (SINKS)</text>
+      <text class="layer" x="200" y="464">GERÄT</text>
+
+      <!-- Programme -->
+      <rect class="box air" x="20" y="22" width="160" height="50" rx="7"/><text class="t" x="100" y="44" text-anchor="middle">Chrome</text><text class="s" x="100" y="61" text-anchor="middle">SoundCloud</text>
+      <rect class="box two" x="200" y="22" width="160" height="50" rx="7"/><text class="t" x="280" y="44" text-anchor="middle">Spotify</text><text class="s" x="280" y="61" text-anchor="middle">gleichzeitig</text>
+      <rect class="box" x="380" y="22" width="160" height="50" rx="7"/><text class="t" x="460" y="44" text-anchor="middle">aplay, alte Spiele</text><text class="s" x="460" y="61" text-anchor="middle">reden „nur ALSA“</text>
+      <rect class="box" x="560" y="22" width="160" height="50" rx="7"/><text class="t" x="640" y="44" text-anchor="middle">Ardour, Bitwig</text><text class="s" x="640" y="61" text-anchor="middle">Studio-Software</text>
+
+      <!-- Kompatibilität -->
+      <rect class="box" x="20" y="122" width="340" height="50" rx="7"/><text class="t" x="190" y="144" text-anchor="middle">pipewire-pulse</text><text class="s" x="190" y="161" text-anchor="middle">spielt „PulseAudio-Server“</text>
+      <rect class="box" x="380" y="122" width="160" height="50" rx="7"/><text class="t" x="460" y="144" text-anchor="middle">pipewire-alsa</text><text class="s" x="460" y="161" text-anchor="middle">ALSA-Umleitung</text>
+      <rect class="box" x="560" y="122" width="160" height="50" rx="7"/><text class="t" x="640" y="144" text-anchor="middle">pipewire-jack</text><text class="s" x="640" y="161" text-anchor="middle">JACK-Ersatz</text>
+
+      <line class="ar air" x1="100" y1="72" x2="100" y2="120" marker-end="url(#aha)"/>
+      <line class="ar two" x1="280" y1="72" x2="280" y2="120" marker-end="url(#ahb)"/>
+      <text class="lbl" x="110" y="100">Pulse-Protokoll</text>
+      <line class="ar" x1="460" y1="72" x2="460" y2="120" marker-end="url(#ah)"/><text class="lbl" x="468" y="100">ALSA-API</text>
+      <line class="ar" x1="640" y1="72" x2="640" y2="120" marker-end="url(#ah)"/><text class="lbl" x="648" y="100">JACK-API</text>
+
+      <!-- Soundserver -->
+      <rect class="box" x="20" y="222" width="160" height="90" rx="7"/><text class="t" x="100" y="260" text-anchor="middle">WirePlumber</text><text class="s" x="100" y="278" text-anchor="middle">der Weichensteller</text>
+      <rect class="box core" x="200" y="222" width="520" height="90" rx="7"/>
+      <text class="t" x="460" y="242" text-anchor="middle">PipeWire</text>
+      <text class="s" x="460" y="258" text-anchor="middle">Audio-Graph: jede App und jeder Ausgang ist ein Knoten</text>
+      <line class="ar dash" x1="180" y1="267" x2="198" y2="267" marker-end="url(#ah)"/>
+      <text class="lbl" x="100" y="334" text-anchor="middle">verbindet Knoten,</text>
+      <text class="lbl" x="100" y="348" text-anchor="middle">merkt Wahl pro App</text>
+
+      <!-- Wege durch den Graphen -->
+      <polyline class="ar air" points="240,172 240,296 540,296 540,360" marker-end="url(#aha)"/>
+      <polyline class="ar two" points="320,172 320,280 664,280 664,360" marker-end="url(#ahb)"/>
+      <text class="lbl air" x="250" y="291">Weg 1: Chrome → Onkyo</text>
+      <text class="lbl two" x="330" y="275">Weg 2: Spotify → Küche</text>
+      <line class="ar" x1="460" y1="172" x2="460" y2="220" marker-end="url(#ah)"/>
+      <line class="ar" x1="640" y1="172" x2="640" y2="220" marker-end="url(#ah)"/>
+      <line class="ar" x1="275" y1="312" x2="275" y2="360" marker-end="url(#ah)"/>
+      <line class="ar" x1="417" y1="312" x2="417" y2="360" marker-end="url(#ah)"/>
+
+      <!-- Ausgänge -->
+      <rect class="box" x="200" y="362" width="150" height="50" rx="7"/><text class="t" x="275" y="384" text-anchor="middle">ALSA-Gerät</text><text class="s" x="275" y="401" text-anchor="middle">Kernel-Treiber</text>
+      <rect class="box" x="362" y="362" width="110" height="50" rx="7"/><text class="t" x="417" y="384" text-anchor="middle">Bluetooth</text><text class="s" x="417" y="401" text-anchor="middle">bluez5</text>
+      <rect class="box air" x="484" y="362" width="112" height="50" rx="7"/><text class="t" x="540" y="384" text-anchor="middle">AirPlay</text><text class="s" x="540" y="401" text-anchor="middle">raop_sink 1</text>
+      <rect class="box two" x="608" y="362" width="112" height="50" rx="7"/><text class="t" x="664" y="384" text-anchor="middle">AirPlay</text><text class="s" x="664" y="401" text-anchor="middle">raop_sink 2</text>
+      <rect class="box" x="745" y="362" width="135" height="50" rx="7"/><text class="t" x="812" y="384" text-anchor="middle">Avahi</text><text class="s" x="812" y="401" text-anchor="middle">mDNS / Bonjour</text>
+      <line class="ar dash" x1="745" y1="387" x2="722" y2="387" marker-end="url(#ah)"/>
+      <text class="lbl" x="812" y="430" text-anchor="middle">meldet Geräte</text>
+      <text class="lbl" x="812" y="444" text-anchor="middle">im Netz</text>
+
+      <!-- Geräte -->
+      <rect class="box" x="200" y="472" width="150" height="50" rx="7"/><text class="t" x="275" y="494" text-anchor="middle">Laptop, Dock</text><text class="s" x="275" y="511" text-anchor="middle">PCI / USB</text>
+      <rect class="box" x="362" y="472" width="110" height="50" rx="7"/><text class="t" x="417" y="494" text-anchor="middle">Kopfhörer</text><text class="s" x="417" y="511" text-anchor="middle">Funk</text>
+      <rect class="box air" x="484" y="472" width="112" height="50" rx="7"/><text class="t" x="540" y="494" text-anchor="middle">Onkyo</text><text class="s" x="540" y="511" text-anchor="middle">Wohnzimmer</text>
+      <rect class="box two" x="608" y="472" width="112" height="50" rx="7"/><text class="t" x="664" y="494" text-anchor="middle">Küche</text><text class="s" x="664" y="511" text-anchor="middle">pi4</text>
+
+      <line class="ar" x1="275" y1="412" x2="275" y2="470" marker-end="url(#ah)"/>
+      <line class="ar" x1="417" y1="412" x2="417" y2="470" marker-end="url(#ah)"/>
+      <line class="ar air" x1="540" y1="412" x2="540" y2="470" marker-end="url(#aha)"/>
+      <line class="ar two" x1="664" y1="412" x2="664" y2="470" marker-end="url(#ahb)"/>
+      <text class="lbl" x="602" y="446" text-anchor="middle">WLAN</text>
+    </svg>
+    </div>
+    <figcaption>Alle Programme landen in <b>einem</b> PipeWire-Graphen, egal welche Schnittstelle sie
+    benutzen. Jede App kann dort zu einem eigenen Ausgang verbunden werden, alles gleichzeitig: hier
+    Chrome per AirPlay zum Onkyo (türkis) und Spotify per AirPlay in die Küche (orange). Daneben stehen
+    eingebaute Hardware über ALSA und Bluetooth bereit. Avahi liefert nur die Liste der AirPlay-Geräte,
+    durch Avahi fließt kein Ton.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <span class="eyebrow">Wer macht was</span>
+  <h2>Die Beteiligten</h2>
+  <div class="roles">
+    <div class="role">
+      <span class="tag">Kernel · seit 2002</span>
+      <h3>ALSA</h3>
+      <p>Der Treiber im Linux-Kern. Kennt die echte Hardware: Soundkarte, USB-Mikro, HDMI-Ausgang.
+      Kann ein Gerät aber nur an <b>ein</b> Programm gleichzeitig geben und weiß nichts von Netzwerk-Lautsprechern.</p>
+      <span class="ex">aplay -l · cat /proc/asound/cards</span>
+    </div>
+    <div class="role">
+      <span class="tag">Soundserver · seit 2021</span>
+      <h3>PipeWire</h3>
+      <p>Sitzt über ALSA und mischt alles: mehrere Programme gleichzeitig, Lautstärke pro App, Bluetooth,
+      AirPlay, Bildschirmaufnahme. Intern ein Graph aus Knoten (Apps, Geräte) und Verbindungen.</p>
+      <span class="ex">pw-top · systemctl --user status pipewire</span>
+    </div>
+    <div class="role">
+      <span class="tag">Teil von PipeWire</span>
+      <h3>WirePlumber</h3>
+      <p>Der Weichensteller. PipeWire führt aus, WirePlumber entscheidet: welches Gerät Standard ist,
+      wohin eine neue App spielt, was nach dem Einstecken von Kopfhörern passiert. Merkt sich deine Wahl.</p>
+      <span class="ex">wpctl status</span>
+    </div>
+    <div class="role old">
+      <span class="tag">Vorgänger · 2008–2021</span>
+      <h3>PulseAudio</h3>
+      <p>Der „dritte“. War jahrelang der Soundserver und wurde von PipeWire abgelöst. Auf deinem Laptop
+      läuft er <b>nicht</b> mehr; <code>pipewire-pulse</code> spricht nur seine Sprache, damit alte Apps und
+      Werkzeuge wie <code>pactl</code> und pavucontrol weiter funktionieren.</p>
+      <span class="ex">pactl info → „PulseAudio (on PipeWire 1.0.5)“</span>
+    </div>
+    <div class="role old">
+      <span class="tag">Studio-Welt</span>
+      <h3>JACK</h3>
+      <p>Soundserver für Musikproduktion mit sehr wenig Verzögerung. Ebenfalls durch PipeWire ersetzbar
+      (<code>pipewire-jack</code>). Brauchst du nur, wenn du mit Ardour &amp; Co. arbeitest.</p>
+      <span class="ex">meist nicht installiert</span>
+    </div>
+    <div class="role">
+      <span class="tag">Netzwerk</span>
+      <h3>Avahi</h3>
+      <p>Hat mit Ton nichts zu tun: Avahi findet Geräte im Netz per mDNS („Bonjour“). PipeWire fragt
+      Avahi, welche AirPlay-Lautsprecher es gibt, und legt für jeden einen Ausgang an.</p>
+      <span class="ex">avahi-browse -rt _raop._tcp</span>
+    </div>
+  </div>
+</section>
+
+<section>
+  <span class="eyebrow">Merksatz</span>
+  <h2>Welches Werkzeug redet mit wem?</h2>
+  <p>Viele Befehle heißen noch nach PulseAudio, reden aber in Wahrheit mit PipeWire. Das ist so gewollt.</p>
+  <div class="tbl">
+  <table>
+    <thead><tr><th>Werkzeug</th><th>Spricht mit</th><th>Gut für</th></tr></thead>
+    <tbody>
+      <tr><td>Sound-Menü (Cinnamon)</td><td>pipewire-pulse</td><td>Ausgang wählen, Lautstärke</td></tr>
+      <tr><td>pavucontrol</td><td>pipewire-pulse</td><td>Ausgang <b>pro App</b>, Pegelbalken, Mikro-Profile</td></tr>
+      <tr><td><code>pactl</code></td><td>pipewire-pulse</td><td>Skripte: <code>pactl list short sinks</code></td></tr>
+      <tr><td><code>wpctl</code></td><td>WirePlumber</td><td>Überblick: <code>wpctl status</code></td></tr>
+      <tr><td><code>pw-top</code></td><td>PipeWire</td><td>Live sehen, was gerade läuft</td></tr>
+      <tr><td>qpwgraph</td><td>PipeWire</td><td>Verbindungen als Kabel-Diagramm</td></tr>
+      <tr><td><code>aplay -l</code></td><td>ALSA</td><td>Welche Hardware erkennt der Kernel?</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section>
+  <span class="eyebrow">Wohin Ton gehen kann</span>
+  <h2>Arten von Ausgängen</h2>
+  <p>Für PipeWire ist jeder Ausgang ein „Sink“, egal ob Kabel, Funk oder Netzwerk. Alle Module dieser Liste
+  sind auf deinem Laptop schon installiert, nur ein paar sind eingeschaltet.</p>
+  <div class="tbl">
+  <table>
+    <thead><tr><th>Art</th><th>Wohin</th><th>PipeWire-Teil</th><th>Bei dir</th></tr></thead>
+    <tbody>
+      <tr><td><b>Kabel / eingebaut</b></td><td>Laptop-Lautsprecher, Klinke, HDMI, USB-Dock</td><td><code>alsa</code></td><td><span class="chip on">läuft</span></td></tr>
+      <tr><td><b>Bluetooth</b></td><td>Kopfhörer, Boxen nach dem Koppeln</td><td><code>bluez5</code></td><td><span class="chip on">läuft</span></td></tr>
+      <tr><td><b>AirPlay</b></td><td>Onkyo, Küche, Sony, Music Assistant</td><td><code>raop-discover</code>, <code>raop-sink</code></td><td><span class="chip on">eingerichtet</span></td></tr>
+      <tr><td><b>Anderer Linux-Rechner</b></td><td>PC mit PipeWire oder PulseAudio im Netz</td><td><code>zeroconf-discover</code>, <code>pulse-tunnel</code></td><td><span class="chip auto">vorhanden</span></td></tr>
+      <tr><td><b>VBAN</b></td><td>Music Assistant (Plugin „VBAN Receiver“), Voicemeeter</td><td><code>vban-send</code></td><td><span class="chip auto">vorhanden</span></td></tr>
+      <tr><td><b>ROC</b></td><td>Empfänger mit roc-toolkit, robust bei schlechtem WLAN</td><td><code>roc-sink</code></td><td><span class="chip auto">vorhanden</span></td></tr>
+      <tr><td><b>RTP / AES67</b></td><td>Multicast im Netz, Profi-Audio</td><td><code>rtp-sink</code>, <code>rtp-sap</code></td><td><span class="chip auto">vorhanden</span></td></tr>
+      <tr><td><b>JACK übers Netz</b></td><td>Studio-Rechner</td><td><code>netjack2</code>, <code>jack-tunnel</code></td><td><span class="chip auto">vorhanden</span></td></tr>
+      <tr><td><b>Chromecast, DLNA</b></td><td>Fernseher, Smart-Speaker</td><td>kein PipeWire-Teil, nur Zusatzprogramme</td><td><span class="chip no">nicht direkt</span></td></tr>
+    </tbody>
+  </table>
+  </div>
+  <h3>Virtuelle Ausgänge</h3>
+  <p>Diese erzeugen keinen Ton selbst, sondern leiten ihn um oder verteilen ihn:</p>
+  <div class="tbl">
+  <table>
+    <thead><tr><th>Art</th><th>Wofür</th><th>PipeWire-Teil</th></tr></thead>
+    <tbody>
+      <tr><td><b>Kombi-Ausgang</b></td><td>eine App auf mehrere Ausgänge gleichzeitig (nicht synchron)</td><td><code>combine-stream</code></td></tr>
+      <tr><td><b>Filter / Equalizer</b></td><td>Klang anpassen, z. B. mit EasyEffects (installiert)</td><td><code>filter-chain</code></td></tr>
+      <tr><td><b>Virtuelles Kabel</b></td><td>Ton einer App in eine andere leiten, z. B. zum Aufnehmen</td><td><code>loopback</code></td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>Mehrere Räume <b>synchron</b> bespielen geht am besten über Music Assistant: Lautsprecher dort gruppieren
+  und vom Rechner nur einen Stream an Music Assistant schicken.</p>
+</section>
+
+<section>
+  <span class="eyebrow">Für Dumme</span>
+  <h2>AirPlay-Lautsprecher mit automatischer Suche einrichten</h2>
+  <p>Für Linux Mint 22, Ubuntu 24.04 und neuer. Dauert fünf Minuten. Nur Schritt 2 braucht sudo.</p>
+
+  <ol class="steps">
+    <li><div class="body">
+      <h3>Prüfen, ob PipeWire schon läuft</h3>
+      <div class="cmd"><button class="copy" type="button">Kopieren</button>pactl info | grep "Name des Servers"</div>
+      <p class="expect">Erwartet: <b>PulseAudio (on PipeWire …)</b>. Steht dort nur „pulseaudio“ ohne PipeWire,
+      ist das System älter (z. B. Mint 21). Dann lieber erst auf Mint 22 aktualisieren.
+      (Auf englischen Systemen heißt die Zeile „Server Name“.)</p>
+    </div></li>
+
+    <li><div class="body">
+      <h3>Gerätesuche (Avahi) und die AirPlay-Module installieren</h3>
+      <div class="cmd"><button class="copy" type="button">Kopieren</button>sudo apt install avahi-daemon avahi-utils libpipewire-0.3-modules pavucontrol
+sudo systemctl enable --now avahi-daemon</div>
+      <p class="expect">Meist ist schon alles da, dann meldet apt nur „ist schon die neueste Version“.</p>
+    </div></li>
+
+    <li><div class="body">
+      <h3>Automatische AirPlay-Suche einschalten</h3>
+      <p>Eine kleine Datei sagt PipeWire: „Lade das Modul, das AirPlay-Geräte im Netz sucht.“</p>
+      <div class="cmd"><button class="copy" type="button">Kopieren</button>mkdir -p ~/.config/pipewire/pipewire.conf.d
+cat > ~/.config/pipewire/pipewire.conf.d/raop-discover.conf &lt;&lt;'EOF'
+context.modules = [
+    { name = libpipewire-module-raop-discover args = { } }
+]
+EOF</div>
+    </div></li>
+
+    <li><div class="body">
+      <h3>PipeWire neu starten</h3>
+      <div class="cmd"><button class="copy" type="button">Kopieren</button>systemctl --user restart pipewire pipewire-pulse wireplumber</div>
+      <p class="expect"><b>Danach Chrome und andere Apps mit Ton neu starten.</b> Sie verlieren beim
+      Neustart die Verbindung und bleiben sonst stumm.</p>
+    </div></li>
+
+    <li><div class="body">
+      <h3>Nachsehen, was gefunden wurde</h3>
+      <div class="cmd"><button class="copy" type="button">Kopieren</button>pactl list short sinks | grep raop</div>
+      <p class="expect">Jede Zeile mit <code>raop_sink.…</code> ist ein AirPlay-Lautsprecher. Taucht ein Gerät
+      später neu auf (eingeschaltet, ins WLAN gekommen), erscheint es von selbst.</p>
+    </div></li>
+
+    <li><div class="body">
+      <h3>Auswählen und abspielen</h3>
+      <p>Im Sound-Menü oder in pavucontrol den Lautsprecher wählen, Musik starten. Der Stream beginnt erst,
+      wenn wirklich Ton fließt, und endet ein paar Sekunden nach dem Stopp. Rechne mit etwa
+      <b>2 Sekunden Verzögerung</b>: für Musik egal, für Filme nicht lippensynchron.</p>
+    </div></li>
+  </ol>
+
+  <div class="note">
+    <h3>In der WG geht es mit einem Befehl</h3>
+    <p>Das Skript erledigt Schritt 2 bis 5, prüft vorher alles und richtet zusätzlich den funktionierenden
+    Music-Assistant-Ausgang ein. Mit <code>--check</code> prüft es nur.</p>
+    <div class="cmd"><button class="copy" type="button">Kopieren</button>~/BashScripts/claudeProjects/musicAssistantStreamToByAirPLay/setup-airplay.sh</div>
+  </div>
+</section>
+
+<section>
+  <span class="eyebrow">Wenn es hakt</span>
+  <h2>Bekannte Stolpersteine</h2>
+  <div class="pitfalls">
+    <div class="note">
+      <h3>Nach dem PipeWire-Neustart kein Ton, kein Mikro</h3>
+      <p>Chrome und Electron-Apps (z. B. die Claude-App) verbinden sich nicht neu. App neu starten.
+      Ein USB-Mikro wie der ReSpeaker kann hängen bleiben: in pavucontrol unter <i>Konfiguration</i>
+      das Profil auf „Aus“ und zurück stellen.</p>
+    </div>
+    <div class="note">
+      <h3>„… | Music Assistant“ bleibt stumm</h3>
+      <p>Music Assistant läuft in Docker und meldet sich mit der internen Adresse 172.30.32.1, die von
+      außen niemand erreicht. Vom Rechner aus den Eintrag <b>„Music Assistant (Onkyo, via LAN)“</b> nehmen,
+      den das Skript anlegt.</p>
+    </div>
+    <div class="note">
+      <h3>Ton stottert oder bricht ab</h3>
+      <p>Mögliche Ursache ist die Firewall (UFW): Der Lautsprecher schickt Zeit-Pakete zurück. Dann UDP aus
+      dem Heimnetz erlauben. Bisher ist das in der WG nicht aufgetreten.</p>
+    </div>
+    <div class="note">
+      <h3>Woran sehe ich, ob überhaupt gestreamt wird?</h3>
+      <p>pavucontrol, Reiter <i>Ausgabegeräte</i>: Bewegt sich der Balken, fließt Ton. Im Terminal zeigt
+      <code>pw-top</code> den AirPlay-Ausgang mit <b>R</b> (läuft) statt <b>S</b> (schläft).</p>
+    </div>
+  </div>
+</section>
+
+<footer>
+  Gemessen auf julian-Precision-7560-3000, 5. Dezember 2026. Ausführliche Notizen und Skripte:
+  <code>claudeProjects/musicAssistantStreamToByAirPLay/</code> im BashScripts-Repo.
+</footer>
+</div>
+
+<script>
+document.querySelectorAll('.copy').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    var box = btn.parentElement;
+    var text = Array.from(box.childNodes).filter(function (n) { return n !== btn; }).map(function (n) { return n.textContent; }).join('').trim();
+    var done = function () { btn.textContent = 'Kopiert'; setTimeout(function () { btn.textContent = 'Kopieren'; }, 1500); };
+    var fallback = function () {
+      var r = document.createRange(); r.selectNodeContents(box);
+      var s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+      btn.textContent = 'Markiert – Strg+C';
+    };
+    try {
+      navigator.clipboard.writeText(text).then(done, fallback);
+    } catch (e) { fallback(); }
+  });
+});
+</script>

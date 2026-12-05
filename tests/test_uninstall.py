@@ -55,16 +55,32 @@ def pw_dump_text(running_node: int | None = None, *, main_discover: bool = True)
         info = o.get("info") or {}
         if running_node is not None and o.get("id") == running_node:
             info["state"] = "running"
-    if not main_discover:
+    if not main_discover:  # ohne raop-discover auch keine von ihm angelegten raop-sink-Module
         data = [
             o
             for o in data
             if not (
                 o.get("type") == "PipeWire:Interface:Module"
-                and (o.get("info") or {}).get("name") == "libpipewire-module-raop-discover"
+                and (o.get("info") or {}).get("name") in un.RAOP_PW_MODULES
             )
         ]
     return json.dumps(data)
+
+
+def destroy_module(dump: str, oid: int) -> str:
+    """pw-cli destroy auf ein Modul: Modul weg; raop-discover nimmt seine raop-sink-Module mit."""
+    data = json.loads(dump)
+    hit = next(o for o in data if o.get("id") == oid)
+    assert hit.get("type") == "PipeWire:Interface:Module", hit.get("type")
+    drop = {oid}
+    if (hit.get("info") or {}).get("name") == "libpipewire-module-raop-discover":
+        drop |= {
+            o["id"]
+            for o in data
+            if o.get("type") == "PipeWire:Interface:Module"
+            and (o.get("info") or {}).get("name") == "libpipewire-module-raop-sink"
+        }
+    return json.dumps([o for o in data if o.get("id") not in drop])
 
 
 @dataclass
@@ -81,11 +97,23 @@ class FakeSystemctl:
     on_call: Callable[[tuple[str, ...]], None] | None = None
     pw_dump: str | None = field(default_factory=pw_dump_text)
     linger: str | None = "yes"
+    #: pactl list modules short (Index, Name)
+    pulse: list[tuple[int, str]] = field(default_factory=list)
+    tray_bus: bool = False
+    paprefs: str | None = None
+    grants: list[object] = field(default_factory=list)
 
     def run(
-        self, argv: Sequence[str], *, timeout: float, env: Mapping[str, str] | None = None
+        self,
+        argv: Sequence[str],
+        *,
+        timeout: float,
+        env: Mapping[str, str] | None = None,
+        grant: object = None,
     ) -> Op[CommandResult]:
-        key = validate_argv(argv)
+        key = validate_argv(argv) if grant is None else validate_argv(argv, grant=grant)  # type: ignore[arg-type]
+        if grant is not None:
+            self.grants.append(grant)
         self.calls.append(key)
         if self.on_call is not None:
             self.on_call(key)
@@ -95,6 +123,27 @@ class FakeSystemctl:
             if self.pw_dump is None:
                 return Op.resolved(CommandResult(key, 1, "", "keine Verbindung"))
             return Op.resolved(CommandResult(key, 0, self.pw_dump, ""))
+        if key == un.PACTL_MODULES_ARGV:
+            out = "".join(f"{i}\t{n}\t\t\n" for i, n in self.pulse)
+            return Op.resolved(CommandResult(key, 0, "1\tlibpipewire-module-rt\t{\n" + out, ""))
+        if key[:2] == ("pactl", "unload-module"):
+            self.pulse = [(i, n) for i, n in self.pulse if i != int(key[2])]
+            return Op.resolved(CommandResult(key, 0, "", ""))
+        if key[:2] == ("pw-cli", "destroy"):
+            assert self.pw_dump is not None
+            self.pw_dump = destroy_module(self.pw_dump, int(key[2]))
+            return Op.resolved(CommandResult(key, 0, "", ""))
+        if key[:2] == ("wpctl", "set-default"):
+            return Op.resolved(CommandResult(key, 0, "", ""))
+        if key == un.PAPREFS_ARGV:
+            if self.paprefs is None:
+                return Op.resolved(CommandResult(key, 1, "", "No such schema"))
+            return Op.resolved(CommandResult(key, 0, self.paprefs + "\n", ""))
+        if key[:2] == ("busctl", "--user") and key[2:4] == ("--no-pager", "status"):
+            return Op.resolved(CommandResult(key, 0 if self.tray_bus else 1, "", ""))
+        if key[:3] == ("busctl", "--user", "call") and "org.gtk.Actions" in key:
+            self.tray_bus = False
+            return Op.resolved(CommandResult(key, 0, "", ""))
         if key[:2] == ("loginctl", "show-user") and key[3:] == ("-p", "Linger"):
             if self.linger is None:
                 return Op.resolved(CommandResult(key, 1, "", "kein Benutzer"))
@@ -262,12 +311,15 @@ def test_dry_run_changes_nothing(tmp_path: Path) -> None:
     assert ("remove_file", "legacy_ma_conf") in kinds
     assert ("remove_file", "own_autostart") in kinds and ("remove_file", "own_discover_conf") in kinds
     assert ("stale_state", "wp_default_nodes") in kinds and ("stale_state", "wp_restore_stream") in kinds
-    assert ("legacy_pending", "main_discover_running") in kinds
+    # raop-discover im Haupt-PipeWire wird jetzt entladen statt „läuft weiter“ (ADR-0006)
+    assert ("legacy_pending", "main_discover_running") not in kinds
+    assert ("unload_module", "live_pw_module") in kinds and ("set_default", "default_to_local") in kinds
     text = un.format_text(plan)
     assert "Probelauf, es wird nichts geändert" in text
     assert "[würde] entfernen:" in text and "--yes" in text
     assert "[Hinweis, harmlos]" in text and "nicht geändert" in text
-    assert "bis zum nächsten Neustart des Rechners" in text
+    assert "[würde] entladen: libpipewire-module-raop-discover id" in text and "Herkunft: " in text
+    assert "kein Neustart" in text
     assert "config.yaml" not in text  # Nutzer-Config bleibt unerwähnt und unangetastet
     assert "--restart-pipewire" not in text
 
@@ -285,7 +337,7 @@ def test_cli_dry_run_exit_0_and_json(tmp_path: Path) -> None:
     assert "restart_pipewire" not in data
     assert data["command"] == "uninstall" and data["backup_dir"] is None
     assert data["busy_streaming"] is False and data["force"] is False
-    assert data["legacy_pending"] == {"until": "reboot", "linger": "yes"}
+    assert data["legacy_pending"] is None  # wird entladen (ADR-0006)
     assert {a["status"] for a in data["actions"]} == {"planned"}
     wp = [a for a in data["actions"] if a["category"] == "wireplumber"]
     assert {a["kind"] for a in wp} == {"stale_state"}
@@ -315,13 +367,13 @@ def test_legacy_pending_linger_no_and_unknown(tmp_path: Path) -> None:
     ctx, r = make_ctx(tmp_path)
     states(r)
     r.linger = "no"
-    plan = un.plan_uninstall(ctx)
+    plan = un.plan_uninstall(ctx, live_modules=False)  # wie install: Modul bleibt bis zum nächsten Start
     assert plan.linger == "no"
     assert "bis zur nächsten Anmeldung" in un.format_text(plan)
     assert un.to_json(plan)["legacy_pending"] == {"until": "login", "linger": "no"}
     assert ("loginctl", "show-user", "tester", "-p", "Linger") in r.calls
     r.linger = None  # loginctl scheitert → vorsichtiger Text
-    plan = un.plan_uninstall(ctx)
+    plan = un.plan_uninstall(ctx, live_modules=False)
     assert plan.linger is None and "Neustart des Rechners" in un.format_text(plan)
 
 
@@ -341,9 +393,11 @@ def test_legacy_pending_only_when_module_runs_or_unknown(tmp_path: Path) -> None
 def test_legacy_pending_after_earlier_rename(tmp_path: Path) -> None:
     """Datei schon weg (z. B. früher umbenannt), Modul läuft noch → Hinweis bleibt."""
     ctx, r = make_ctx(tmp_path)
-    plan = un.plan_uninstall(ctx)
+    plan = un.plan_uninstall(ctx, live_modules=False)
     assert [a.kind for a in plan.actions] == ["legacy_pending"]
     assert plan.changes() == []
+    plan = un.plan_uninstall(ctx)  # uninstall: Modul wird entladen, kein Hinweis „läuft weiter“
+    assert not plan.legacy_pending and any(a.kind == "unload_module" for a in plan.actions)
 
 
 def test_unknown_unit_state_is_plan_error_and_nothing_runs(tmp_path: Path) -> None:
@@ -379,6 +433,7 @@ def test_foreign_files_same_name_are_kept(tmp_path: Path) -> None:
     write(p["own_unit"], "[Service]\nExecStart=/usr/bin/true\n")
     write(p["autostart"], "[Desktop Entry]\nExec=etwas-anderes\n")
     ctx, r = make_ctx(tmp_path)
+    r.pw_dump = pw_dump_text(main_discover=False)
     before = snapshot(tmp_path)
     plan = un.plan_uninstall(ctx)
     assert {a.kind for a in plan.actions} == {"keep"}
@@ -445,8 +500,16 @@ def test_execute_removes_everything_without_touching_audio(tmp_path: Path) -> No
         "enabled_before": "enabled",
         "active_before": "active",
     }
+    # RAOP-Module im Haupt-PipeWire: raop-discover zuerst, die raop-sink-Module gingen mit ihm weg
+    destroys = [c for c in r.calls if c[:2] == ("pw-cli", "destroy")]
+    assert len(destroys) == 1 and len(r.grants) == 1
+    assert json.loads(r.pw_dump or "[]") and not any(
+        (o.get("info") or {}).get("name") in un.RAOP_PW_MODULES for o in json.loads(r.pw_dump or "[]")
+    )
+    assert ("wpctl", "set-default", "89") in r.calls  # Standard war ein AirPlay-Ausgang → vorher lokal
+    assert r.calls.index(("wpctl", "set-default", "89")) < r.calls.index(destroys[0])
     text = un.format_text(plan)
-    assert "[läuft weiter]" in text and "Zurückholen: airplayctl uninstall --restore" in text
+    assert "[erledigt] entladen:" in text and "Zurückholen: airplayctl uninstall --restore" in text
     assert "--restart-pipewire" not in text
 
 
@@ -1120,3 +1183,108 @@ def test_only_newline_splits_lines() -> None:
     res2 = edit_default_nodes(dn2.encode())
     assert res2.removed == ("default.configured.audio.sink.1=raop_sink.y",)
     assert res2.data.decode() == "[default-nodes]\ndefault.configured.audio.sink.0=x\x85\n"
+
+
+# ---------------------------------------------------------------- Alle AirPlay-Ausgänge weg (ADR-0006)
+
+TRAY_UNIT = "pipewire-airplay-gui-tray.service"
+
+
+def test_uninstall_stops_tray_via_gaction_and_unit(tmp_path: Path) -> None:
+    ctx, r = make_ctx(tmp_path)
+    r.pw_dump = pw_dump_text(main_discover=False)
+    r.tray_bus = True
+    r.active[TRAY_UNIT] = "active"
+    plan = un.plan_uninstall(ctx)
+    tray = next(a for a in plan.actions if a.kind == "stop_tray")
+    assert tray.before == {"bus": "yes", "active": "active"}
+    assert "Tray beenden" in un.format_text(plan)
+    un.execute(ctx, plan)
+    assert plan.ok, plan.errors
+    calls = [c for c in r.calls if "org.gtk.Actions" in c or c[2:] == ("stop", TRAY_UNIT)]
+    assert calls[0][:3] == ("busctl", "--user", "call") and calls[0][-3:] == ("quit", "0", "0")
+    assert calls[1] == ("systemctl", "--user", "stop", TRAY_UNIT)
+    assert not any(c[0] in ("kill", "pkill", "killall") for c in r.calls)
+
+
+def test_uninstall_unloads_pulse_modules_only_granted(tmp_path: Path) -> None:
+    ctx, r = make_ctx(tmp_path)
+    r.pw_dump = pw_dump_text(main_discover=False)
+    r.pulse = [(536870913, "module-raop-discover"), (536870914, "module-raop-sink")]
+    plan = un.plan_uninstall(ctx)
+    unl = [a for a in plan.actions if a.kind == "unload_module"]
+    assert [a.entries[:2] for a in unl] == [
+        ("module-raop-discover", "index 536870913"),
+        ("module-raop-sink", "index 536870914"),
+    ]
+    assert "Herkunft: unbekannt" in unl[0].entries[2]
+    un.execute(ctx, plan)
+    assert plan.ok, plan.errors
+    assert [c for c in r.calls if c[:2] == ("pactl", "unload-module")] == [
+        ("pactl", "unload-module", "536870913"),
+        ("pactl", "unload-module", "536870914"),
+    ]
+    assert r.pulse == []
+
+
+def test_uninstall_reverifies_module_id_before_destroy(tmp_path: Path) -> None:
+    ctx, r = make_ctx(tmp_path)
+    plan = un.plan_uninstall(ctx)
+    disc = next(a for a in plan.actions if a.module_name == "libpipewire-module-raop-discover")
+    assert disc.object_id == 29
+    data = json.loads(r.pw_dump or "[]")
+    for o in data:  # zwischen Probelauf und Ausführung: ID 29 ist jetzt ein anderes Modul
+        if o.get("id") == 29:
+            o["info"]["name"] = "libpipewire-module-protocol-pulse"
+    r.pw_dump = json.dumps(data)
+    un.execute(ctx, plan)
+    assert not plan.ok and disc.status == "failed" and "nicht mehr" in (disc.error or "")
+    assert not any(c[:2] == ("pw-cli", "destroy") for c in r.calls)
+
+
+def test_uninstall_busy_on_main_raop_output_blocks(tmp_path: Path) -> None:
+    ctx, r = make_ctx(tmp_path)
+    r.pw_dump = pw_dump_text(running_node=334)  # Ausgang aus raop-discover im Haupt-PipeWire spielt
+    plan = un.plan_uninstall(ctx)
+    assert plan.busy_streaming
+    assert "raop_sink.music.local.172.17.0.1.7331" in un.format_text(plan)
+    un.execute(ctx, plan)
+    assert not plan.ok and "läuft gerade Ton" in plan.errors[0]
+    assert not any(c[0] in ("pw-cli", "wpctl") for c in r.calls)
+    plan = un.execute(ctx, un.plan_uninstall(ctx, force=True))
+    assert plan.ok, plan.errors
+    assert any(c[:2] == ("pw-cli", "destroy") for c in r.calls)
+
+
+def test_uninstall_user_conf_removed_system_conf_reported(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    root = tmp_path / "root"
+    user_pulse = home / ".config/pipewire/pipewire-pulse.conf.d/airplay.conf"
+    write(user_pulse, "pulse.cmd = [ { cmd = load-module args = module-raop-discover } ]\n")
+    user_other = home / ".config/pipewire/pipewire.conf.d/10-rt.conf"
+    write(user_other, "context.modules = [ { name = libpipewire-module-rt } ]\n")
+    commented = home / ".config/pipewire/pipewire.conf.d/20-alt.conf"
+    write(commented, "# { name = libpipewire-module-raop-discover }\n")
+    sysfile = root / "etc/pipewire/pipewire.conf.d/raop.conf"
+    write(sysfile, "context.modules = [ { name = libpipewire-module-raop-discover } ]\n")
+    usrfile = root / "usr/share/pipewire/pipewire.conf"
+    write(usrfile, "context.modules = [\n#{ name = libpipewire-module-raop-discover }\n]\n")
+    ctx, r = make_ctx(home)
+    r.pw_dump = pw_dump_text(main_discover=False)
+    r.paprefs = "true"
+    plan = un.plan_uninstall(ctx, fs_root=root)
+    by = {(a.kind, a.reason): a for a in plan.actions}
+    assert by[("remove_file", "user_raop_conf")].path == user_pulse
+    assert by[("keep", "system_raop_conf")].path == sysfile
+    assert by[("keep", "system_raop_conf")].entries == (f"sudo rm {sysfile}",)
+    assert ("keep", "paprefs_raop") in by
+    assert not any(a.path in (user_other, commented, usrfile) for a in plan.actions)
+    text = un.format_text(plan)
+    assert "kommt beim nächsten Start wieder" in text and "sudo" in text
+    un.execute(ctx, plan)
+    assert plan.ok, plan.errors
+    assert not user_pulse.exists() and user_other.exists() and sysfile.exists()
+    restore = un.plan_restore(ctx, plan.backup_dir)  # type: ignore[arg-type]
+    un.execute(ctx, restore)
+    assert restore.ok, restore.errors
+    assert user_pulse.exists()

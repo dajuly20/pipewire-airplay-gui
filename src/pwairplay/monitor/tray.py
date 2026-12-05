@@ -1,0 +1,809 @@
+"""Tray-Zustand und Tray-Aktionen (ADR-0004), ohne gi.
+
+Rein (ohne System, getestet): :func:`sinks_from`, :func:`streams_from`, :func:`now_playing`,
+:func:`disconnect_plan`, :func:`select_plan`, :func:`icon_state`, :func:`build_menu`.
+
+:class:`TrayMonitor` liest den Zustand über den Runner im Loop des Kontexts ein (im Tray: GLib-Hauptloop, nur
+``Op.add_done``, nie ``run_sync``) und führt Aktionen aus:
+
+- **Ziel wählen** = System-Standardausgang (``wpctl set-default``) und laufende Streams mitnehmen.
+- **Trennen** = Streams des aktiven AirPlay-Ziels auf den lokalen Ausgang verschieben, „nur jetzt“: der
+  Standardausgang bleibt, wie er ist.
+- **Lautstärke** mit Deckel 100 % (``wpctl set-volume --limit``).
+- **Neu einlesen** = ``airplayctl apply --yes`` (startet höchstens den eigenen Suchdienst neu, ADR-0005).
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import shutil
+import unicodedata
+from collections.abc import Generator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from pwairplay.config import Config, ConfigIssue, status_config
+from pwairplay.control import audio, mpris
+from pwairplay.control.audio import Move
+from pwairplay.control.mpris import MprisPlayer
+from pwairplay.errors import PipeWireUnavailable, PwairplayError
+from pwairplay.i18n import _
+from pwairplay.model import Label, OutputState, StatusReport, StrEnum, Target, TargetId
+from pwairplay.services import program_state
+from pwairplay.services.discover import parse_show, show_argv
+from pwairplay.state import Snapshot, collect_snapshot, read_graph, report_from_snapshot
+from pwairplay.state.graph import PwGraph, PwNode
+from pwairplay.state.messages import LABEL_TEXTS, text
+from pwairplay.system.command import CommandResult
+from pwairplay.system.ops import Op, gather, settle, spawn
+from pwairplay.system.proc import ancestors
+
+if TYPE_CHECKING:
+    from pwairplay.system.context import SystemContext
+
+APP_ID = "io.github.dajuly20.PipewireAirplayGui"
+#: Volles Einlesen (mit Avahi) höchstens so oft; dazwischen nur pw-dump, MPRIS und Unit-Zustand.
+FULL_REFRESH_S = 60.0
+#: Eigene Lautstärke-Änderungen gelten so lange vor dem gelesenen Wert (Mausrad schneller als pw-dump).
+PENDING_VOLUME_S = 6.0
+APPLY_TIMEOUT_S = 120.0
+STATUS_TIMEOUT_S = 45.0
+SHOW_TIMEOUT_S = 5.0
+LABEL_MAX = 60
+
+
+class IconState(StrEnum):
+    IDLE = "idle"
+    STREAMING = "streaming"
+    PAUSED = "paused"
+    WARNING = "unreachable"
+    ERROR = "error"
+
+
+#: Symbole aus dem Icon-Theme (Rückfall, wenn die eigenen Symbole fehlen); unterschiedliche Formen je Zustand.
+THEME_ICONS: Mapping[IconState, str] = {
+    IconState.IDLE: "audio-speakers-symbolic",
+    IconState.STREAMING: "audio-volume-high-symbolic",
+    IconState.PAUSED: "media-playback-pause-symbolic",
+    IconState.WARNING: "dialog-warning-symbolic",
+    IconState.ERROR: "dialog-error-symbolic",
+}
+
+ICON_PLAY = "media-playback-start-symbolic"
+ICON_PAUSE = "media-playback-pause-symbolic"
+ICON_EJECT = "media-eject-symbolic"
+ICON_SPEAKER = "audio-speakers-symbolic"
+ICON_LAPTOP = "computer-symbolic"
+ICON_REFRESH = "view-refresh-symbolic"
+ICON_INFO = "dialog-information-symbolic"
+ICON_QUIT = "application-exit-symbolic"
+
+
+# ---------------------------------------------------------------- Daten
+
+
+@dataclass(frozen=True, slots=True)
+class SinkInfo:
+    node_id: int
+    name: str
+    description: str
+    airplay: bool
+    is_default: bool
+    state: OutputState
+    volume: float | None = None
+    serial: int | None = None
+    priority: int = 0
+    target_id: TargetId | None = None
+    target_name: str | None = None
+    label: Label | None = None
+    hidden: bool = False
+
+    @property
+    def display(self) -> str:
+        return self.target_name or self.description or self.name
+
+
+@dataclass(frozen=True, slots=True)
+class StreamInfo:
+    node_id: int
+    app_name: str
+    pw_state: str
+    sink_id: int | None = None
+    serial: int | None = None
+    binary: str | None = None
+    pid: int | None = None
+    media_name: str | None = None
+    #: ``pipewire.sec.pid`` des Clients (vom Server gesetzt, nicht fälschbar)
+    sec_pid: int | None = None
+    #: nativer PipeWire-Client (bei pipewire-pulse ist ``sec.pid`` die PID von pipewire-pulse, nicht der App)
+    native: bool = True
+    #: Schlüssel mit gemerktem Ziel in den Metadaten ``default`` (target.object/target.node, nicht -1)
+    remembered: tuple[str, ...] = ()
+
+    @property
+    def running(self) -> bool:
+        return self.pw_state == "running"
+
+    @property
+    def owner_pid(self) -> int | None:
+        """PID für die MPRIS-Zuordnung: ``pipewire.sec.pid`` bevorzugt, ``application.process.id`` nur als
+        Rückfall bzw. bei pipewire-pulse-Clients (ADR-0001 Abschnitt 8)."""
+        if self.native and self.sec_pid:
+            return self.sec_pid
+        return self.pid
+
+
+@dataclass(frozen=True, slots=True)
+class TrayState:
+    sinks: tuple[SinkInfo, ...] = ()
+    streams: tuple[StreamInfo, ...] = ()
+    players: tuple[MprisPlayer, ...] = ()
+    #: Stream-ID → PID des Streams und ihre Vorfahren (für die MPRIS-Zuordnung)
+    pid_chains: Mapping[int, tuple[int, ...]] = field(default_factory=dict)
+    report: StatusReport | None = None
+    service_loaded: bool = False
+    service_running: bool | None = None
+    pipewire_error: str | None = None
+    #: zuletzt gesehener Nicht-AirPlay-Standardausgang (Ziel für „Trennen“)
+    local_hint: str | None = None
+
+    def sink(self, node_id: int | None) -> SinkInfo | None:
+        return next((s for s in self.sinks if s.node_id == node_id), None)
+
+    def sink_by_name(self, name: str) -> SinkInfo | None:
+        return next((s for s in self.sinks if s.name == name), None)
+
+    @property
+    def default_sink(self) -> SinkInfo | None:
+        return next((s for s in self.sinks if s.is_default), None)
+
+
+@dataclass(frozen=True, slots=True)
+class NowPlaying:
+    stream: StreamInfo | None
+    sink: SinkInfo | None
+    player: MprisPlayer | None
+
+
+@dataclass(frozen=True, slots=True)
+class DisconnectPlan:
+    """Trennen (Konzept 5): erst ``pause`` (eindeutige Player), dann ``moves``, danach ``mute`` (Streams ohne
+    eindeutigen Player: (Stream-ID, serial))."""
+
+    source: SinkInfo
+    dest: SinkInfo
+    moves: tuple[Move, ...]
+    pause: tuple[str, ...] = ()
+    mute: tuple[tuple[int, int], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class SelectPlan:
+    """Ziel wählen: Standardausgang setzen und gemerkte Ziele freigeben (``release``: (Stream-ID, Schlüssel)),
+    damit die Streams dem Standard folgen. Kein move-sink-input (würde WirePlumber dauerhaft merken)."""
+
+    sink: SinkInfo
+    release: tuple[tuple[int, str], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class OutputEntry:
+    key: str  # node.name des Ausgangs; „target:<id>“ für Ziele ohne Ausgang
+    label: str
+    icon_name: str
+    active: bool
+    sensitive: bool
+    airplay: bool
+
+
+@dataclass(frozen=True, slots=True)
+class MenuModel:
+    header: str
+    tooltip: str
+    icon: IconState
+    play_label: str
+    play_icon: str
+    play_sensitive: bool
+    play_bus: str | None
+    disconnect_label: str
+    disconnect_sensitive: bool
+    outputs: tuple[OutputEntry, ...]
+    volume: float | None
+    volume_node: int | None
+    problems: tuple[str, ...] = ()
+
+
+# ---------------------------------------------------------------- Texte
+
+
+_MASKED = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs", "Co"})
+
+
+def clean_text(value: str | None, limit: int = LABEL_MAX) -> str:
+    """Fremden Text (Gerätenamen, Titel) anzeigbar machen: Steuer-/Bidi-Zeichen entfernen, Leerraum
+    zusammenfassen, auf ``limit`` Zeichen kürzen (… am Ende). Nie Markup (ADR-0004 Folgen)."""
+    if not value:
+        return ""
+    s = "".join(" " if unicodedata.category(ch) in _MASKED else ch for ch in value)
+    s = " ".join(s.split())
+    if len(s) > limit:
+        s = s[: max(1, limit - 1)].rstrip() + "…"
+    return s
+
+
+# ---------------------------------------------------------------- aus dem Graph
+
+
+def _int(v: Any) -> int | None:
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, str) and v.strip().lstrip("-").isdigit():
+        return int(v)
+    return None
+
+
+def _state(pw_state: str) -> OutputState:
+    return {
+        "idle": OutputState.IDLE,
+        "running": OutputState.STREAMING,
+        "error": OutputState.ERROR,
+    }.get(pw_state, OutputState.READY)
+
+
+def _is_airplay_node(node: PwNode) -> bool:
+    p = node.props
+    return (
+        node.name.startswith(("airplay.", "raop_sink."))
+        or p.get("sess.media") == "raop"
+        or p.get("airplay.managed") in (True, "true")
+    )
+
+
+def sinks_from(graph: PwGraph, report: StatusReport | None = None) -> tuple[SinkInfo, ...]:
+    """Alle Audio-Ausgänge (AirPlay und lokal) mit Ziel aus dem Statusbericht."""
+    by_node: dict[int, Target] = {}
+    if report is not None:
+        for tgt in report.targets:
+            for o in tgt.outputs:
+                by_node[o.node_id] = tgt
+    out: list[SinkInfo] = []
+    for node in sorted(graph.nodes.values(), key=lambda n: n.id):
+        if node.media_class != "Audio/Sink":
+            continue
+        t = by_node.get(node.id)
+        out.append(
+            SinkInfo(
+                node_id=node.id,
+                name=node.name,
+                description=str(
+                    node.props.get("node.description") or node.props.get("node.nick") or node.name
+                ),
+                airplay=t is not None or _is_airplay_node(node),
+                is_default=bool(graph.default_sink) and graph.default_sink == node.name,
+                state=_state(node.state),
+                volume=node.volume,
+                serial=_int(node.props.get("object.serial")),
+                priority=_int(node.props.get("priority.session")) or 0,
+                target_id=t.id if t is not None else None,
+                target_name=t.name if t is not None else None,
+                label=t.label if t is not None else None,
+                hidden=bool(t.hidden) if t is not None else False,
+            )
+        )
+    return tuple(out)
+
+
+def streams_from(graph: PwGraph) -> tuple[StreamInfo, ...]:
+    """Wiedergabe-Streams (Stream/Output/Audio) mit dem Ausgang, an dem sie hängen."""
+    sinks = {n.id for n in graph.nodes.values() if n.media_class == "Audio/Sink"}
+    target: dict[int, int] = {}
+    for out_id, in_id in graph.links:
+        if in_id in sinks:
+            target.setdefault(out_id, in_id)
+    out: list[StreamInfo] = []
+    for node in sorted(graph.nodes.values(), key=lambda n: n.id):
+        if not node.media_class.startswith("Stream/Output/Audio"):
+            continue
+        client = graph.clients.get(node.client_id or -1, {})
+
+        def get(key: str, p: Mapping[str, Any] = node.props, c: Mapping[str, Any] = client) -> Any:
+            v = p.get(key)
+            return v if v not in (None, "") else c.get(key)
+
+        target_obj = _int(node.props.get("target.object")) if node.id not in target else None
+        remembered = tuple(
+            k
+            for k, v in sorted(graph.stream_targets.get(node.id, {}).items())
+            if v not in ("-1", "", "None", "null")
+        )
+        binary = get("application.process.binary")
+        media = get("media.name")
+        out.append(
+            StreamInfo(
+                node_id=node.id,
+                app_name=str(get("application.name") or node.name or "?"),
+                pw_state=node.state,
+                sink_id=target.get(node.id, target_obj if target_obj in sinks else None),
+                serial=_int(node.props.get("object.serial")),
+                binary=str(binary) if binary else None,
+                pid=_int(get("application.process.id")),
+                media_name=str(media) if media else None,
+                sec_pid=_int(client.get("pipewire.sec.pid")),
+                native=client.get("client.api") != "pipewire-pulse",
+                remembered=remembered,
+            )
+        )
+    return tuple(out)
+
+
+# ---------------------------------------------------------------- Auswertung (rein)
+
+
+def local_sink(state: TrayState) -> SinkInfo | None:
+    """Lokaler Ausgang für „Laptop (lokal)“ und „Trennen“: zuletzt benutzter, aktueller Standard, eingebaute
+    Soundkarte (``alsa_output.pci-…``), sonst höchste ``priority.session``."""
+    local = [s for s in state.sinks if not s.airplay]
+    if not local:
+        return None
+    if state.local_hint:
+        hit = next((s for s in local if s.name == state.local_hint), None)
+        if hit is not None:
+            return hit
+    hit = next((s for s in local if s.is_default), None)
+    if hit is not None:
+        return hit
+    return max(local, key=lambda s: (s.name.startswith("alsa_output.pci-"), s.priority, -s.node_id))
+
+
+def now_playing(state: TrayState) -> NowPlaying | None:
+    """Was läuft gerade? Laufende Streams vor pausierten, AirPlay vor lokal, Standardausgang vor anderen.
+
+    Ohne Stream, aber mit genau einem MPRIS-Player (spielend/pausiert): der Player allein (Chrome schließt den
+    Stream ein paar Sekunden nach Pause).
+    """
+    cands = [s for s in state.streams if s.sink_id is not None]
+
+    def rank(s: StreamInfo) -> tuple[int, int, int, int]:
+        sink = state.sink(s.sink_id)
+        return (
+            0 if s.running else 1,
+            0 if sink is not None and sink.airplay else 1,
+            0 if sink is not None and sink.is_default else 1,
+            s.node_id,
+        )
+
+    if cands:
+        best = min(cands, key=rank)
+        return NowPlaying(best, state.sink(best.sink_id), stream_player(state, best))
+    active = [p for p in state.players if p.status in ("Playing", "Paused")]
+    if len(active) == 1:
+        return NowPlaying(None, state.default_sink, active[0])
+    return None
+
+
+def stream_player(state: TrayState, stream: StreamInfo) -> MprisPlayer | None:
+    """Eindeutig zugeordneter MPRIS-Player eines Streams (sonst None)."""
+    owner = stream.owner_pid
+    chain = state.pid_chains.get(stream.node_id) or ((owner,) if owner else ())
+    return mpris.match_player(chain, stream.binary, state.players)
+
+
+def active_airplay_sink(state: TrayState) -> SinkInfo | None:
+    """Das AirPlay-Ziel, um das es gerade geht: Ausgang des laufenden Streams, sonst Standardausgang, sonst ein
+    spielender AirPlay-Ausgang."""
+    np = now_playing(state)
+    if np is not None and np.stream is not None and np.sink is not None and np.sink.airplay:
+        return np.sink
+    d = state.default_sink
+    if d is not None and d.airplay:
+        return d
+    return next((s for s in state.sinks if s.airplay and s.state == OutputState.STREAMING), None)
+
+
+def volume_target(state: TrayState) -> SinkInfo | None:
+    """Ausgang für Mausrad und Regler: nur das aktive AirPlay-Ziel (lokale Ausgänge regelt das Panel)."""
+    return active_airplay_sink(state)
+
+
+def _moves(state: TrayState, from_ids: set[int], dest: SinkInfo) -> tuple[Move, ...]:
+    return tuple(
+        Move(s.node_id, s.serial, dest.name)
+        for s in state.streams
+        if s.sink_id in from_ids and s.sink_id != dest.node_id and s.serial is not None
+    )
+
+
+def disconnect_plan(state: TrayState) -> DisconnectPlan | None:
+    """Trennen: Streams des aktiven AirPlay-Ziels auf den lokalen Ausgang. None, wenn nichts zu tun ist."""
+    src = active_airplay_sink(state)
+    dest = local_sink(state)
+    if src is None or dest is None:
+        return None
+    moves = _moves(state, {src.node_id}, dest)
+    if not moves:
+        return None
+    pause: list[str] = []
+    mute: list[tuple[int, int]] = []
+    by_id = {s.node_id: s for s in state.streams}
+    for m in moves:
+        player = stream_player(state, by_id[m.stream_id])
+        if player is not None:
+            if player.playing and player.bus_name not in pause:
+                pause.append(player.bus_name)
+        else:
+            mute.append((m.stream_id, m.stream_serial))
+    return DisconnectPlan(src, dest, moves, tuple(pause), tuple(mute))
+
+
+def select_plan(state: TrayState, key: str) -> SelectPlan | None:
+    """Ziel wählen: neuer Standardausgang; alle Streams mit gemerktem Ziel (z. B. nach „Trennen“) werden
+    freigegeben und folgen dem Standard."""
+    sink = state.sink_by_name(key)
+    if sink is None:
+        return None
+    release = tuple((s.node_id, k) for s in state.streams for k in s.remembered)
+    return SelectPlan(sink, release)
+
+
+def icon_state(state: TrayState) -> IconState:
+    """Fehler (PipeWire weg, aktiver Ausgang hängt) → Warnung (Suchdienst aus, Ziel nicht erreichbar) → spielt →
+    Pause → nichts aktiv. Ein hängender *anderer* Ausgang steht nur als Hinweis im Menü."""
+    if state.pipewire_error is not None:
+        return IconState.ERROR
+    act = active_airplay_sink(state)
+    if act is not None and act.state == OutputState.ERROR:
+        return IconState.ERROR
+    if state.service_loaded and state.service_running is False:
+        return IconState.WARNING
+    if act is not None and act.label in (Label.UNREACHABLE, Label.BUSY, Label.MISSING):
+        return IconState.WARNING
+    if any(s.airplay and s.state == OutputState.STREAMING for s in state.sinks):
+        return IconState.STREAMING
+    if act is not None and act.state == OutputState.IDLE:
+        np = now_playing(state)
+        if np is not None and np.sink is not None and np.sink.node_id == act.node_id:
+            return IconState.PAUSED
+    return IconState.IDLE
+
+
+def _local_label(sink: SinkInfo) -> str:
+    if sink.name.startswith("alsa_output.pci-"):
+        return _("Laptop (lokal)")
+    return _("{name} (lokal)").format(name=clean_text(sink.description, 40))
+
+
+def _sink_label(state: TrayState, sink: SinkInfo | None) -> str:
+    if sink is None:
+        return "?"
+    return _local_label(sink) if not sink.airplay else clean_text(sink.display)
+
+
+def output_entries(state: TrayState) -> tuple[OutputEntry, ...]:
+    """Auswahl „Ausgang“: alle AirPlay-Ziele (eigene airplay.* und alte raop_sink.*), dann der lokale Ausgang."""
+    entries: list[OutputEntry] = []
+    seen: set[int] = set()
+    report = state.report
+    if report is not None:
+        for t in report.targets:
+            if t.hidden:
+                continue
+            sinks = [s for s in state.sinks if s.target_id == t.id]
+            for s in sinks:
+                seen.add(s.node_id)
+            name = clean_text(t.name)
+            if not sinks:
+                entries.append(
+                    OutputEntry(
+                        f"target:{t.id}",
+                        _("{name} – kein Ausgang").format(name=name),
+                        ICON_SPEAKER,
+                        False,
+                        False,
+                        True,
+                    )
+                )
+                continue
+            sink = next((s for s in sinks if s.is_default), sinks[0])
+            bad = t.label in (Label.UNREACHABLE, Label.BUSY)
+            label = (
+                _("{name} – {state}").format(name=name, state=text(LABEL_TEXTS, t.label.value))
+                if bad
+                else name
+            )
+            entries.append(OutputEntry(sink.name, label, ICON_SPEAKER, sink.is_default, not bad, True))
+    for s in state.sinks:
+        if s.airplay and s.node_id not in seen and not s.hidden:
+            entries.append(OutputEntry(s.name, clean_text(s.display), ICON_SPEAKER, s.is_default, True, True))
+    loc = local_sink(state)
+    if loc is not None:
+        entries.append(OutputEntry(loc.name, _local_label(loc), ICON_LAPTOP, loc.is_default, True, False))
+    return tuple(entries)
+
+
+def _header(state: TrayState, np: NowPlaying | None) -> str:
+    if state.pipewire_error is not None:
+        return _("PipeWire nicht erreichbar")
+    if np is None:
+        return _("Nichts läuft · Ausgang: {target}").format(target=_sink_label(state, state.default_sink))
+    player = np.player
+    if np.stream is not None:
+        app = clean_text(np.stream.app_name, 30)
+    else:
+        app = clean_text(player.process if player and player.process else "?", 30)
+    title = clean_text(player.title, 45) if player is not None and player.title else ""
+    target = _sink_label(state, np.sink)
+    paused = (player is not None and player.status == "Paused") or (
+        np.stream is not None and not np.stream.running
+    )
+    if title:
+        fmt = (
+            _("Pausiert: {title} ({app}) → {target}")
+            if paused
+            else _("Jetzt läuft: {title} ({app}) → {target}")
+        )
+        return fmt.format(title=title, app=app, target=target)
+    fmt = _("Pausiert: {app} → {target}") if paused else _("Jetzt läuft: {app} → {target}")
+    return fmt.format(app=app, target=target)
+
+
+def _problems(state: TrayState) -> tuple[str, ...]:
+    out: list[str] = []
+    if state.pipewire_error is not None:
+        out.append(_("PipeWire nicht erreichbar"))
+    if state.service_loaded and state.service_running is False:
+        out.append(_("AirPlay-Suchdienst läuft nicht – „Neu einlesen“ startet ihn"))
+    if any(s.airplay and s.state == OutputState.ERROR for s in state.sinks):
+        out.append(_("Ein AirPlay-Ausgang hängt"))
+    act = active_airplay_sink(state)
+    if act is not None and act.label in (Label.UNREACHABLE, Label.BUSY, Label.MISSING):
+        out.append(
+            _("{name}: {state}").format(
+                name=clean_text(act.display), state=text(LABEL_TEXTS, act.label.value)
+            )
+        )
+    return tuple(out)
+
+
+def build_menu(state: TrayState) -> MenuModel:
+    """Inhalt für Textmenü und Popup (gleich für Variante A und B)."""
+    np = now_playing(state)
+    icon = icon_state(state)
+    player = np.player if np is not None else None
+    if player is not None:
+        playing = player.playing
+        play_label = _("Pause") if playing else _("Abspielen")
+        play_icon = ICON_PAUSE if playing else ICON_PLAY
+    else:
+        play_label, play_icon = _("Pause"), ICON_PAUSE
+    act = active_airplay_sink(state)
+    problems = _problems(state)
+    if act is not None:
+        st = {
+            IconState.STREAMING: _("spielt"),
+            IconState.PAUSED: _("Pause"),
+            IconState.WARNING: problems[0] if problems else _("Warnung"),
+            IconState.ERROR: problems[0] if problems else _("Fehler"),
+        }.get(icon, _("bereit"))
+        tooltip = _("{target}: {state}").format(target=clean_text(act.display), state=st)
+    elif problems:
+        tooltip = problems[0]
+    else:
+        tooltip = _("Kein AirPlay-Ausgang aktiv")
+    vt = volume_target(state)
+    return MenuModel(
+        header=_header(state, np),
+        tooltip=tooltip,
+        icon=icon,
+        play_label=play_label,
+        play_icon=play_icon,
+        play_sensitive=player is not None,
+        play_bus=player.bus_name if player is not None else None,
+        disconnect_label=_("Trennen"),
+        disconnect_sensitive=disconnect_plan(state) is not None,
+        outputs=output_entries(state),
+        volume=audio.clamp_volume(vt.volume) if vt is not None and vt.volume is not None else None,
+        volume_node=vt.node_id if vt is not None else None,
+        problems=problems,
+    )
+
+
+# ---------------------------------------------------------------- airplayctl finden
+
+
+def find_airplayctl(env: Mapping[str, str], argv0: str | None = None) -> str | None:
+    """``airplayctl`` neben dem eigenen Programm (pipx-Ordner), sonst im PATH."""
+    if argv0:
+        cand = Path(argv0).absolute().parent / "airplayctl"
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return shutil.which("airplayctl", path=env.get("PATH"))
+
+
+# ---------------------------------------------------------------- mit System
+
+
+def live_context() -> SystemContext:
+    """Echter Kontext auf dem GLib-Hauptloop (für das Tray-Programm). Braucht python3-gi."""
+    from pwairplay.system.context import SystemContext
+
+    return SystemContext.live(main_loop=True)
+
+
+class TrayMonitor:
+    """Liest den Tray-Zustand ein und führt Aktionen aus; alles als ``Op`` im Loop des Kontexts."""
+
+    def __init__(self, ctx: SystemContext, *, airplayctl: str | None = None) -> None:
+        self.ctx = ctx
+        self.airplayctl = airplayctl
+        cfg, issues = status_config(ctx.paths)
+        self.cfg: Config = cfg
+        self.cfg_issues: list[ConfigIssue] = issues
+        self.state = TrayState()
+        self._snap: Snapshot | None = None
+        self._last_full = -math.inf
+        self._local_hint: str | None = None
+        self._pending: dict[int, tuple[float, float]] = {}
+        self._busy: Op[TrayState] | None = None
+        #: von „Trennen“ stumm geschaltete Streams (Stream-ID, serial); „Ausgang wählen“ schaltet sie wieder laut
+        self._muted: set[tuple[int, int]] = set()
+        self._full_wanted = False
+
+    # -- Einlesen
+    def refresh(self, *, full: bool = False) -> Op[TrayState]:
+        """Zustand neu einlesen. Läuft schon ein Durchgang, kommt dessen Op zurück (ein voller wird nachgeholt)."""
+        if self._busy is not None and not self._busy.done():
+            self._full_wanted = self._full_wanted or full
+            return self._busy
+        full = full or self._full_wanted
+        self._full_wanted = False
+        op = spawn(self._refresh_flow(full), self.ctx.loop)
+        self._busy = op
+        return op
+
+    def _refresh_flow(self, full: bool) -> Generator[Op[Any], Any, TrayState]:
+        ctx = self.ctx
+        now = ctx.loop.now()
+        snap = self._snap
+        if full or snap is None or now - self._last_full >= FULL_REFRESH_S:
+            # Config bei jedem vollen Einlesen neu laden (geändert seit dem Start?, Review S3).
+            self.cfg, self.cfg_issues = status_config(ctx.paths)
+            known = program_state.load(ctx.paths).targets
+            snap = yield collect_snapshot(
+                ctx, self.cfg, known=known, config_issues=self.cfg_issues, timeout=4.0
+            )
+            self._last_full = now
+        else:
+            try:
+                graph = yield read_graph(ctx)
+                snap = replace(snap, graph=graph, pipewire_error=None, now=ctx.clock())
+            except PipeWireUnavailable as exc:
+                snap = replace(snap, graph=None, pipewire_error=str(exc), now=ctx.clock())
+        self._snap = snap
+        report = report_from_snapshot(snap, self.cfg)
+        players_op, unit_op = yield gather(
+            settle(mpris.list_players(ctx)), settle(ctx.runner.run(show_argv(), timeout=SHOW_TIMEOUT_S))
+        )
+        players: tuple[MprisPlayer, ...] = ()
+        if players_op.exception() is None:
+            players = tuple(players_op.result())
+        loaded, running = False, None
+        if unit_op.exception() is None and unit_op.result().ok:
+            info = parse_show(unit_op.result().stdout)
+            loaded = info.loaded
+            running = info.active if loaded else None
+        graph = snap.graph or PwGraph()
+        sinks = sinks_from(graph, report)
+        sinks = self._with_pending(sinks, ctx.loop.now())
+        streams = streams_from(graph)
+        default = next((s for s in sinks if s.is_default), None)
+        if default is not None and not default.airplay:
+            self._local_hint = default.name
+        chains = {s.node_id: ancestors(ctx.proc, s.owner_pid) for s in streams if s.owner_pid}
+        self.state = TrayState(
+            sinks=sinks,
+            streams=streams,
+            players=players,
+            pid_chains=chains,
+            report=report,
+            service_loaded=loaded,
+            service_running=running,
+            pipewire_error=snap.pipewire_error,
+            local_hint=self._local_hint,
+        )
+        return self.state
+
+    def _with_pending(self, sinks: Sequence[SinkInfo], now: float) -> tuple[SinkInfo, ...]:
+        self._pending = {k: v for k, v in self._pending.items() if now - v[1] < PENDING_VOLUME_S}
+        return tuple(
+            replace(s, volume=self._pending[s.node_id][0]) if s.node_id in self._pending else s for s in sinks
+        )
+
+    def _remember_volume(self, node_id: int, value: float) -> None:
+        self._pending[node_id] = (value, self.ctx.loop.now())
+        self.state = replace(self.state, sinks=self._with_pending(self.state.sinks, self.ctx.loop.now()))
+
+    # -- Aktionen
+    def play_pause(self, bus_name: str) -> Op[None]:
+        return mpris.play_pause(self.ctx, bus_name)
+
+    def select_output(self, key: str) -> Op[list[str]]:
+        """Ziel wählen: Standardausgang setzen, laufende Streams mitnehmen. Ergebnis: Fehlertexte."""
+        plan = select_plan(self.state, key)
+        if plan is None:
+            return Op.failed(PwairplayError(_("Ausgang {name} gibt es nicht mehr").format(name=key)))
+
+        present = {s.node_id: s.serial for s in self.state.streams}
+        unmute = [(sid, ser) for sid, ser in self._muted if present.get(sid) == ser]
+
+        def flow() -> Generator[Op[Any], Any, list[str]]:
+            yield audio.set_default(self.ctx, plan.sink.node_id)
+            errors: list[str] = yield audio.release_targets(self.ctx, plan.release)
+            errors += yield audio.set_mute(self.ctx, [ser for _sid, ser in unmute], False)
+            self._muted.clear()
+            return errors
+
+        return spawn(flow(), self.ctx.loop)
+
+    def disconnect(self) -> Op[list[str]]:
+        """Trennen (Konzept 5): eindeutige Player pausieren, Streams auf den lokalen Ausgang verschieben, Streams
+        ohne eindeutigen Player stumm schalten. Der Standardausgang bleibt.
+
+        Bewusste Abweichung von „nur jetzt“ (ADR-0004): ``pactl move-sink-input`` lässt WirePlumber das lokale
+        Ziel für dieses Programm merken; das nächste „Ausgang wählen“ gibt es wieder frei.
+        """
+        plan = disconnect_plan(self.state)
+        if plan is None:
+            return Op.resolved([])
+
+        def flow() -> Generator[Op[Any], Any, list[str]]:
+            errors: list[str] = []
+            for bus in plan.pause:
+                try:
+                    yield mpris.pause(self.ctx, bus)
+                except PwairplayError as exc:
+                    errors.append(f"{bus}: {exc}")
+            errors += yield audio.move_streams(self.ctx, plan.moves)
+            errors += yield audio.set_mute(self.ctx, [ser for _sid, ser in plan.mute], True)
+            self._muted.update(plan.mute)
+            return errors
+
+        return spawn(flow(), self.ctx.loop)
+
+    def change_volume(self, steps: int) -> Op[CommandResult] | None:
+        """Mausrad: ±5 % je Raste, Deckel 100 %. None, wenn kein Ausgang da ist."""
+        sink = volume_target(self.state)
+        if sink is None or steps == 0:
+            return None
+        new = audio.step_volume(sink.volume, steps)
+        self._remember_volume(sink.node_id, new)
+        return audio.set_volume(self.ctx, sink.node_id, new)
+
+    def set_volume(self, node_id: int, value: float) -> Op[CommandResult]:
+        new = audio.clamp_volume(value)
+        self._remember_volume(node_id, new)
+        return audio.set_volume(self.ctx, node_id, new)
+
+    def reapply(self) -> Op[CommandResult]:
+        """„Neu einlesen“: ``airplayctl apply --yes`` (eigener Suchdienst, nie das Haupt-PipeWire)."""
+        if not self.airplayctl:
+            return Op.failed(PwairplayError(_("airplayctl nicht gefunden")))
+        return self.ctx.runner.run([self.airplayctl, "apply", "--yes", "--quiet"], timeout=APPLY_TIMEOUT_S)
+
+    def status_text(self) -> Op[str]:
+        """Text von ``airplayctl status`` (nur lesend)."""
+        cmd = self.airplayctl
+
+        def flow() -> Generator[Op[Any], Any, str]:
+            if not cmd:
+                return _("airplayctl nicht gefunden.")
+            res: CommandResult = yield self.ctx.runner.run([cmd, "status"], timeout=STATUS_TIMEOUT_S)
+            body = res.stdout.rstrip()
+            if res.stderr.strip():
+                body += "\n\n" + res.stderr.strip()
+            return body or _("(keine Ausgabe, Exit {rc})").format(rc=res.returncode)
+
+        return spawn(flow(), self.ctx.loop)

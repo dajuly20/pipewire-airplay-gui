@@ -485,6 +485,15 @@ def cmd_install(
         out.write("".join(safe_text("  " + line) + "\n" for line in res.unit_text.splitlines()))
     if res.apply is not None:
         out.write("\n" + format_apply(res.apply))
+    if res.autostart_path:
+        out.write(
+            safe_text(
+                _("Tray-Autostart {path}: wird geschrieben").format(path=res.autostart_path)
+                if res.autostart_changed
+                else _("Tray-Autostart {path}: unverändert").format(path=res.autostart_path)
+            )
+            + "\n"
+        )
     for h in res.hints:
         out.write(safe_text(_("Hinweis: {text}").format(text=h)) + "\n")
     for e in res.errors:

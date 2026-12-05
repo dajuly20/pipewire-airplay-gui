@@ -1,7 +1,7 @@
 # Makefile – PipeWire AirPlay GUI (RAOP)
 #
 #   make install     prüfen → alte Einrichtung entfernen → installieren → Suchdienst einrichten + starten
-#   make uninstall   eigene Dateien + Altlasten entfernen (mit Sicherung) → Programm entfernen
+#   make uninstall   Tray beenden, alle AirPlay-Ausgänge + eigene Dateien + Altlasten entfernen → Programm entfernen
 #   make check       nur prüfen, ändert nichts (inkl. airplayctl check)
 #   make status      AirPlay-Ziele anzeigen
 #   make test        Tests (braucht pytest)
@@ -36,11 +36,13 @@ check:
 	if systemctl is-active -q avahi-daemon 2>/dev/null; then say "Avahi (Gerätesuche)" "ok"; else say "Avahi (Gerätesuche)" "FEHLT"; ok=0; fi; \
 	for c in pactl pw-dump $(PIPX); do if command -v $$c >/dev/null; then say "$$c" "ok"; else say "$$c" "FEHLT"; ok=0; fi; done; \
 	if $(PYTHON) -c 'import gi, yaml' 2>/dev/null; then say "Python: gi, yaml" "ok"; else say "Python: gi, yaml" "FEHLT"; ok=0; fi; \
+	if $(PYTHON) -c 'import gi; gi.require_version("Gtk","3.0")' 2>/dev/null; then say "Tray: GTK 3" "ok"; else say "Tray: GTK 3" "fehlt (nur Tray)"; fi; \
 	if [ "$$(id -u)" = 0 ]; then echo "  Bitte nicht als root ausführen."; ok=0; fi; \
 	if $(SRC_CTL) check --help >/dev/null 2>&1; then $(SRC_CTL) check || ok=0; fi; \
 	if [ $$ok = 1 ]; then echo "Alles da."; else \
 	  echo; echo "Fehlt etwas? Mint/Ubuntu/Debian:"; \
-	  echo "  sudo apt install pipx python3-gi python3-yaml gir1.2-glib-2.0 avahi-daemon pulseaudio-utils pipewire-bin libpipewire-0.3-modules"; \
+	  echo "  sudo apt install pipx python3-gi python3-yaml gir1.2-glib-2.0 gir1.2-gtk-3.0 gir1.2-xapp-1.0 gir1.2-ayatanaappindicator3-0.1 avahi-daemon pulseaudio-utils pipewire-bin libpipewire-0.3-modules"; \
+	  echo "  (gir1.2-gtk-3.0, -xapp-1.0, -ayatanaappindicator3-0.1 nur für den Tray; xapp nur auf Cinnamon)"; \
 	  exit 1; fi
 
 ## 1. prüfen  2. Altlasten entfernen (Sicherung, kein PipeWire-Neustart)  3. pipx-Installation
@@ -59,7 +61,9 @@ install: check
 	fi
 	@command -v airplayctl >/dev/null || echo "Hinweis: ~/.local/bin fehlt im PATH -> einmal 'pipx ensurepath', dann neues Terminal."
 
-## eigene Dateien + Altlasten entfernen (mit Sicherung), dann das Programm selbst
+## Tray beenden, ALLE AirPlay-Ausgänge entfernen (RAOP-Module im Haupt-PipeWire/pipewire-pulse entladen, ohne
+## Neustart; Nutzer-Configs + eigene Dateien + Altlasten mit Sicherung), dann das Programm selbst.
+## Systemweite Configs (/etc, /usr/share) werden nur gemeldet (sudo), nicht angefasst.
 uninstall:
 	@echo "== Einrichtung entfernen (mit Sicherung, kein PipeWire-Neustart) =="
 	@$(SRC_CTL) uninstall --yes

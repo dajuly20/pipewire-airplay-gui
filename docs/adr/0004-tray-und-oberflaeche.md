@@ -118,6 +118,20 @@ Pflicht: python3-gi, GTK 3 typelib. Je Variante: A `gir1.2-xapp-1.0` (nur Cinnam
 B `gir1.2-ayatanaappindicator3-0.1` (oder AppIndicator3). Fehlt die jeweilige typelib → nächster Schritt aus
 Abschnitt 2, `check` meldet es (ADR-0002 Abschnitt 4).
 
+### 8. Umsetzung Phase 2 (Stand 05.12., Review-Fixes)
+- **Ausgang wählen:** nur `wpctl set-default`; Streams ohne eigenes Ziel folgen dem Standard. Streams mit gemerktem
+  Ziel (Metadaten `default`, `target.object`/`target.node`) werden mit `pw-metadata -n default <id> <key> -1`
+  freigegeben (ADR-0005 Abschnitt 4). Kein `pactl move-sink-input` (WirePlumber würde das Ziel dauerhaft merken).
+- **Trennen (Konzept 5):** erst `Pause` an den eindeutig zugeordneten MPRIS-Player, dann Stream per
+  `pactl move-sink-input` auf den lokalen Ausgang; ohne eindeutigen Player danach `pactl set-sink-input-mute … 1`
+  (das nächste „Ausgang wählen“ schaltet wieder laut). **Bewusste Abweichung von „nur jetzt“:** WirePlumber 0.4
+  merkt sich nach dem Verschieben das lokale Ziel für dieses Programm; das nächste „Ausgang wählen“ gibt es per
+  `pw-metadata … -1` wieder frei. Genauer Mechanismus → Test 14.
+- **MPRIS-Zuordnung:** `pipewire.sec.pid` bei nativen Clients, sonst (pipewire-pulse) `application.process.id`,
+  jeweils mit Vorfahren; dann Programmname; nur eindeutige Treffer.
+- **Lautstärke** (Regler, Mausrad) nur für das aktive AirPlay-Ziel; lokale Ausgänge regelt das Panel.
+- Noch offen: Menüpunkte „Fenster öffnen“ und „Kein Ton? Reparieren“, Host-Erkennung zur Laufzeit (BACKLOG S2-10).
+
 ## Alternativen
 - **Nur B überall** (auch Cinnamon): einfacher, aber keine Regler/Knöpfe im Popup. Julian hat A für Cinnamon gewählt.
 - **Eigenes Popup auch in B** (Klick auf Indicator → Fenster an der Mausposition): unter Wayland keine verlässliche

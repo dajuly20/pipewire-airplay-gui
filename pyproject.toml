@@ -39,7 +39,7 @@ pipewire-airplay-gui = "pwairplay.gui:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-pwairplay = ["py.typed", "data/*.in"]
+pwairplay = ["py.typed", "data/*.in", "data/icons/*.svg"]
 
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]

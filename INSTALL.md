@@ -21,7 +21,11 @@ Erwartet: `PulseAudio (on PipeWire 1.x.y)`.
 Der heutige Stand richtet den eigenen **Suchdienst** ein und startet ihn sofort: Die AirPlay-Lautsprecher erscheinen
 als Ausgänge (Namen `airplay.<id>`, kaputte Adressen repariert, Start mit 30 % Lautstärke). Er startet danach bei
 jeder Anmeldung von selbst. Dazu gibt es `airplayctl check`, `status`, `apply`, `install` und `uninstall`.
-Tray und Fenster fehlen noch. PipeWire wird bei keinem dieser Schritte neu gestartet, Ton und Mikro laufen weiter.
+Dazu kommt ein erster **Tray** (`pipewire-airplay-gui`, Probestand): Menü mit „Jetzt läuft“, Pause/Abspielen,
+Trennen, Ausgang wählen, Neu einlesen, Status; auf Cinnamon Linksklick = kleines Popup mit Lautstärke, Mausrad =
+Lautstärke (höchstens 100 %). `airplayctl install --yes` legt den Autostart an und startet den Tray sofort, wenn eine
+grafische Sitzung da ist. Das große Fenster fehlt noch. PipeWire wird bei keinem dieser Schritte neu gestartet, Ton
+und Mikro laufen weiter.
 Ein Hörtest über den neuen Suchdienst steht noch aus.
 
 ### A1. Klonen und `make install`
@@ -29,7 +33,7 @@ Ein Hörtest über den neuen Suchdienst steht noch aus.
 **1. Voraussetzungen** (Linux Mint 22 / Ubuntu 24.04; meist schon vorhanden):
 
 ```bash
-sudo apt install git make pipx python3-gi python3-yaml gir1.2-glib-2.0 avahi-daemon pulseaudio-utils pipewire-bin libpipewire-0.3-modules
+sudo apt install git make pipx python3-gi python3-yaml gir1.2-glib-2.0 gir1.2-gtk-3.0 gir1.2-xapp-1.0 gir1.2-ayatanaappindicator3-0.1 avahi-daemon pulseaudio-utils pipewire-bin libpipewire-0.3-modules
 ```
 
 **2. Klonen und in den Ordner wechseln:**
@@ -84,8 +88,11 @@ Wegen der Verknüpfung (pipx `--editable`) ist danach sofort die neue Version ak
 make uninstall
 ```
 
-Entfernt die Einrichtung (mit Sicherung, ohne PipeWire-Neustart) und danach das Programm. Zurückholen geht mit
-dem Befehl, den die Ausgabe nennt (`airplayctl uninstall --restore <sicherung> --yes`).
+Beendet den Tray, entfernt **alle AirPlay-Ausgänge** (auch anders eingerichtete: AirPlay-Module im Haupt-PipeWire
+und in pipewire-pulse werden entladen, ohne PipeWire-Neustart), die Einrichtung (mit Sicherung) und danach das
+Programm. Systemweite Configs in `/etc` oder `/usr/share` werden nur gemeldet (mit `sudo` selbst entfernen).
+Zurückholen geht mit dem Befehl, den die Ausgabe nennt (`airplayctl uninstall --restore <sicherung> --yes`); das holt
+nur Dateien zurück, die Module kommen mit dem nächsten Start bzw. `airplayctl install`.
 
 **Weitere Ziele:** `make check` (nur prüfen), `make status` (Lautsprecher anzeigen), `make test` (Tests, braucht
 pytest), `make help`.
@@ -150,9 +157,9 @@ Docker-Adresse meldet. `make install` entfernt sie automatisch, der neue Suchdie
 
 ## B) Wenn es fertig ist (geplant)
 
-> **Noch nicht verfügbar:** Tray und Fenster (Phase 2) und die Pakete unten (Phase 3–4). `airplayctl check`,
-> `install`, `apply`, `status` und `uninstall` gibt es schon (siehe Teil A); `install` richtet bisher nur den
-> Suchdienst ein, den Tray-Autostart noch nicht, und installiert keine fehlenden Systempakete.
+> **Noch nicht verfügbar:** das große Fenster (Phase 2) und die Pakete unten (Phase 3–4). `airplayctl check`,
+> `install`, `apply`, `status`, `uninstall` und ein erster Tray gibt es schon (siehe Teil A); `install` richtet
+> Suchdienst und Tray-Autostart ein, installiert aber keine fehlenden Systempakete.
 
 ### B1. Paket installieren
 
@@ -176,11 +183,11 @@ Mit einem Distributionspaket startet alles von selbst bei der nächsten Anmeldun
 
 ```bash
 airplayctl check          # prüft alles, ändert nichts (PipeWire, Avahi, Module, Firewall, alte Einrichtung)
-airplayctl install --yes  # richtet Suchdienst und (geplant) Tray ein, entfernt eine alte Einrichtung
+airplayctl install --yes  # richtet Suchdienst und Tray-Autostart ein, startet beides, entfernt eine alte Einrichtung
 ```
 
-`airplayctl install` startet PipeWire nicht neu. Danach **läuft alles sofort** (Suchdienst und, sobald es ihn gibt,
-der Tray, ohne Ab- und Anmelden) und startet bei jeder Anmeldung von selbst. Ist noch eine alte Einrichtung im
+`airplayctl install` startet PipeWire nicht neu. Danach **läuft alles sofort** (Suchdienst und Tray, ohne Ab- und
+Anmelden) und startet bei jeder Anmeldung von selbst. Ist noch eine alte Einrichtung im
 Haupt-PipeWire aktiv, gilt bis zum nächsten Rechnerstart der Übergang aus A2.
 
 ### B3. Benutzen
@@ -195,11 +202,11 @@ Haupt-PipeWire aktiv, gilt bis zum nächsten Rechnerstart der Übergang aus A2.
 ### B4. Entfernen
 
 ```bash
-airplayctl uninstall --yes      # eigene Dateien entfernen (mit Sicherung)
+airplayctl uninstall --yes      # Tray beenden, AirPlay-Module entladen, Dateien entfernen (mit Sicherung)
 sudo apt remove pipewire-airplay-gui   # bzw. das Gegenstück deiner Paketverwaltung
 ```
 
-PipeWire selbst und andere Audio-Einstellungen bleiben unangetastet.
+PipeWire wird nicht neu gestartet; andere Audio-Einstellungen bleiben unangetastet.
 
 ---
 

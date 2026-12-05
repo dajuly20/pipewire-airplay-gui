@@ -11,7 +11,7 @@ from pathlib import Path
 
 from pwairplay.errors import AvahiUnavailable, CommandMissing, CommandTimeout, UnexpectedCommand
 from pwairplay.model import RaopAnnouncement
-from pwairplay.system.command import CommandResult, validate_argv
+from pwairplay.system.command import CommandResult, RaopUnloadGrant, validate_argv
 from pwairplay.system.ops import Op
 from pwairplay.system.paths import Paths
 
@@ -85,9 +85,14 @@ class FakeRunner:
         self.responses[tuple(argv)] = exc
 
     def run(
-        self, argv: Sequence[str], *, timeout: float, env: Mapping[str, str] | None = None
+        self,
+        argv: Sequence[str],
+        *,
+        timeout: float,
+        env: Mapping[str, str] | None = None,
+        grant: RaopUnloadGrant | None = None,
     ) -> Op[CommandResult]:
-        key = validate_argv(argv)
+        key = validate_argv(argv) if grant is None else validate_argv(argv, grant=grant)
         self.calls.append(key)
         self.envs.append(env)
         resp = self.responses.get(key)
@@ -133,9 +138,13 @@ class FakeAvahi:
 @dataclass
 class FakeProc:
     cgroups: dict[int, str] = field(default_factory=dict)
+    parents: dict[int, int] = field(default_factory=dict)
 
     def cgroup(self, pid: int) -> str | None:
         return self.cgroups.get(pid)
+
+    def parent(self, pid: int) -> int | None:
+        return self.parents.get(pid)
 
 
 FIXED_NOW = datetime(2026, 12, 5, 16, 30, 0, tzinfo=timezone(timedelta(hours=1)))

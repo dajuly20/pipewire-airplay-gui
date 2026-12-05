@@ -1,0 +1,14 @@
+[Desktop Entry]
+# Erzeugt von pipewire-airplay-gui (airplayctl install). Entfernen: airplayctl uninstall.
+Type=Application
+Name=PipeWire AirPlay
+GenericName=AirPlay-Lautsprecher
+Comment=AirPlay-Lautsprecher (RAOP) unter PipeWire finden und umschalten
+Exec=@EXEC@
+Icon=audio-speakers
+Terminal=false
+Categories=AudioVideo;Audio;Settings;
+Keywords=AirPlay;RAOP;PipeWire;Lautsprecher;Speaker;
+StartupNotify=false
+X-GNOME-Autostart-enabled=true
+X-GNOME-UsesNotifications=false

@@ -437,3 +437,149 @@ def test_cli_commands(tmp_path: Path) -> None:
     out = io.StringIO()
     cmd_install(parser.parse_args(["install"]), out, err, make_ctx=lambda: ctx, geteuid=lambda: 1000)
     assert "Unit" in out.getvalue()
+
+
+# ---------------------------------------------------------------- Tray-Autostart (Phase 2)
+
+
+def test_install_writes_tray_autostart_and_uninstall_removes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pwairplay.services import install as inst
+    from pwairplay.services import uninstall as un
+    from pwairplay.services.check import CheckReport
+
+    monkeypatch.setattr(inst, "run_check", lambda ctx: CheckReport())
+    ctx, sim = make(tmp_path, loaded=False)
+    dry = install(ctx, yes=False)
+    assert dry.autostart_changed and not Path(dry.autostart_path).exists()
+    res = install(ctx, yes=True)
+    assert res.ok, res.errors
+    desk = Path(res.autostart_path)
+    assert desk.name == "io.github.dajuly20.PipewireAirplayGui.desktop"
+    assert desk.parent == Path(ctx.env["HOME"]) / ".config" / "autostart"
+    text = desk.read_text(encoding="utf-8")
+    assert "\nExec=pipewire-airplay-gui\n" in text and "@EXEC@" not in text
+    assert not res.tray_started and any("nächsten Anmeldung" in h for h in res.hints)  # keine Sitzung
+    assert not any(c[0] in ("systemd-run", "busctl") for c in sim.calls)
+    assert install(ctx, yes=True).autostart_changed is False  # zweiter Lauf: unverändert
+    plan = un.plan_uninstall(ctx)
+    assert "own_autostart" in {a.reason for a in plan.actions if a.kind == "remove_file"}
+
+
+def test_install_keeps_foreign_autostart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pwairplay.services import install as inst
+    from pwairplay.services.check import CheckReport
+
+    monkeypatch.setattr(inst, "run_check", lambda ctx: CheckReport())
+    ctx, _sim = make(tmp_path, loaded=False)
+    desk = Path(ctx.env["HOME"]) / ".config" / "autostart" / "io.github.dajuly20.PipewireAirplayGui.desktop"
+    desk.parent.mkdir(parents=True)
+    desk.write_text("[Desktop Entry]\nExec=/bin/fremd\n", encoding="utf-8")
+    res = install(ctx, yes=True)
+    assert desk.read_text(encoding="utf-8") == "[Desktop Entry]\nExec=/bin/fremd\n"
+    assert not res.autostart_changed and any("fremder Inhalt" in h for h in res.hints)
+
+
+def test_install_starts_tray_detached_in_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pwairplay.services import install as inst
+    from pwairplay.services.check import CheckReport
+    from pwairplay.system.command import guard_argv
+
+    monkeypatch.setattr(inst, "run_check", lambda ctx: CheckReport())
+    ctx, sim = make(tmp_path, loaded=False)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    gui = bindir / "pipewire-airplay-gui"
+    gui.write_text("#!/bin/sh\n", encoding="utf-8")
+    gui.chmod(0o755)
+    ctx.env = {**ctx.env, "PATH": str(bindir), "DISPLAY": ":0", "XDG_CURRENT_DESKTOP": "X-Cinnamon"}
+    start = inst.tray_start_argv(str(gui), ctx.env)
+    assert start[:2] == ["systemd-run", "--user"] and start[-1] == str(gui)
+    assert "--setenv=DISPLAY=:0" in start and "--unit=pipewire-airplay-gui-tray" in start
+    guard_argv(start)
+    guard_argv(inst.tray_running_argv())
+    r: Any = ctx.runner
+    r.add(inst.tray_running_argv(), "", returncode=1)
+    r.add(start, "")
+    res = install(ctx, yes=True)
+    assert res.ok and res.tray_started, res.hints
+    assert f"Exec={gui}" in Path(res.autostart_path).read_text(encoding="utf-8")
+    assert tuple(start) in sim.calls
+    # Läuft schon → kein zweiter Start
+    r.add(inst.tray_running_argv(), "", returncode=0)
+    sim.calls.clear()
+    res = install(ctx, yes=True)
+    assert not res.tray_started and any("läuft schon" in h for h in res.hints)
+    assert tuple(start) not in sim.calls
+
+
+def test_desktop_exec_quoting() -> None:
+    from pwairplay.services.install import desktop_exec
+
+    assert (
+        desktop_exec("/home/j/.local/bin/pipewire-airplay-gui") == "/home/j/.local/bin/pipewire-airplay-gui"
+    )
+    assert desktop_exec("/home/j k/bin/x") == '"/home/j k/bin/x"'
+    assert desktop_exec('/a"b$c') == '"/a\\"b\\$c"'
+    assert desktop_exec("/a%b") == "/a%%b"
+
+
+def test_install_respects_disabled_autostart_and_backs_up_old(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pwairplay.services import install as inst
+    from pwairplay.services.check import CheckReport
+
+    monkeypatch.setattr(inst, "run_check", lambda ctx: CheckReport())
+    ctx, sim = make(tmp_path, loaded=False)
+    desk = Path(ctx.env["HOME"]) / ".config" / "autostart" / "io.github.dajuly20.PipewireAirplayGui.desktop"
+    desk.parent.mkdir(parents=True)
+    off = "[Desktop Entry]\nExec=pipewire-airplay-gui\nX-GNOME-Autostart-enabled=false\n"
+    desk.write_text(off, encoding="utf-8")
+    ctx.env = {**ctx.env, "DISPLAY": ":0"}
+    res = install(ctx, yes=True)
+    assert desk.read_text(encoding="utf-8") == off and not res.autostart_changed
+    assert any("abgeschaltet" in h for h in res.hints) and not res.tray_started
+    assert not any(c[0] == "systemd-run" for c in sim.calls)
+    old = "[Desktop Entry]\nExec=/alt/pipewire-airplay-gui\n"
+    desk.write_text(old, encoding="utf-8")
+    ctx.env = {k: v for k, v in ctx.env.items() if k != "DISPLAY"}
+    res = install(ctx, yes=True)
+    assert res.autostart_changed and "Exec=pipewire-airplay-gui" in desk.read_text(encoding="utf-8")
+    baks = list((ctx.paths.state_dir / "backup").glob("autostart-*.desktop"))
+    assert len(baks) == 1 and baks[0].read_text(encoding="utf-8") == old
+
+
+def test_install_tray_start_failure_is_hint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pwairplay.services import install as inst
+    from pwairplay.services.check import CheckReport
+
+    monkeypatch.setattr(inst, "run_check", lambda ctx: CheckReport())
+    ctx, _sim = make(tmp_path, loaded=False)
+    ctx.env = {**ctx.env, "WAYLAND_DISPLAY": "wayland-0", "LANG": "de_DE.UTF-8"}
+    start = inst.tray_start_argv("pipewire-airplay-gui", ctx.env)
+    assert "--setenv=LANG=de_DE.UTF-8" in start
+    r: Any = ctx.runner
+    r.add(inst.tray_running_argv(), "", returncode=1)
+    r.add(start, "", returncode=1, stderr="Unit pipewire-airplay-gui-tray.service already exists.")
+    res = install(ctx, yes=True)
+    assert res.ok and not res.tray_started
+    assert any("already exists" in h and "nächsten Anmeldung" in h for h in res.hints)
+
+
+def test_check_tray_typelibs_are_optional(tmp_path: Path) -> None:
+    from pwairplay.services.check import typelib
+
+    root = tmp_path / "root"
+    gir = root / "usr" / "lib" / "x86_64-linux-gnu" / "girepository-1.0"
+    gir.mkdir(parents=True)
+    (gir / "Gtk-3.0.typelib").write_bytes(b"")
+    assert typelib(root, "Gtk-3.0") == str(gir / "Gtk-3.0.typelib")
+    assert typelib(root, "XApp-1.0") is None
+    ctx, _sim = make(tmp_path, active=True, pid=10)
+    rep = run_check(ctx, fs_root=root, geteuid=lambda: 1000, find_spec=lambda m: object())
+    by = {i.key: i for i in rep.items}
+    assert by["gir_gtk"].status == "ok" and by["gir_xapp"].status == "warning"
+    assert not by["gir_xapp"].required and by["gir_xapp"] not in rep.missing()
+    assert any("gir1.2-xapp-1.0" in h for h in rep.hints)

@@ -18,6 +18,20 @@ Ablauf (S1-9, ADR-0002 Abschnitt 5, ADR-0005):
    ``uninstall`` selbst entfernen würde; jedes Manifest-Feld wird geprüft. WirePlumber-Einträge alter Sicherungen
    werden übersprungen (``keep``, Grund ``wp_runtime_owned``).
 
+Zusätzlich (Julian 05.12., ADR-0006) entfernt ``uninstall`` **alle** AirPlay-Ausgänge sofort, ohne Neustart:
+
+- laufendes Tray-Programm beenden (GAction ``quit`` über ``org.gtk.Actions``, dann
+  ``systemctl --user stop pipewire-airplay-gui-tray.service``; nie per Name/PID),
+- ist der Standardausgang ein AirPlay-Ausgang, vorher auf den lokalen Ausgang setzen (``wpctl set-default``),
+- RAOP-Module im Haupt-PipeWire (``pw-cli destroy <id>``) und in pipewire-pulse (``pactl unload-module <index>``)
+  entladen – nur Modul-IDs mit genau diesen Namen, unmittelbar vorher erneut geprüft, nur mit
+  :class:`~pwairplay.system.command.RaopUnloadGrant`,
+- Nutzer-Configs in ``~/.config/pipewire/pipewire.conf.d`` und ``pipewire-pulse.conf.d``, die RAOP-Module laden,
+  sichern und entfernen. Systemweite Dateien (``/etc``, ``/usr/share``), die Haupt-Config des Nutzers und der
+  paprefs-Schalter werden nur gemeldet.
+
+``--restore`` stellt nur Dateien wieder her; Module kommen mit dem nächsten Start bzw. ``airplayctl install``.
+
 Nie (ADR-0005): pipewire, pipewire-pulse oder wireplumber stoppen, neu starten oder abschalten (``guard_argv``
 sperrt es zusätzlich), WirePlumber-Dateien schreiben, Prozesse beenden, sudo, als root laufen, Dateien außerhalb
 der Liste unten, Symlink-Ziele (nur der Link wird entfernt).
@@ -32,9 +46,10 @@ JSON (``airplayctl uninstall --json``, ``schema_version`` 2, Felder stabil; 2 = 
   error}``
 
   - ``kind``: ``remove_file`` | ``remove_unit`` | ``keep`` | ``stale_state`` | ``legacy_pending`` |
-    ``restore_file`` | ``enable_unit`` | ``start_unit`` | ``daemon_reload``
+    ``restore_file`` | ``enable_unit`` | ``start_unit`` | ``daemon_reload`` | ``stop_tray`` | ``set_default`` |
+    ``unload_module`` (``entries``: Name, ID/Index, Herkunft)
   - ``category``: ``legacy`` (setup-airplay.sh/Handarbeit) | ``own`` (pipewire-airplay-gui) | ``wireplumber`` |
-    ``system``
+    ``system`` | ``live`` (laufende Module, Nutzer-Configs, die sie laden)
   - ``reason``: stabiler Code, siehe :data:`REASON_TEXTS`
   - ``entries``: tote WirePlumber-Einträge (``stale_state``) bzw. geschützte ``Also=``-Units (``remove_unit``,
     ``keep``/``also_protected``) bzw. Befunde der Inhaltsprüfung (``keep``/``unit_unsafe``, z. B.
@@ -55,6 +70,7 @@ import re
 import stat
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -64,7 +80,7 @@ from pwairplay.i18n import N_, _
 from pwairplay.services.wpstate import EditResult, edit_default_nodes, edit_restore_stream
 from pwairplay.state.graph import PwGraph, parse_graph
 from pwairplay.system import pipewire as _pw
-from pwairplay.system.command import CommandResult, is_protected_unit
+from pwairplay.system.command import CommandResult, RaopUnloadGrant, is_protected_unit
 from pwairplay.system.context import SystemContext
 from pwairplay.system.files import (
     atomic_symlink,
@@ -117,7 +133,33 @@ REASON_TEXTS: Mapping[str, str] = {
     "main_discover_running": N_("raop-discover läuft im Haupt-PipeWire weiter"),
     "units_changed": N_("systemd neu einlesen"),
     "restore": N_("aus der Sicherung"),
+    "own_tray": N_("laufendes Tray-Programm"),
+    "default_to_local": N_("Standardausgang ist ein AirPlay-Ausgang, wird vorher auf den lokalen gesetzt"),
+    "live_pw_module": N_("AirPlay-Modul im Haupt-PipeWire, wird entladen (kein Neustart)"),
+    "live_pulse_module": N_("AirPlay-Modul in pipewire-pulse, wird entladen (kein Neustart)"),
+    "user_raop_conf": N_("Nutzer-Config lädt ein AirPlay-Modul"),
+    "user_main_conf": N_(
+        "Haupt-Config des Nutzers lädt ein AirPlay-Modul; wird nicht automatisch geändert, bitte die Zeile entfernen"
+    ),
+    "system_raop_conf": N_("systemweit eingerichtet – kommt beim nächsten Start wieder; entfernen mit sudo"),
+    "paprefs_raop": N_("paprefs/gsettings-Schalter „AirPlay-Geräte im Netz“ ist an"),
 }
+
+#: Modulnamen, die uninstall entladen darf (exakt).
+RAOP_PW_MODULES = ("libpipewire-module-raop-discover", "libpipewire-module-raop-sink")
+RAOP_PULSE_MODULES = ("module-raop-discover", "module-raop-sink")
+TRAY_UNIT = "pipewire-airplay-gui-tray.service"
+TRAY_OBJECT_PATH = "/" + APP_ID.replace(".", "/")
+PACTL_MODULES_ARGV = ("pactl", "list", "modules", "short")
+PAPREFS_ARGV = (
+    "gsettings",
+    "get",
+    "org.freedesktop.pulseaudio.module-group:/org/freedesktop/pulseaudio/module-groups/raop-discover/",
+    "enabled",
+)
+UNLOAD_TIMEOUT_S = 10.0
+_RAOP_ANY_RE = re.compile(r"\b(?:libpipewire-)?module-raop-(?:discover|sink)\b")
+_PULSE_LINE_RE = re.compile(r"^(\d+)\t(\S+)")
 
 
 class UninstallError(PwairplayError):
@@ -212,6 +254,11 @@ class Layout:
         known |= {self.unit_dir / u for u in units}
         if path in known:
             return True
+        if path.parent in (
+            self.pipewire_dir / "pipewire.conf.d",
+            self.pipewire_dir / "pipewire-pulse.conf.d",
+        ):
+            return path.name.endswith(".conf") and "/" not in path.name
         parent = path.parent
         return (
             path.name in units
@@ -374,11 +421,15 @@ class Action:
     #: nur restore: Eintrag aus dem Manifest
     manifest_entry: dict[str, Any] | None = None
     links: tuple[Path, ...] = ()
+    #: unload_module/set_default: ID (pw-dump) bzw. Index (pactl); nicht im JSON (steht in ``entries``)
+    object_id: int | None = None
+    #: unload_module: erwarteter Modulname
+    module_name: str | None = None
 
     @property
     def busy(self) -> bool:
         """Läuft Ton über diesen Dienst (bzw. ist es bei laufendem Dienst nicht prüfbar)?"""
-        if self.kind != "remove_unit":
+        if self.kind not in ("remove_unit", "unload_module"):
             return False
         if self.streaming is None:
             return (self.before or {}).get("active") in _ACTIVE_STATES
@@ -511,11 +562,19 @@ def _exists(path: Path) -> bool:
     return path.is_symlink() or path.exists()
 
 
-def plan_uninstall(ctx: SystemContext, *, force: bool = False) -> Plan:
-    """Nur lesen: was uninstall tun würde."""
+def plan_uninstall(
+    ctx: SystemContext, *, force: bool = False, live_modules: bool = True, fs_root: Path = Path("/")
+) -> Plan:
+    """Nur lesen: was uninstall tun würde.
+
+    ``live_modules=False`` (für ``install``): keine laufenden Module/Tray/Configs außerhalb der Altlast-Liste;
+    raop-discover im Haupt-PipeWire bleibt dann bis zum nächsten Start (``legacy_pending``).
+    """
     lay = Layout.from_ctx(ctx)
     plan = Plan("uninstall", backup_root=lay.backup_root, force=force)
     graph = read_graph(ctx)
+    if live_modules:
+        _plan_tray(ctx, plan)
     for unit, category in lay.units():
         path = lay.unit_dir / unit
         if not _exists(path):
@@ -572,11 +631,228 @@ def plan_uninstall(ctx: SystemContext, *, force: bool = False) -> Plan:
     kept_conf = any(
         a.kind == "keep" and a.path is not None and a.path.name == "raop-discover.conf" for a in plan.actions
     )
+    unloading = False
+    if live_modules:
+        _plan_live_conf(lay, plan, fs_root)
+        unloading = _plan_live_modules(ctx, plan, graph)
+        _plan_paprefs(ctx, plan)
+        _plan_default(plan, graph)
     running = None if graph is None else graph.has_main_discover
-    if (running is True and not kept_conf) or (running is None and removes_conf):
+    if (running is True and not kept_conf and not unloading) or (running is None and removes_conf):
         plan.linger = linger_state(ctx)
         plan.actions.append(Action("legacy_pending", "legacy", "main_discover_running"))
     return plan
+
+
+# ---------------------------------------------------------------- Planen: laufende Module, Tray, Configs
+
+
+def _try_run(ctx: SystemContext, argv: Sequence[str], timeout: float = 10.0) -> CommandResult | None:
+    try:
+        return _run(ctx, argv, timeout)
+    except PwairplayError:
+        return None
+
+
+def tray_running(ctx: SystemContext) -> tuple[bool, str]:
+    """(Busname des Trays belegt?, Zustand der Tray-Unit) – nur lesend."""
+    res = _try_run(ctx, ["busctl", "--user", "--no-pager", "status", APP_ID])
+    if res is None or not res.ok:
+        return False, "inactive"  # ohne Busnamen läuft kein Tray (Gtk.Application hält ihn immer)
+    active = _try_run(ctx, ["systemctl", "--user", "is-active", TRAY_UNIT])
+    state = (active.stdout.strip().splitlines() or ["unknown"])[0] if active is not None else "unknown"
+    return True, state
+
+
+def _plan_tray(ctx: SystemContext, plan: Plan) -> None:
+    bus, state = tray_running(ctx)
+    if bus or state in _ACTIVE_STATES:
+        plan.actions.append(
+            Action(
+                "stop_tray",
+                "own",
+                "own_tray",
+                unit=TRAY_UNIT,
+                before={"bus": "yes" if bus else "no", "active": state},
+            )
+        )
+
+
+def raop_conf_hit(data: bytes) -> bool:
+    """Lädt diese Config (aktive Zeilen) ein RAOP-Modul (PipeWire oder pipewire-pulse)?"""
+    return bool(_RAOP_ANY_RE.search(_active_lines(data.decode("utf-8", "replace"))))
+
+
+def _conf_files(base: Path) -> list[Path]:
+    out: list[Path] = []
+    for name in ("pipewire.conf", "pipewire-pulse.conf"):
+        out.append(base / name)
+    for d in ("pipewire.conf.d", "pipewire-pulse.conf.d"):
+        dd = base / d
+        if dd.is_dir():
+            out += sorted(p for p in dd.iterdir() if p.name.endswith(".conf"))
+    return out
+
+
+def _origins(lay: Layout, fs_root: Path) -> list[tuple[Path, str]]:
+    """(Datei, Art) aller Configs, die RAOP-Module laden: user_conf.d, user_main, system."""
+    out: list[tuple[Path, str]] = []
+    for path in _conf_files(lay.pipewire_dir):
+        data = _read(path)
+        if data is not None and raop_conf_hit(data):
+            out.append((path, "user_raop_conf" if path.parent.name.endswith(".conf.d") else "user_main_conf"))
+    for base in (fs_root / "etc" / "pipewire", fs_root / "usr" / "share" / "pipewire"):
+        for path in _conf_files(base):
+            data = _read(path)
+            if data is not None and raop_conf_hit(data):
+                out.append((path, "system_raop_conf"))
+    return out
+
+
+def _plan_live_conf(lay: Layout, plan: Plan, fs_root: Path) -> None:
+    known = {p for p, _c, _r in lay.files()}
+    for path, kind in _origins(lay, fs_root):
+        if path in known:
+            continue  # schon als Altlast (raop-discover.conf) geplant
+        if kind == "user_raop_conf":
+            plan.actions.append(Action("remove_file", "live", kind, path=path))
+        elif kind == "user_main_conf":
+            plan.actions.append(Action("keep", "live", kind, path=path))
+        else:
+            how = f"sudo rm {path}" if path.parent.name.endswith(".conf.d") else f"sudoedit {path}"
+            plan.actions.append(Action("keep", "system", kind, path=path, entries=(how,)))
+
+
+def _origin_text(plan: Plan, name: str) -> str:
+    short = name.removeprefix("lib").removeprefix("pipewire-")
+    files = [
+        str(a.path)
+        for a in plan.actions
+        if a.path is not None
+        and a.reason in ("user_raop_conf", "user_main_conf", "system_raop_conf", "legacy_discover_conf")
+        and short in (_read(a.path) or b"").decode("utf-8", "replace")
+    ]
+    if files:
+        return _("Herkunft: {files}").format(files=", ".join(files))
+    if name.endswith("raop-sink"):
+        return _("Herkunft: vermutlich von raop-discover angelegt oder zur Laufzeit geladen")
+    return _("Herkunft: unbekannt (zur Laufzeit geladen, z. B. mit pactl oder pw-cli)")
+
+
+def pulse_modules(ctx: SystemContext) -> list[tuple[int, str]] | None:
+    """RAOP-Module in pipewire-pulse (Index, Name) aus ``pactl list modules short``; None = nicht lesbar."""
+    res = _try_run(ctx, PACTL_MODULES_ARGV)
+    if res is None or not res.ok:
+        return None
+    out: list[tuple[int, str]] = []
+    for line in res.stdout.splitlines():
+        m = _PULSE_LINE_RE.match(line)
+        if m and m.group(2) in RAOP_PULSE_MODULES:
+            out.append((int(m.group(1)), m.group(2)))
+    return out
+
+
+def live_raop_outputs(graph: PwGraph) -> list[str]:
+    """RAOP-Ausgänge, die zu Modulen im Haupt-PipeWire oder in pipewire-pulse gehören, mit laufendem Ton."""
+    main = graph.main_pid
+    out: list[str] = []
+    for node in graph.nodes.values():
+        if node.media_class != "Audio/Sink" or not node.name.startswith("raop_sink."):
+            continue
+        client = graph.clients.get(node.client_id or -1, {})
+        pid = graph.client_pid(node.client_id)
+        if not (
+            (main is not None and pid == main) or client.get("application.process.binary") == "pipewire-pulse"
+        ):
+            continue
+        feeding = (graph.nodes.get(src) for src, dst in graph.links if dst == node.id)
+        if node.state == "running" or any(n is not None and n.state == "running" for n in feeding):
+            out.append(node.name)
+    return sorted(out)
+
+
+def _plan_live_modules(ctx: SystemContext, plan: Plan, graph: PwGraph | None) -> bool:
+    lay = Layout.from_ctx(ctx)
+    streaming: tuple[str, ...] | None = None if graph is None else tuple(live_raop_outputs(graph))
+    first = True
+    if graph is not None:
+        mods = sorted(
+            (m for m in graph.modules.values() if m.name in RAOP_PW_MODULES),
+            key=lambda m: (m.name != RAOP_PW_MODULES[0], m.id),  # raop-discover zuerst
+        )
+        for m in mods:
+            plan.actions.append(
+                Action(
+                    "unload_module",
+                    "live",
+                    "live_pw_module",
+                    entries=(m.name, f"id {m.id}", _origin_text(plan, m.name)),
+                    object_id=m.id,
+                    module_name=m.name,
+                    streaming=streaming if first else (),
+                )
+            )
+            first = False
+    for idx, name in pulse_modules(ctx) or []:
+        plan.actions.append(
+            Action(
+                "unload_module",
+                "live",
+                "live_pulse_module",
+                entries=(name, f"index {idx}", _origin_text(plan, name)),
+                object_id=idx,
+                module_name=name,
+                streaming=streaming if first else (),
+            )
+        )
+        first = False
+    del lay
+    return not first
+
+
+def _plan_paprefs(ctx: SystemContext, plan: Plan) -> None:
+    res = _try_run(ctx, PAPREFS_ARGV, 5.0)
+    if res is not None and res.ok and res.stdout.strip() == "true":
+        cmd = " ".join(PAPREFS_ARGV).replace(" get ", " set ") + " false"
+        plan.actions.append(Action("keep", "system", "paprefs_raop", entries=(cmd,)))
+
+
+def local_output(graph: PwGraph) -> tuple[int, str] | None:
+    """Lokaler Ausgang (kein RAOP): eingebaute Karte bevorzugt, sonst höchste ``priority.session``."""
+    best: tuple[tuple[bool, int, int], int, str] | None = None
+    for node in graph.nodes.values():
+        if node.media_class != "Audio/Sink" or node.name.startswith(("raop_sink.", "airplay.")):
+            continue
+        if node.props.get("sess.media") == "raop":
+            continue
+        prio = node.props.get("priority.session")
+        key = (node.name.startswith("alsa_output.pci-"), prio if isinstance(prio, int) else 0, -node.id)
+        if best is None or key > best[0]:
+            best = (key, node.id, node.name)
+    return None if best is None else (best[1], best[2])
+
+
+def _plan_default(plan: Plan, graph: PwGraph | None) -> None:
+    if (
+        graph is None
+        or not graph.default_sink
+        or not graph.default_sink.startswith(("raop_sink.", "airplay."))
+    ):
+        return
+    if not any(a.kind in ("unload_module", "remove_unit") for a in plan.actions):
+        return
+    local = local_output(graph)
+    if local is None:
+        return
+    plan.actions.append(
+        Action(
+            "set_default",
+            "live",
+            "default_to_local",
+            entries=(graph.default_sink, local[1]),
+            object_id=local[0],
+        )
+    )
 
 
 # ---------------------------------------------------------------- Sicherung
@@ -701,12 +977,15 @@ def _announce(plan: Plan, backup: Backup, on_backup: BackupCallback | None) -> N
 def _busy_check(ctx: SystemContext, plan: Plan) -> None:
     """Unmittelbar vor dem ersten Eingriff erneut prüfen, ob Ton über einen zu stoppenden Dienst läuft."""
     units = [a for a in plan.actions if a.kind == "remove_unit" and a.unit is not None]
-    if not units:
+    unloads = [a for a in plan.actions if a.kind == "unload_module"]
+    if not units and not unloads:
         return
     graph = read_graph(ctx)
     for a in units:
         assert a.unit is not None
         a.streaming = None if graph is None else streaming_outputs(graph, ctx.proc, a.unit)
+    for i, a in enumerate(unloads):
+        a.streaming = None if graph is None else (tuple(live_raop_outputs(graph)) if i == 0 else ())
     if plan.busy_streaming and not plan.force:
         names = [n for a in units for n in (a.streaming or ()) if a.busy] or [
             a.unit or "?" for a in units if a.busy
@@ -718,6 +997,77 @@ def _busy_check(ctx: SystemContext, plan: Plan) -> None:
             ).format(outputs=", ".join(names)),
             outputs=", ".join(names),
         )
+
+
+def _soft(plan: Plan, a: Action, fn: Callable[[], None]) -> None:
+    """Schritt, dessen Fehlschlag den Rest nicht aufhält (Fehler steht trotzdem im Bericht)."""
+    plan.current = a
+    try:
+        fn()
+        a.status = "done"
+    except (PwairplayError, OSError) as exc:
+        _fail(plan, a, exc)
+    plan.current = None
+
+
+def _pre_step(ctx: SystemContext, a: Action) -> None:
+    if a.kind == "set_default" and a.object_id is not None:
+        _check(_run(ctx, ["wpctl", "set-default", str(a.object_id)], 5.0), "wpctl set-default")
+    elif a.kind == "stop_tray":
+        _stop_tray(ctx, a)
+
+
+def _stop_tray(ctx: SystemContext, a: Action) -> None:
+    """Tray beenden: GAction ``quit`` (sauber), dann die flüchtige Unit stoppen. Nie per Name/PID."""
+    before = a.before or {}
+    if before.get("bus") == "yes":
+        _try_run(
+            ctx,
+            ["busctl", "--user", "call", APP_ID, TRAY_OBJECT_PATH, "org.gtk.Actions", "Activate", "sava{sv}",
+             "quit", "0", "0"],
+        )  # fmt: skip
+    if before.get("active") in _ACTIVE_STATES:
+        _check(_systemctl(ctx, "stop", TRAY_UNIT), f"systemctl --user stop {TRAY_UNIT}")
+
+
+def _unload(ctx: SystemContext, a: Action) -> None:
+    """Ein RAOP-Modul entladen – unmittelbar vorher prüfen, dass die ID noch genau dieses Modul ist (ADR-0006)."""
+    oid, name = a.object_id, a.module_name
+    if oid is None or name is None:
+        raise UninstallError(_("Modul ohne ID"))
+    if a.reason == "live_pw_module":
+        if name not in RAOP_PW_MODULES:
+            raise UninstallError(_("{name} ist kein AirPlay-Modul").format(name=name))
+        graph = read_graph(ctx)
+        if graph is None:
+            raise UninstallError(_("pw-dump nicht lesbar, Modul {id} wird nicht angefasst").format(id=oid))
+        mod = graph.modules.get(oid)
+        if mod is None:
+            a.entries = (*a.entries, _("schon weg (mit raop-discover entladen)"))
+            return
+        if mod.name != name or graph.main_pid is None:
+            raise UninstallError(
+                _("ID {id} ist nicht mehr {name} im Haupt-PipeWire, nichts entladen").format(
+                    id=oid, name=name
+                )
+            )
+        grant = RaopUnloadGrant(pw_modules=frozenset({oid}))
+        argv = ["pw-cli", "destroy", str(oid)]
+    else:
+        if name not in RAOP_PULSE_MODULES:
+            raise UninstallError(_("{name} ist kein AirPlay-Modul").format(name=name))
+        current = pulse_modules(ctx)
+        if current is None:
+            raise UninstallError(_("pactl nicht lesbar, Modul {id} wird nicht angefasst").format(id=oid))
+        if (oid, name) not in current:
+            a.entries = (*a.entries, _("schon weg"))
+            return
+        grant = RaopUnloadGrant(pulse_modules=frozenset({oid}))
+        argv = ["pactl", "unload-module", str(oid)]
+    res = run_sync(
+        ctx.runner.run(argv, timeout=UNLOAD_TIMEOUT_S, grant=grant), ctx.loop, timeout=UNLOAD_TIMEOUT_S + 5
+    )
+    _check(res, " ".join(argv))
 
 
 def _execute_uninstall(ctx: SystemContext, plan: Plan, on_backup: BackupCallback | None) -> None:
@@ -740,7 +1090,12 @@ def _execute_uninstall(ctx: SystemContext, plan: Plan, on_backup: BackupCallback
             backup.add_file(a.path, change="remove", category=a.category, reason=a.reason)
     _announce(plan, backup, on_backup)
 
-    # 2. Units: genau diese Namen stoppen und abschalten, dann Dateien/Links weg.
+    # 2. Standardausgang auf lokal, Tray beenden (beides nicht zwingend).
+    for a in plan.actions:
+        if a.kind in ("set_default", "stop_tray"):
+            _soft(plan, a, partial(_pre_step, ctx, a))
+
+    # 3. Units: genau diese Namen stoppen und abschalten, dann Dateien/Links weg; dann RAOP-Module entladen.
     try:
         for a in plan.actions:
             if a.kind != "remove_unit" or a.path is None or a.unit is None:
@@ -759,6 +1114,11 @@ def _execute_uninstall(ctx: SystemContext, plan: Plan, on_backup: BackupCallback
                 remove_entry(link)
             remove_entry(a.path)
             a.status = "done"
+        for a in plan.actions:
+            if a.kind == "unload_module":
+                plan.current = a
+                _unload(ctx, a)
+                a.status = "done"
         for a in plan.actions:
             if a.kind == "daemon_reload":
                 plan.current = a
@@ -1047,6 +1407,20 @@ def hints(plan: Plan) -> list[str]:
         )
     if plan.legacy_pending:
         out.append(legacy_pending_text(plan.linger))
+    if any(a.kind == "unload_module" for a in plan.actions):
+        out.append(
+            _(
+                "AirPlay-Module werden entladen, PipeWire, pipewire-pulse und WirePlumber laufen weiter. "
+                "--restore holt nur Dateien zurück; Module kommen mit dem nächsten Start bzw. airplayctl install."
+            )
+        )
+    if any(a.reason == "system_raop_conf" for a in plan.actions):
+        out.append(
+            _(
+                "Systemweit eingerichtete AirPlay-Module kommen beim nächsten Start wieder; die genannten Dateien "
+                "bitte selbst mit sudo entfernen bzw. bearbeiten."
+            )
+        )
     if any(a.kind == "stale_state" for a in plan.actions):
         out.append(
             _(
@@ -1150,6 +1524,24 @@ def _action_line(a: Action) -> list[str]:
         lines = [f"[{st}] systemctl --user {verb} {a.unit}"]
     elif a.kind == "daemon_reload":
         lines = [f"[{st}] systemctl --user daemon-reload"]
+    elif a.kind == "stop_tray":
+        lines = [
+            _("[{st}] Tray beenden ({why}, Unit {unit})").format(st=st, why=_reason(a.reason), unit=a.unit)
+        ]
+    elif a.kind == "set_default":
+        old, new = (*a.entries, "?", "?")[:2]
+        lines = [_("[{st}] Standardausgang {old} → {new}").format(st=st, old=old, new=new)]
+    elif a.kind == "unload_module":
+        lines = [
+            _("[{st}] entladen: {what}  ({why})").format(
+                st=st, what=" ".join(a.entries[:2]), why=_reason(a.reason)
+            )
+        ]
+        lines += [f"      {e}" for e in a.entries[2:]]
+        if a.streaming is None and a.busy:
+            lines.append("      " + _("Wiedergabe nicht prüfbar (pw-dump fehlt)"))
+        elif a.streaming:
+            lines.append("      " + _("spielt gerade: {list}").format(list=", ".join(a.streaming)))
     else:  # pragma: no cover - alle Arten oben
         lines = [f"[{st}] {a.kind} {path}"]
     if a.error:

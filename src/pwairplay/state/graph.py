@@ -56,6 +56,8 @@ class PwGraph:
     modules: Mapping[int, PwModule] = field(default_factory=dict)
     links: tuple[tuple[int, int], ...] = ()  # (output-node-id, input-node-id)
     default_sink: str | None = None
+    #: gemerkte Ziele je Stream aus den Metadaten ``default`` (Subjekt = Stream-ID → target.object/target.node)
+    stream_targets: Mapping[int, Mapping[str, str]] = field(default_factory=dict)
 
     def client_pid(self, client_id: int | None) -> int | None:
         """PID des Prozesses hinter dem Client, für die Zuordnung zu Dienst/cgroup.
@@ -131,6 +133,7 @@ def parse_graph(objects: Sequence[Mapping[str, Any]]) -> PwGraph:
     links: list[tuple[int, int]] = []
     version: str | None = None
     default_sink: str | None = None
+    targets: dict[int, dict[str, str]] = {}
     for o in objects:
         typ = o.get("type")
         oid = o.get("id")
@@ -141,9 +144,17 @@ def parse_graph(objects: Sequence[Mapping[str, Any]]) -> PwGraph:
             mprops = (o.get("props") or {}) if isinstance(o.get("props"), dict) else {}
             name = mprops.get("metadata.name")
             for m in o.get("metadata") or ():
-                if not isinstance(m, dict) or m.get("key") != "default.audio.sink":
+                if not isinstance(m, dict) or name not in (None, "default"):
                     continue
-                if name not in (None, "default"):
+                subject = m.get("subject")
+                if (
+                    m.get("key") in ("target.object", "target.node")
+                    and isinstance(subject, int)
+                    and subject > 0
+                ):
+                    targets.setdefault(subject, {})[str(m["key"])] = str(m.get("value"))
+                    continue
+                if m.get("key") != "default.audio.sink":
                     continue
                 val = m.get("value")
                 if isinstance(val, dict) and val.get("name"):
@@ -166,4 +177,4 @@ def parse_graph(objects: Sequence[Mapping[str, Any]]) -> PwGraph:
             out_id, in_id = info.get("output-node-id"), info.get("input-node-id")
             if isinstance(out_id, int) and isinstance(in_id, int):
                 links.append((out_id, in_id))
-    return PwGraph(version, nodes, clients, modules, tuple(links), default_sink)
+    return PwGraph(version, nodes, clients, modules, tuple(links), default_sink, targets)

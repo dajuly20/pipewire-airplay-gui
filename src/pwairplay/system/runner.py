@@ -15,7 +15,7 @@ gi.require_version("GLib", "2.0")
 from gi.repository import Gio, GLib  # noqa: E402
 
 from pwairplay.errors import CommandFailed, CommandMissing, CommandTimeout  # noqa: E402
-from pwairplay.system.command import BASE_ENV, CommandResult, validate_argv  # noqa: E402
+from pwairplay.system.command import BASE_ENV, CommandResult, RaopUnloadGrant, validate_argv  # noqa: E402
 from pwairplay.system.ops import Loop, Op  # noqa: E402
 
 
@@ -31,9 +31,15 @@ class GioRunner:
         self._loop = loop
 
     def run(
-        self, argv: Sequence[str], *, timeout: float, env: Mapping[str, str] | None = None
+        self,
+        argv: Sequence[str],
+        *,
+        timeout: float,
+        env: Mapping[str, str] | None = None,
+        grant: RaopUnloadGrant | None = None,
     ) -> Op[CommandResult]:
-        args = validate_argv(argv)
+        # Nur uninstall reicht ein RaopUnloadGrant durch (ADR-0006).
+        args = validate_argv(argv) if grant is None else validate_argv(argv, grant=grant)
         op: Op[CommandResult] = Op()
         launcher = Gio.SubprocessLauncher.new(
             Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE  # stdin = /dev/null

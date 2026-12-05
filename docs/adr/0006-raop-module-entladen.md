@@ -1,0 +1,44 @@
+# ADR-0006: RAOP-Module entladen ist kein Neustart (nur bei `uninstall`, nur geprüfte IDs)
+
+- **Status:** vorgeschlagen (gui-entwickler im Auftrag des Koordinators, 2026-12-05, Zusatzauftrag Julian)
+- **Bezug:** ADR-0005 (MUSS: nie pipewire, pipewire-pulse oder WirePlumber neu starten), ADR-0002 Abschnitt 5,
+  BACKLOG S2-9
+- **Ändert:** ADR-0005 Abschnitt 3 für `uninstall`: raop-discover im Haupt-PipeWire bleibt dort nicht mehr bis zum
+  nächsten Start geladen, sondern wird entladen. `install` (Übergang) bleibt wie in ADR-0005.
+
+## Kontext
+Julian: `airplayctl uninstall` soll **alle** AirPlay-Ausgänge sofort entfernen, auch solche, die auf anderem Weg
+eingerichtet wurden (Datei in `pipewire.conf.d`, `/etc`, `pactl load-module module-raop-discover`, paprefs). Ein
+Neustart des Haupt-PipeWire kommt nicht in Frage (ADR-0005). PipeWire und pipewire-pulse können ein einzelnes Modul
+zur Laufzeit entladen: `pw-cli destroy <modul-id>` (Registry-Objekt `PipeWire:Interface:Module`) bzw.
+`pactl unload-module <index>`. Dabei laufen alle Daemons weiter; nur die Ausgänge dieses Moduls verschwinden, und
+Programme darauf wechseln auf den Standardausgang.
+
+`guard_argv` sperrte `pw-cli destroy|d` und `pactl unload-module` bisher ganz, weil sie mit einer falschen ID
+Core, Clients, Nodes oder Protokoll-Module abräumen (Ton weg wie bei einem Neustart).
+
+## Entscheidung
+1. **Nur `services/uninstall.py`** entlädt Module, und nur Module mit genau diesen Namen:
+   `libpipewire-module-raop-discover`, `libpipewire-module-raop-sink` (Haupt-PipeWire, aus `pw-dump`) und
+   `module-raop-discover`, `module-raop-sink` (pipewire-pulse, aus `pactl list modules short`).
+2. **Unmittelbar vor jedem Entladen** wird neu gelesen: Die ID muss noch ein Modul mit genau dem erwarteten Namen
+   sein; im Haupt-PipeWire muss der Haupt-Daemon erkennbar sein (`core.daemon`). Sonst Fehler, nichts entladen.
+   raop-discover zuerst; seine raop-sink-Module verschwinden mit ihm und werden dann als „schon weg“ gemeldet.
+3. **Kapselung in `guard_argv`:** `pw-cli destroy <id>` und `pactl unload-module <index>` sind nur mit einem
+   `RaopUnloadGrant` erlaubt, das genau diese ID enthält, in genau dieser Form (drei Argumente, ID > 0). Erzeugt
+   wird es nur in `services/uninstall.py` (statischer Test). Alles andere bleibt gesperrt: andere IDs, Core 0,
+   Nodes, fremde Module, `pw-cli quit`, `pactl exit`, Aufrufe hinter `env`/Startern.
+4. **Vorher:** läuft Ton über einen Ausgang dieser Module → `BusyStreaming` (ohne `--force` Abbruch). Ist der
+   Standardausgang ein AirPlay-Ausgang, wird vorher der lokale Ausgang Standard (`wpctl set-default`).
+5. **Dateien:** Nutzer-Configs in `~/.config/pipewire/pipewire.conf.d/` und `pipewire-pulse.conf.d/`, die
+   RAOP-Module laden, werden gesichert und entfernt (`--restore` holt sie zurück). Systemweite Dateien
+   (`/etc/pipewire`, `/usr/share/pipewire`), die Haupt-Config des Nutzers und der paprefs-Schalter werden nur
+   gemeldet (kein sudo). `--restore` stellt keine Module wieder her; sie kommen mit dem nächsten Start bzw.
+   `airplayctl install`.
+
+## Folgen
+- `uninstall` hinterlässt keine laufenden AirPlay-Ausgänge mehr (außer systemweit eingerichtete nach dem nächsten
+  Start, darauf weist der Bericht hin).
+- Neue gesperrte/erlaubte Fälle in `tests/test_no_audio_restart.py`; Ablauf in `tests/test_uninstall.py`.
+- Live-Test mit Julian offen: nach `uninstall --yes` laufen pipewire, pipewire-pulse, WirePlumber mit denselben PIDs,
+  Chrome/Claude/Mikro haben Ton, keine `raop_sink.*`/`airplay.*` mehr in `wpctl status`.

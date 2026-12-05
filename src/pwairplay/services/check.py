@@ -100,6 +100,19 @@ def ufw_enabled(fs_root: Path) -> bool | None:
     return None if m is None else m.group(1).lower() == "yes"
 
 
+_GIR_DIRS = ("usr/lib/girepository-1.0", "usr/lib64/girepository-1.0", "usr/lib/*/girepository-1.0")
+
+
+def typelib(fs_root: Path, name: str) -> str | None:
+    """Pfad der typelib ``name`` (z. B. ``Gtk-3.0``) oder None – nur Dateien prüfen, gi wird nicht geladen."""
+    for pattern in _GIR_DIRS:
+        for d in sorted(fs_root.glob(pattern)):
+            f = d / f"{name}.typelib"
+            if f.is_file():
+                return str(f)
+    return None
+
+
 def run_check(
     ctx: SystemContext,
     *,
@@ -171,6 +184,36 @@ def run_check(
         except (ImportError, ValueError):
             spec = None
         add(CheckItem(f"py_{mod}", f"Python: {mod}", "ok" if spec is not None else "missing"))
+
+    # ---------------------------------------------------------- Tray (optional: airplayctl läuft auch ohne)
+    gtk = typelib(fs_root, "Gtk-3.0")
+    xapp = typelib(fs_root, "XApp-1.0")
+    ind = typelib(fs_root, "AyatanaAppIndicator3-0.1") or typelib(fs_root, "AppIndicator3-0.1")
+    for key, label, found, pkg in (
+        ("gir_gtk", _("Tray: GTK 3 (gir1.2-gtk-3.0)"), gtk, "gir1.2-gtk-3.0"),
+        ("gir_xapp", _("Tray A, Cinnamon: XApp (gir1.2-xapp-1.0)"), xapp, "gir1.2-xapp-1.0"),
+        (
+            "gir_indicator",
+            _("Tray B: AppIndicator (gir1.2-ayatanaappindicator3-0.1)"),
+            ind,
+            "gir1.2-ayatanaappindicator3-0.1",
+        ),
+    ):
+        add(
+            CheckItem(
+                key,
+                label,
+                "ok" if found else "warning",
+                found or _("fehlt (nur für den Tray)"),
+                required=False,
+            )
+        )
+        if not found:
+            rep.hints.append(
+                _(
+                    "Für den Tray fehlt {pkg} (z. B. sudo apt install {pkg}); airplayctl geht auch ohne."
+                ).format(pkg=pkg)
+            )
 
     info = unit_info(ctx)
     try:

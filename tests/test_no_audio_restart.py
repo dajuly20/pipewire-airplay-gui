@@ -818,3 +818,83 @@ def test_gio_runner_is_guarded() -> None:
             GioRunner(loop).run(["systemctl", "--user", "restart", "pipewire.service"], timeout=1)
     finally:
         loop.close()
+
+
+# ---------------------------------------------------------------- systemd-run (Positivliste, Review B1)
+
+SYSTEMD_RUN_FORBIDDEN = [
+    ["systemd-run", "--user", "-p", "Conflicts=pipewire.service", "true"],
+    ["systemd-run", "--user", "--property=PartOf=pipewire.service", "true"],
+    ["systemd-run", "--user", "-pBindsTo=wireplumber.service", "true"],
+    ["systemd-run", "--user", "--unit=pipewire.service", "true"],
+    ["systemd-run", "--user", "--unit", "pipewire.service", "true"],
+    ["systemd-run", "--user", "-u", "wireplumber", "true"],
+    ["systemd-run", "--user", "--uni=pipewire.service", "true"],
+    ["systemd-run", "--user", "--scope", "true"],
+    ["systemd-run", "--user", "--slice=pipewire.slice", "true"],
+    ["systemd-run", "--user", "--on-active=1", "true"],
+    ["systemd-run", "--user", "--timer-property=x=y", "true"],
+    ["systemd-run", "--user", "--service-type=oneshot", "true"],
+    ["systemd-run", "--user", "--wait", "true"],
+    ["systemd-run", "--user", "-qG", "true"],
+    ["systemd-run", "true"],
+    ["systemd-run", "--user"],
+    ["systemd-run", "--user", "--unit=pipewire-airplay-gui-tray", "pw-cli", "destroy", "0"],
+]
+SYSTEMD_RUN_ALLOWED = [
+    ["systemd-run", "--user", "--quiet", "--collect", "--unit=pipewire-airplay-gui-tray",
+     "--description=pipewire-airplay-gui-tray", "--setenv=DISPLAY=:0", "/home/x/.local/bin/pipewire-airplay-gui"],
+    ["systemd-run", "--user", "-q", "-G", "-u", "pipewire-airplay-gui-tray", "-E", "LANG=de_DE.UTF-8",
+     "pipewire-airplay-gui"],
+    ["systemd-run", "--user", "--", "pipewire-airplay-gui"],
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("argv", SYSTEMD_RUN_FORBIDDEN)
+def test_systemd_run_forbidden(argv: list[str]) -> None:
+    with pytest.raises(ForbiddenAudioAction):
+        guard_argv(argv)
+
+
+@pytest.mark.parametrize("argv", SYSTEMD_RUN_ALLOWED)
+def test_systemd_run_allowed(argv: list[str]) -> None:
+    guard_argv(argv)
+
+
+# ---------------------------------------------------------------- RAOP-Module entladen (ADR-0006)
+
+
+def test_unload_grant_only_for_granted_ids() -> None:
+    from pwairplay.system.command import RaopUnloadGrant
+
+    g = RaopUnloadGrant(pw_modules=frozenset({205}), pulse_modules=frozenset({536870913}))
+    guard_argv(["pw-cli", "destroy", "205"], grant=g)
+    guard_argv(["pw-cli", "d", "205"], grant=g)
+    guard_argv(["pactl", "unload-module", "536870913"], grant=g)
+    for argv in (
+        ["pw-cli", "destroy", "205"],  # ohne Grant
+        ["pw-cli", "destroy", "0"],  # Core
+        ["pw-cli", "destroy", "206"],  # fremdes Modul / Node
+        ["pw-cli", "destroy", "205", "206"],
+        ["pw-cli", "-r", "pipewire-0", "destroy", "205"],
+        ["pw-cli", "quit"],
+        ["pactl", "unload-module", "536870914"],  # anderes pipewire-pulse-Modul
+        ["pactl", "unload-module", "module-raop-discover"],  # nach Name: alle gleichnamigen
+        ["pactl", "exit"],
+        ["env", "pw-cli", "destroy", "205"],
+    ):
+        kwargs = {} if argv == ["pw-cli", "destroy", "205"] else {"grant": g}
+        with pytest.raises(ForbiddenAudioAction):
+            guard_argv(argv, **kwargs)  # type: ignore[arg-type]
+    with pytest.raises(ForbiddenAudioAction):
+        guard_argv(["pw-cli", "destroy", "0"], grant=RaopUnloadGrant(pw_modules=frozenset({0})))
+
+
+def test_unload_grant_created_only_in_uninstall() -> None:
+    found = []
+    for p in sorted(PKG.rglob("*.py")):
+        if p in (COMMAND, PKG / "services" / "uninstall.py"):
+            continue
+        if re.search(r"\bRaopUnloadGrant\s*\(", p.read_text(encoding="utf-8")):
+            found.append(rel(p))
+    assert found == []

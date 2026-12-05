@@ -18,9 +18,12 @@ zu Hause auf Cinnamon. Music Assistant ist nur ein Ziel, keine Integration.
 | `src/pwairplay/services/check.py` | `airplayctl check [--json]`: Voraussetzungen, Suchdienst, Altlast, Firewall – nur lesend |
 | `src/pwairplay/services/discover.py` | Discover-Config (`stream.rules`, `node.name = airplay.<id>`, `raop.ip` explizit, Startlautstärke 30 %, Deckel 100 %) und User-Unit `pipewire-airplay-gui-discover.service` |
 | `src/pwairplay/services/apply.py` | `airplayctl apply`: Config schreiben, nur den eigenen Suchdienst neu starten, prüfen, Rückfall; Übergangs-Config unter `/run/user/<uid>/pipewire-airplay-gui/` solange altes raop-discover im Haupt-PipeWire läuft |
-| `src/pwairplay/services/install.py` | `airplayctl install`: check → Altlast entfernen → Unit → enable → apply (Tray-Autostart folgt mit Phase 2) |
+| `src/pwairplay/services/install.py` | `airplayctl install`: check → Altlast entfernen → Unit → enable → apply → Tray-Autostart (`~/.config/autostart/io.github.dajuly20.PipewireAirplayGui.desktop`) → Tray sofort per `systemd-run --user` (Unit `pipewire-airplay-gui-tray`), wenn grafische Sitzung |
+| `src/pwairplay/monitor/tray.py` | Tray-Logik ohne gi: Zustand (pw-dump, Statusbericht, MPRIS, Unit), Menümodell, Trennen-/Auswahl-Plan, `TrayMonitor` |
+| `src/pwairplay/control/` | `audio.py` (wpctl set-default/set-volume --limit, pactl move-sink-input über `object.serial`), `mpris.py` (busctl, Zuordnung Stream↔Player) |
+| `src/pwairplay/gui/` | Tray `pipewire-airplay-gui`: `app.py` (Gtk.Application, einzige Instanz), `tray/` (A = XApp + Popup auf Cinnamon, B = AppIndicator, sonst Fenster; `PIPEWIRE_AIRPLAY_GUI_TRAY=a\|b\|window`), `popup.py`, `window.py` |
 | `src/pwairplay/services/program_state.py` | Programmzustand `state.json` (bekannte Ziele, `volume_initialized`) |
-| `src/pwairplay/services/uninstall.py` | `airplayctl uninstall`: Altlast + eigene Dateien entfernen, Sicherung, `--restore` |
+| `src/pwairplay/services/uninstall.py` | `airplayctl uninstall`: Tray beenden (GAction quit + `systemctl --user stop pipewire-airplay-gui-tray`), Standard auf lokal, **alle** RAOP-Module entladen (Haupt-PipeWire `pw-cli destroy <id>`, pipewire-pulse `pactl unload-module <index>`, nur mit `RaopUnloadGrant`, ID vorher neu geprüft, ADR-0006), Altlast + Nutzer-Configs + eigene Dateien entfernen (Sicherung, `--restore`); systemweite Configs nur melden |
 | `README.md`, `INSTALL.md` | Nutzer-Doku; die alte Übergangslösung `setup-airplay.sh` liegt in BashScripts, nicht hier |
 | `docs/linux-audio-stapel.html` | Erklärseite Linux-Audio (Artifact) |
 | `src/`, `tests/`, `packaging/`, `pyproject.toml` | Code (Python-Paket `pwairplay`, Tests, Paketierung) |
@@ -46,6 +49,9 @@ Mockups: Design-Canvas https://claude.ai/artifact/S1kncVRcULN2PaS4nbGMHT (Seite 
 ## Harte Regeln (für alle, auch Subagents)
 - **Nie** Haupt-PipeWire, WirePlumber oder pipewire-pulse neu starten (trennt Chrome/Claude vom Ton, ReSpeaker hängt
   danach). Ist es doch nötig: Julian vorher fragen und hinterher Chrome/Claude neu starten lassen.
+- Module im Haupt-PipeWire/pipewire-pulse entladen (`pw-cli destroy`, `pactl unload-module`) ist kein Neustart, aber
+  nur `airplayctl uninstall` darf es: nur RAOP-Module, nur unmittelbar vorher geprüfte IDs, nur mit `RaopUnloadGrant`
+  (ADR-0006). Live nur mit Julian.
 - **Nie** Prozesse per Namensmuster beenden. Ein breites `pgrep -f` traf hier schon den Audio-Dienst der Claude-App.
 - Kein sudo direkt; dafür die tmux-Pane-Bridge (siehe `~/BashScripts/CLAUDE.md`).
 - Live-Tests mit Ton (Hörtest, Trennen, Dienst-Neustart während Wiedergabe) nur mit Julian; vorher fragen, ob gerade

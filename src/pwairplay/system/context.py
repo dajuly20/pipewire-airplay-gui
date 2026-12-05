@@ -44,13 +44,17 @@ class SystemContext:
     env: Mapping[str, str] = field(default_factory=lambda: dict(os.environ))
 
     @classmethod
-    def live(cls) -> SystemContext:
-        """Echter Kontext für die CLI: eigener GLib-Kontext, GioRunner, AvahiDBus. Braucht python3-gi."""
+    def live(cls, *, main_loop: bool = False) -> SystemContext:
+        """Echter Kontext: GioRunner, AvahiDBus. Braucht python3-gi.
+
+        CLI (Standard): eigener GLib-Kontext, ``run_sync`` dreht ihn. Tray (``main_loop=True``): Hauptkontext,
+        Rückrufe kommen im GTK-Hauptloop an; dort nie ``run_sync`` benutzen, sondern ``Op.add_done``.
+        """
         from pwairplay.system.avahi import AvahiDBus
         from pwairplay.system.gloop import GLibLoop
         from pwairplay.system.runner import GioRunner
 
-        loop = GLibLoop.private()
+        loop = GLibLoop.default() if main_loop else GLibLoop.private()
         return cls(
             runner=GioRunner(loop),
             avahi=AvahiDBus(loop),

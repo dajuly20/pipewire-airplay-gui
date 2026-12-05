@@ -52,7 +52,12 @@ class CommandResult:
 
 class Runner(Protocol):
     def run(
-        self, argv: Sequence[str], *, timeout: float, env: Mapping[str, str] | None = None
+        self,
+        argv: Sequence[str],
+        *,
+        timeout: float,
+        env: Mapping[str, str] | None = None,
+        grant: RaopUnloadGrant | None = None,
     ) -> Op[CommandResult]: ...
 
 
@@ -330,6 +335,79 @@ class AudioRestartPermit:
     reason: str
 
 
+@dataclass(frozen=True, slots=True)
+class RaopUnloadGrant:
+    """Erlaubnis, **genau diese** RAOP-Module zu entladen (``airplayctl uninstall``, ADR-0006).
+
+    ``pw_modules``: IDs von Modul-Objekten im Haupt-PipeWire (``pw-cli destroy <id>``), ``pulse_modules``:
+    Modul-Indizes in pipewire-pulse (``pactl unload-module <index>``). Erzeugt nur
+    ``pwairplay/services/uninstall.py``, nachdem es unmittelbar vorher geprüft hat, dass die ID ein Modul mit
+    RAOP-Namen ist (statischer Test in ``tests/test_no_audio_restart.py``). Alles andere bleibt gesperrt:
+    andere IDs, Core/Client/Node-Objekte, ``pw-cli quit``, ``pactl exit`` …. Ein Modul zu entladen ist kein
+    Neustart: pipewire, pipewire-pulse und WirePlumber laufen weiter.
+    """
+
+    pw_modules: frozenset[int] = frozenset()
+    pulse_modules: frozenset[int] = frozenset()
+
+
+def _granted(args: Sequence[str], prog: str, grant: RaopUnloadGrant | None) -> bool:
+    if grant is None or len(args) != 3 or not args[2].isdigit() or int(args[2]) <= 0:
+        return False
+    if prog == "pw-cli" and args[1] in ("destroy", "d"):
+        return int(args[2]) in grant.pw_modules
+    if prog == "pactl" and args[1] == "unload-module":
+        return int(args[2]) in grant.pulse_modules
+    return False
+
+
+#: systemd-run: nur diese Optionen (genaue Schreibweise, keine Abkürzungen, keine gebündelten Kurzoptionen).
+_SYSTEMD_RUN_FLAGS = frozenset({"--user", "-q", "--quiet", "-G", "--collect"})
+_SYSTEMD_RUN_WITH_VALUE = frozenset({"-E", "--setenv", "--description", "--unit", "-u"})
+
+
+def _check_systemd_run(args: Sequence[str]) -> str | None:
+    """Positivliste für ``systemd-run`` (sonst Hintertür: ``-p Conflicts=pipewire.service``, ``--scope`` …).
+
+    Erlaubt: ``--user``, ``-q``/``--quiet``, ``-G``/``--collect``, ``-E``/``--setenv``, ``--description``,
+    ``--unit``/``-u`` nur mit einer Unit der Positivliste (:func:`is_allowed_unit`). Danach der Befehl, der
+    selbst wieder geprüft wird. Alles andere (``-p``/``--property``, ``--scope``, ``--slice``, ``--on-*``,
+    ``--service-type``, ``--wait`` …) ist gesperrt.
+    """
+    rest = list(args[1:])
+    i = 0
+    user = False
+    while i < len(rest):
+        a = rest[i]
+        if a == "--":
+            i += 1
+            break
+        if not a.startswith("-") or a == "-":
+            break
+        name, eq, value = a.partition("=") if a.startswith("--") else (a, "", "")
+        if a in _SYSTEMD_RUN_FLAGS:
+            user = user or a == "--user"
+            i += 1
+            continue
+        if name in _SYSTEMD_RUN_WITH_VALUE:
+            if not eq:
+                if i + 1 >= len(rest):
+                    return f"systemd-run {name} (ohne Wert)"
+                value = rest[i + 1]
+                i += 2
+            else:
+                i += 1
+            if name in ("--unit", "-u") and not is_allowed_unit(value):
+                return f"systemd-run --unit={value}"
+            continue
+        return f"systemd-run {name}"
+    if not user:
+        return "systemd-run ohne --user"
+    if i >= len(rest):
+        return "systemd-run ohne Befehl"
+    return None
+
+
 def _basename(token: str) -> str:
     return posixpath.basename(token)
 
@@ -504,11 +582,15 @@ def _check_dbus(prog: str, args: Sequence[str]) -> str | None:
     return None if ok else f"{prog} {SYSTEMD_BUS_NAME}"
 
 
-def _check_one(args: Sequence[str], permit: AudioRestartPermit | None) -> str | None:
+def _check_one(
+    args: Sequence[str], permit: AudioRestartPermit | None, grant: RaopUnloadGrant | None = None
+) -> str | None:
     prog = _basename(args[0])
     if prog == "env":
         inner = _strip_env(args)
         return _check_one(inner, permit) if inner else None
+    if prog == "systemd-run":
+        return _check_systemd_run(args)
     if prog == "systemctl":
         return _check_systemctl(args, permit)
     if prog in _SIGNAL_PROGRAMS:
@@ -520,6 +602,8 @@ def _check_one(args: Sequence[str], permit: AudioRestartPermit | None) -> str | 
         _o, _p = _parse_options(args[1:], frozenset("rn"), frozenset({"--remote", "--name"}))
         return "pw-metadata -d" if any(o in ("-d", "--delete") for o, _v in _o) else None
     sub = _FORBIDDEN_SUBCOMMANDS.get(prog)
+    if sub is not None and _granted(args, prog, grant):
+        return None
     if sub is not None:
         hit = [w for w in args[1:] if w and not w.startswith("-") and w in sub]
         return f"{prog} {hit[0]}" if hit else None
@@ -558,7 +642,12 @@ def _pieces(argv: Sequence[str]) -> list[list[str]]:
     return pieces
 
 
-def guard_argv(argv: Sequence[str], *, permit: AudioRestartPermit | None = None) -> None:
+def guard_argv(
+    argv: Sequence[str],
+    *,
+    permit: AudioRestartPermit | None = None,
+    grant: RaopUnloadGrant | None = None,
+) -> None:
     """:class:`ForbiddenAudioAction`, wenn ``argv`` den Audio-Stapel anhalten, neu laden oder beenden könnte.
 
     Geprüft wird jede Stelle in ``argv``, an der ein bekanntes Programm steht (also auch hinter ``env``,
@@ -573,7 +662,7 @@ def guard_argv(argv: Sequence[str], *, permit: AudioRestartPermit | None = None)
             if hit is not None:
                 break
             if token:
-                hit = _check_one(piece[i:], permit)
+                hit = _check_one(piece[i:], permit, grant)
         if hit is not None:
             raise ForbiddenAudioAction(
                 f"gesperrt (ADR-0005, Ton und Mikro dürfen nie wegbrechen): {hit}",
@@ -582,7 +671,12 @@ def guard_argv(argv: Sequence[str], *, permit: AudioRestartPermit | None = None)
             )
 
 
-def validate_argv(argv: Sequence[str], *, permit: AudioRestartPermit | None = None) -> tuple[str, ...]:
+def validate_argv(
+    argv: Sequence[str],
+    *,
+    permit: AudioRestartPermit | None = None,
+    grant: RaopUnloadGrant | None = None,
+) -> tuple[str, ...]:
     """Argumentliste prüfen: nicht leer, nur Strings, kein einzelner String statt Liste, nichts gegen den
     Audio-Stapel (:func:`guard_argv`)."""
     if isinstance(argv, (str, bytes)):
@@ -595,5 +689,5 @@ def validate_argv(argv: Sequence[str], *, permit: AudioRestartPermit | None = No
             raise TypeError(f"argv enthält {type(a).__name__} statt str")
         if "\x00" in a:
             raise ValueError("argv enthält NUL")
-    guard_argv(out, permit=permit)
+    guard_argv(out, permit=permit, grant=grant)
     return out

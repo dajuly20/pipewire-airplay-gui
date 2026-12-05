@@ -4,8 +4,9 @@
 
 > **Stand: Entwicklungsversion 0.1.0.dev0.** Heute gibt es die Kommandozeile `airplayctl` mit `check`, `install`,
 > `apply`, `status` und `uninstall`: Sie richtet den eigenen Suchdienst ein, und die AirPlay-Lautsprecher erscheinen
-> als Ausgänge. Tray, Fenster und Pakete fehlen noch; was dazu in dieser README steht, ist geplant und kann sich bis
-> zur ersten Version ändern. Ein Hörtest mit dem neuen Suchdienst steht noch aus.
+> als Ausgänge. Dazu gibt es einen ersten **Tray** (`pipewire-airplay-gui`, Probestand). Das große Fenster und die
+> Pakete fehlen noch; was dazu in dieser README steht, ist geplant und kann sich bis zur ersten Version ändern. Ein
+> Hörtest mit dem neuen Suchdienst steht noch aus.
 
 pipewire-airplay-gui macht AirPlay-Lautsprecher im Netz unter Linux zu ganz normalen Ausgängen, die man wie den
 eingebauten Lautsprecher auswählen kann. Dazu gehören ein Symbol im Tray (`pipewire-airplay-gui`) und ein Befehl für
@@ -22,9 +23,12 @@ Schon heute (Kommandozeile `airplayctl`):
 - Zeigen, welches Programm gerade auf welchem Lautsprecher spielt (`airplayctl status`).
 - Prüfen, einrichten und wieder entfernen, ohne PipeWire neu zu starten (`check`, `install`, `uninstall`).
 
-Geplant (Tray und Fenster, Phase 2):
-- Programme auf einen anderen Lautsprecher umstellen.
-- Play/Pause, Trennen und Lautstärke direkt im Tray.
+Schon heute im Tray (`pipewire-airplay-gui`, Probestand, siehe [Tray](#tray)):
+- Zeigen, was gerade wohin spielt; Lautsprecher wählen (wird Standardausgang).
+- Play/Pause, Trennen und Lautstärke (höchstens 100 %) direkt im Tray.
+
+Geplant (Fenster, Phase 2):
+- Programme einzeln auf einen anderen Lautsprecher umstellen.
 - Typische Pannen („kein Ton“) mit einem Knopf beheben.
 - Eigene Ziele von Hand eintragen, Geräte ausblenden oder umbenennen.
 
@@ -48,19 +52,22 @@ Geplant (Tray und Fenster, Phase 2):
 - Rechner und Lautsprecher im selben Netz.
 
 Ob alles da ist, prüft `airplayctl check` (und `airplayctl install` vor dem Einrichten). Ohne Oberfläche läuft
-`airplayctl` auch allein, zum Beispiel per SSH. Das Tray-Symbol braucht erst Phase 2 einen passenden Desktop.
+`airplayctl` auch allein, zum Beispiel per SSH. Für das Tray-Symbol braucht es zusätzlich `gir1.2-gtk-3.0` und je
+nach Desktop `gir1.2-xapp-1.0` (Cinnamon) bzw. `gir1.2-ayatanaappindicator3-0.1` (übrige); `airplayctl check` meldet,
+was fehlt. Ohne Tray-Bereich öffnet sich ein Fenster.
 
 ## Jetzt installieren (Entwicklungsstand)
 
 So installierst du den heutigen Stand. `make install` richtet alles ein und **startet den Suchdienst sofort**: Die
 AirPlay-Lautsprecher erscheinen als Ausgänge, ohne Ab- und Anmelden. Danach startet der Suchdienst bei jeder
-Anmeldung von selbst. Tray und Fenster fehlen noch (Phase 2).
+Anmeldung von selbst. Der Tray startet ebenfalls sofort (wenn eine grafische Sitzung da ist) und bei jeder
+Anmeldung (Autostart). Das große Fenster fehlt noch (Phase 2).
 Es wird nur für deinen Benutzer installiert, nichts systemweit, und PipeWire wird nie neu gestartet.
 
 **1. Voraussetzungen** (Linux Mint 22 / Ubuntu 24.04; meist schon vorhanden):
 
 ```bash
-sudo apt install git make pipx python3-gi python3-yaml gir1.2-glib-2.0 avahi-daemon pulseaudio-utils pipewire-bin libpipewire-0.3-modules
+sudo apt install git make pipx python3-gi python3-yaml gir1.2-glib-2.0 gir1.2-gtk-3.0 gir1.2-xapp-1.0 gir1.2-ayatanaappindicator3-0.1 avahi-daemon pulseaudio-utils pipewire-bin libpipewire-0.3-modules
 ```
 
 **2. Klonen und in den Ordner wechseln:**
@@ -246,16 +253,20 @@ Was es mit `--yes` tut:
    Namens bleibt stehen, dann bricht es ab.
 4. **Einschalten:** `systemctl --user enable` nur für diesen Dienst. Er startet danach bei jeder Anmeldung selbst.
 5. **Starten** über `airplayctl apply` (siehe unten) und prüfen, ob die Ausgänge da sind.
+6. **Tray-Autostart** `~/.config/autostart/io.github.dajuly20.PipewireAirplayGui.desktop` schreiben. Hast du den
+   Autostart in den Startprogrammen abgeschaltet, bleibt das so (nur Hinweis); eine ältere eigene Fassung wird vorher
+   gesichert.
+7. **Tray sofort starten** (nur mit grafischer Sitzung, `systemd-run --user`, Unit `pipewire-airplay-gui-tray`).
+   Läuft er schon, kommt nur der Hinweis „Tray läuft schon – zum Aktualisieren neu starten“.
 
 Erwartete Ausgabe des Probelaufs (Ende):
 
 ```
-Hinweis: Tray-Autostart folgt mit Phase 2 (Tray-Programm gibt es noch nicht); der Suchdienst startet von selbst.
+Tray-Autostart ~/.config/autostart/io.github.dajuly20.PipewireAirplayGui.desktop: wird geschrieben
 Probelauf: nichts geändert. Ausführen mit: airplayctl install --yes
 ```
 
-Noch nicht dabei (geplant): Distribution erkennen und fehlende Systempakete nach Rückfrage installieren, Autostart
-für das Tray-Symbol.
+Noch nicht dabei (geplant): Distribution erkennen und fehlende Systempakete nach Rückfrage installieren.
 
 `--force`: auch ausführen, wenn gerade Ton über einen betroffenen Dienst läuft (der bricht dann kurz ab).
 
@@ -289,9 +300,23 @@ Probelauf (nichts geändert, mit --yes ausführen):
 
 ### Entfernen mit `airplayctl uninstall`
 
-Entfernt die alte Einrichtung aus `setup-airplay.sh` (`raop-discover.conf`, `raop-music-assistant.service`,
-`raop-music-assistant.conf`) und die eigenen Dateien (Suchdienst, Autostart, erzeugte Discover-Config). Dateien
-gleichen Namens mit fremdem Inhalt bleiben stehen. Die eigene `config.yaml` bleibt ebenfalls.
+Beendet den Tray und entfernt **alle AirPlay-Ausgänge**, auch solche, die auf anderem Weg eingerichtet wurden – sofort,
+ohne PipeWire neu zu starten:
+- Tray beenden (sauber über seine Aktion `quit`, dann `systemctl --user stop pipewire-airplay-gui-tray`).
+- Ist der Standardausgang ein AirPlay-Ausgang, wird vorher der lokale Ausgang Standard.
+- AirPlay-Module, die im Haupt-PipeWire (`libpipewire-module-raop-discover`/`-raop-sink`) oder in pipewire-pulse
+  (`module-raop-discover`/`-raop-sink`) laufen, werden **entladen** (`pw-cli destroy <id>` bzw.
+  `pactl unload-module <index>`). Nur diese Module, jede ID wird unmittelbar vorher erneut geprüft (ADR-0006).
+- Alte Einrichtung aus `setup-airplay.sh` (`raop-discover.conf`, `raop-music-assistant.service`,
+  `raop-music-assistant.conf`), Nutzer-Configs in `~/.config/pipewire/pipewire.conf.d/` und
+  `pipewire-pulse.conf.d/`, die AirPlay-Module laden, und die eigenen Dateien (Suchdienst, Autostart, erzeugte
+  Discover-Config) – alles mit Sicherung.
+- **Nur gemeldet, nicht angefasst:** systemweite Configs (`/etc/pipewire`, `/usr/share/pipewire`; kommen beim
+  nächsten Start wieder, entfernen mit `sudo`), die eigene Haupt-Config `~/.config/pipewire/pipewire.conf`, der
+  paprefs-Schalter.
+
+Dateien gleichen Namens mit fremdem Inhalt bleiben stehen. Die eigene `config.yaml` bleibt ebenfalls. Der Probelauf
+listet jedes Modul und jede Datei mit Herkunft.
 
 ```bash
 airplayctl uninstall                                   # Probelauf: zeigt alles, ändert nichts
@@ -304,28 +329,38 @@ airplayctl uninstall --restore ~/.local/state/pipewire-airplay-gui/backup/<zeit>
   `manifest.json` (Pfad, sha256, Art der Änderung, Unit-Zustand vorher). `--restore` schreibt genau das bitgenau
   zurück und schaltet Units wieder ein, die vorher eingeschaltet waren.
 - PipeWire, pipewire-pulse und WirePlumber werden nie neu gestartet (ADR-0005, Ton und Mikro bleiben
-  ungestört). raop-discover im Haupt-PipeWire läuft deshalb bis zum nächsten Neustart des Rechners weiter (mit
-  Linger; ohne Linger bis zur nächsten Anmeldung). Die Option `--restart-pipewire` gibt es nicht mehr.
+  ungestört); ein Modul zu entladen ist kein Neustart (ADR-0006). Ist PipeWire nicht lesbar, bleibt raop-discover
+  bis zum nächsten Start geladen (Hinweis). Die Option `--restart-pipewire` gibt es nicht mehr.
+- `--restore` holt nur Dateien zurück; die Module kommen mit dem nächsten Start bzw. `airplayctl install`.
 - Tote RAOP-Einträge von WirePlumber (`default-nodes`, `restore-stream`) werden nur angezeigt, nie geändert; sie
   sind harmlos. Alte Sicherungen mit WirePlumber-Dateien: diese Einträge überspringt `--restore`.
-- Läuft gerade Ton über den alten Dienst, bricht `--yes` ohne `--force` ab, bevor sich etwas ändert.
+- Läuft gerade Ton über den alten Dienst oder einen AirPlay-Ausgang der zu entladenden Module, bricht `--yes` ohne
+  `--force` ab, bevor sich etwas ändert.
 - `--json` liefert einen Bericht mit stabilen Feldern (beschrieben in `pwairplay/services/uninstall.py`).
 
 ## Bedienung
 
 > **Kommandozeile: verfügbar.** `check`, `install`, `apply`, `status` und `uninstall` gibt es schon.
-> **Tray: geplant** (Phase 2).
+> **Tray: Probestand** (erste Version, Live-Test läuft). Das große Fenster fehlt noch.
 
-### Tray (geplant)
-- **Symbol:** grau = nichts aktiv, türkis = es spielt auf einen Lautsprecher, orange = ein Ziel ist nicht
-  erreichbar.
-- **Ziel wählen:** Symbol anklicken, Lautsprecher aus der Liste wählen. Der Ton geht ab sofort dorthin.
+### Tray
+Start: `pipewire-airplay-gui` (startet nach `airplayctl install` von selbst; ein zweiter Aufruf zeigt das
+Statusfenster). Auf Cinnamon öffnet ein Linksklick ein kleines Popup, ein Rechtsklick das Menü; anderswo zeigt der
+Klick das Menü. Ohne Tray-Bereich öffnet sich ein Fenster.
+- **Symbol:** Form und Farbe zeigen den Zustand: grauer Lautsprecher = nichts aktiv, türkis mit Wellen = es spielt,
+  türkis mit Balken = Pause, orange mit × = Ziel nicht erreichbar oder Suchdienst aus, rot mit ! = Fehler.
+- **Jetzt läuft:** Titel (wenn das Programm ihn meldet), Programm und Lautsprecher.
+- **Ausgang wählen:** Lautsprecher (oder „Laptop (lokal)“) aus der Liste wählen; er wird Standardausgang. Programme,
+  die sich ein eigenes Ziel gemerkt hatten, werden freigegeben und folgen mit.
 - **Play/Pause:** pausiert das Programm, das gerade auf diesen Lautsprecher spielt. Ist nicht eindeutig, welches
   Programm das ist (zum Beispiel zwei Browser-Tabs), ist der Knopf ausgegraut.
-- **Trennen:** beendet die Verbindung zum Lautsprecher sicher. Der Ton springt dabei nicht laut auf den Laptop.
-  Mittelklick auf das Symbol trennt ebenfalls.
-- **Lautstärke:** Regler im Menü oder Mausrad über dem Symbol (wo der Desktop das kann).
-- **Fenster öffnen:** zeigt Ziele, Programme, Regeln und eine Diagnose.
+- **Trennen:** pausiert das Programm und schiebt seinen Ton auf den Laptop; ist der Player nicht eindeutig, wird der
+  Ton dort stumm geschaltet, damit nichts laut aus dem Laptop kommt. Der Standardausgang bleibt. Mittelklick trennt
+  **nicht** (auf Cinnamon heißt Mittelklick „stumm“).
+- **Lautstärke:** Regler im Popup oder Mausrad über dem Symbol, nur für AirPlay-Ziele, höchstens 100 %.
+- **Neu einlesen** (`airplayctl apply --yes`, nur der eigene Suchdienst), **Status anzeigen …**, **Beenden**.
+- Geplant: **Fenster öffnen** (Ziele, Programme, Regeln, Diagnose) und **Kein Ton? Reparieren**.
+- Variante erzwingen (Fehlersuche): `PIPEWIRE_AIRPLAY_GUI_TRAY=a|b|window pipewire-airplay-gui`.
 
 Verschwindet ein Lautsprecher, während er spielt, pausiert pipewire-airplay-gui die Wiedergabe. Der Ton kommt dann
 nicht plötzlich aus dem Laptop.
@@ -413,8 +448,9 @@ airplayctl install --yes
 airplayctl uninstall --yes
 ```
 
-`uninstall` entfernt die alte Einrichtung und, was pipewire-airplay-gui selbst angelegt hat (Suchdienst, erzeugte
-Config). Systempakete und eigene Einstellungen in `~/.config/pipewire-airplay-gui/` bleiben.
+`uninstall` beendet den Tray, entlädt alle AirPlay-Module (ohne PipeWire-Neustart) und entfernt die alte
+Einrichtung und, was pipewire-airplay-gui selbst angelegt hat (Suchdienst, Autostart, erzeugte Config).
+Systempakete, systemweite Configs und eigene Einstellungen in `~/.config/pipewire-airplay-gui/` bleiben.
 
 ## Wenn es hakt
 

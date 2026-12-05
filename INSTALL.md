@@ -2,9 +2,9 @@
 
 Es gibt zwei Stände:
 
-- **[A] Jetzt:** klonen, `make install` (prüft, entfernt Altlasten, installiert). Kann bisher anzeigen und
-  Altlasten entfernen.
-- **[B] Wenn es fertig ist:** ein normales Paket plus `airplayctl install`, Tray und Fenster.
+- **[A] Jetzt:** klonen, `make install` (prüft, entfernt Altlasten, installiert, richtet den Suchdienst ein und
+  startet ihn). Die AirPlay-Lautsprecher erscheinen als Ausgänge; Bedienung über `airplayctl`.
+- **[B] Wenn es fertig ist:** zusätzlich Tray und Fenster sowie normale Pakete (PPA, AUR, COPR, Flathub, Snap).
 
 Voraussetzung in beiden Fällen: Linux mit **PipeWire ab 1.0** und **Avahi**. Prüfen:
 
@@ -18,9 +18,11 @@ Erwartet: `PulseAudio (on PipeWire 1.x.y)`.
 
 ## A) Jetzt (Stand 05.12.2026)
 
-Der heutige Stand kann AirPlay-Lautsprecher **anzeigen** (`airplayctl status`) und eine **alte Einrichtung
-entfernen** (`airplayctl uninstall`). Der neue Suchdienst, der die Lautsprecher als Ausgänge anlegt, kommt mit
-Phase 1. PipeWire wird bei keinem dieser Schritte neu gestartet, Ton und Mikro laufen weiter.
+Der heutige Stand richtet den eigenen **Suchdienst** ein und startet ihn sofort: Die AirPlay-Lautsprecher erscheinen
+als Ausgänge (Namen `airplay.<id>`, kaputte Adressen repariert, Start mit 30 % Lautstärke). Er startet danach bei
+jeder Anmeldung von selbst. Dazu gibt es `airplayctl check`, `status`, `apply`, `install` und `uninstall`.
+Tray und Fenster fehlen noch. PipeWire wird bei keinem dieser Schritte neu gestartet, Ton und Mikro laufen weiter.
+Ein Hörtest über den neuen Suchdienst steht noch aus.
 
 ### A1. Klonen und `make install`
 
@@ -44,14 +46,16 @@ make install
 ```
 
 `make install` macht nacheinander:
-1. **Prüfen** (`make check`): PipeWire läuft, AirPlay-Modul, Avahi, `pactl`, `pw-dump`, `pipx`, Python-Pakete.
-   Fehlt etwas, bricht es ab und zeigt den passenden `apt`-Befehl.
+1. **Prüfen** (`make check`, ruft auch `airplayctl check` auf): PipeWire läuft, AirPlay-Module, Avahi, `pactl`,
+   `pw-dump`, `wpctl`, `pipx`, Python-Pakete, systemd-Benutzerinstanz, Firewall. Fehlt etwas, bricht es ab und
+   zeigt den passenden `apt`-Befehl.
 2. **Altlasten entfernen:** eine alte Einrichtung aus `setup-airplay.sh` (`raop-discover.conf`, alter
-   Music-Assistant-Dienst) wird gesichert und entfernt. Nichts da → nichts passiert. Die alten Ausgänge verschwinden
-   erst beim nächsten Neustart des Rechners, PipeWire wird **nicht** neu gestartet.
+   Music-Assistant-Dienst) wird gesichert und entfernt. Nichts da → nichts passiert. PipeWire wird **nicht** neu
+   gestartet; die alten Ausgänge bleiben deshalb bis zum nächsten Neustart des Rechners (siehe A2).
 3. **Installieren** mit pipx, nur für deinen Benutzer, verknüpft mit dem geklonten Ordner.
-4. **Einrichten und starten** (`airplayctl install`): kommt mit Phase 1/2; bis dahin meldet `make install`, dass
-   nur die Kommandozeile installiert ist.
+4. **Einrichten und starten** (`airplayctl install --yes`): legt den Suchdienst
+   `~/.config/systemd/user/pipewire-airplay-gui-discover.service` an, schaltet ihn ein (`systemctl --user enable`,
+   nur dieser Dienst) und startet ihn über `airplayctl apply`. Danach prüft es, ob die Ausgänge da sind.
 
 **4. Ausprobieren:**
 
@@ -60,8 +64,9 @@ airplayctl --version
 airplayctl status
 ```
 
-Erwartet: `airplayctl 0.1.0.dev0`, danach eine Liste der AirPlay-Lautsprecher im Netz mit Adresse und Zustand.
-Meldet die Shell `command not found`, fehlt `~/.local/bin` im Pfad: einmal `pipx ensurepath` ausführen und ein
+Erwartet: `airplayctl 0.1.0.dev0`, danach eine Liste der AirPlay-Lautsprecher im Netz mit Adresse, Zustand und
+Ausgang, unten `Suchdienst: läuft, PID …, Config aktuell`. Die Lautsprecher stehen auch in den Toneinstellungen des
+Desktops als Ausgänge. Meldet die Shell `command not found`, fehlt `~/.local/bin` im Pfad: einmal `pipx ensurepath` ausführen und ein
 neues Terminal öffnen.
 
 **Aktualisieren:**
@@ -70,7 +75,8 @@ neues Terminal öffnen.
 git -C ~/git/pipewire-airplay-gui pull
 ```
 
-Wegen der Verknüpfung (pipx `--editable`) ist danach sofort die neue Version aktiv, ohne Neuinstallation.
+Wegen der Verknüpfung (pipx `--editable`) ist danach sofort die neue Version aktiv, ohne Neuinstallation. Zeigt
+`airplayctl status` danach `Config veraltet (airplayctl apply)`, einmal `airplayctl apply --yes` ausführen.
 
 **Entfernen – ein Befehl:**
 
@@ -87,33 +93,66 @@ pytest), `make help`.
 <details><summary>Ohne make (einzelne Schritte)</summary>
 
 ```bash
-PYTHONPATH=src python3 -m pwairplay.cli uninstall          # Probelauf: zeigt nur, was entfernt würde
-PYTHONPATH=src python3 -m pwairplay.cli uninstall --yes    # Altlasten entfernen
+PYTHONPATH=src python3 -m pwairplay.cli check              # nur prüfen
+PYTHONPATH=src python3 -m pwairplay.cli uninstall --yes    # Altlasten entfernen (ohne --yes: Probelauf)
 pipx install --editable --system-site-packages .
+airplayctl install                                         # Probelauf: zeigt, was eingerichtet würde
+airplayctl install --yes                                   # einrichten und starten
 ```
 
 </details>
 
-### A2. Aktualisieren und entfernen
+### A2. Übergang bis zum nächsten Rechnerstart
+
+War vorher die alte Lösung aus `setup-airplay.sh` aktiv, läuft deren Suche im Haupt-PipeWire weiter, bis der
+Rechner neu startet (PipeWire wird absichtlich nicht neu gestartet). Bis dahin legt der neue Suchdienst nur die
+Lautsprecher an, die die alte Suche nicht schon anbietet, zum Beispiel die von Music Assistant. So gibt es keinen
+Lautsprecher doppelt. `airplayctl apply` zeigt das so:
+
+```
+  Übergang: raop-discover läuft noch im Haupt-PipeWire. Ziele, die es bedient, bekommen keine eigene Regel (keine Duplikate); …
+  eigener Ausgang airplay.onkyo-tx-nr575e-e6c195-music-assistant: Onkyo TX-NR575E E6C195 | Music Assistant → 192.168.188.197 (…)
+  kein eigener Ausgang: Küche (bedient das alte Modul im Haupt-PipeWire)
+```
+
+Nach dem nächsten Rechnerstart ist die alte Suche weg, und der neue Suchdienst legt alle Lautsprecher an
+(Namen `airplay.<id>`).
+
+### A3. Befehle im Überblick
+
+| Befehl | Was es tut | Ändert etwas? |
+|---|---|---|
+| `airplayctl check [--json]` | Voraussetzungen, Suchdienst, alte Einrichtung, Firewall prüfen | nein |
+| `airplayctl status [--json]` | Lautsprecher, Adressen, Ausgänge, Programme, Suchdienst anzeigen | nein |
+| `airplayctl install [--yes] [--force]` | einrichten und starten | nur mit `--yes` |
+| `airplayctl apply [--yes] [--force] [--quiet]` | Regeln neu erzeugen, nur den eigenen Suchdienst neu starten | nur mit `--yes` |
+| `airplayctl uninstall [--yes] [--force] [--restore …] [--json]` | Einrichtung entfernen bzw. zurückholen | nur mit `--yes` |
+
+Ohne `--yes` ist jeder ändernde Befehl ein Probelauf. `--force` heißt: auch dann, wenn gerade Ton über einen
+betroffenen AirPlay-Ausgang läuft (der bricht dann kurz ab). Ausführlich mit Beispielausgaben: [README.md](README.md).
+
+### A4. Aktualisieren und entfernen
 
 ```bash
 git -C ~/git/pipewire-airplay-gui pull      # neue Version, wirkt sofort
+airplayctl apply --yes                      # nur nötig, wenn status „Config veraltet“ meldet
 cd ~/git/pipewire-airplay-gui && make uninstall   # Einrichtung + Programm entfernen
 ```
 
-### A3. Alte Übergangslösung (nur noch zum Nachlesen)
+### A5. Alte Übergangslösung (nur noch zum Nachlesen)
 
 Bis zum 05.12.2026 liefen die Lautsprecher über `setup-airplay.sh` aus
 `~/BashScripts/claudeProjects/musicAssistantStreamToByAirPLay` (nicht in diesem Repo). Diese Lösung nimmt je
 Lautsprecher nur die zuerst gemeldete Adresse und verliert dadurch Music Assistant, sobald es sich mit einer
-Docker-Adresse meldet. `make install` entfernt sie automatisch; Phase 1 ersetzt sie.
+Docker-Adresse meldet. `make install` entfernt sie automatisch, der neue Suchdienst ersetzt sie.
 
 ---
 
-## B) Wenn es fertig ist (geplant – diese Befehle gibt es noch nicht)
+## B) Wenn es fertig ist (geplant)
 
-> **Noch nicht verfügbar.** `airplayctl check` und `airplayctl install` kommen mit Phase 1/2. Heute gibt es nur
-> `airplayctl status` und `airplayctl uninstall` – und `make install` / `make uninstall` (siehe Teil A).
+> **Noch nicht verfügbar:** Tray und Fenster (Phase 2) und die Pakete unten (Phase 3–4). `airplayctl check`,
+> `install`, `apply`, `status` und `uninstall` gibt es schon (siehe Teil A); `install` richtet bisher nur den
+> Suchdienst ein, den Tray-Autostart noch nicht, und installiert keine fehlenden Systempakete.
 
 ### B1. Paket installieren
 
@@ -136,12 +175,13 @@ fehlen dort, weil die Sandbox das nicht erlaubt.
 Mit einem Distributionspaket startet alles von selbst bei der nächsten Anmeldung. Sonst, oder zum Prüfen:
 
 ```bash
-airplayctl check      # prüft alles, ändert nichts (PipeWire, Avahi, Module, Firewall, alte Einrichtung)
-airplayctl install    # richtet Suchdienst und Tray ein, schaltet eine alte Einrichtung ab
+airplayctl check          # prüft alles, ändert nichts (PipeWire, Avahi, Module, Firewall, alte Einrichtung)
+airplayctl install --yes  # richtet Suchdienst und (geplant) Tray ein, entfernt eine alte Einrichtung
 ```
 
-`airplayctl install` startet PipeWire nicht neu. Danach **läuft alles sofort** (Suchdienst und Tray, ohne Ab- und Anmelden) und startet bei jeder Anmeldung von selbst. Nur wenn noch eine alte Einrichtung im Haupt-PipeWire aktiv ist,
-fragt es einmal, ob es jetzt neu starten soll oder ob das bei der nächsten Anmeldung passieren soll.
+`airplayctl install` startet PipeWire nicht neu. Danach **läuft alles sofort** (Suchdienst und, sobald es ihn gibt,
+der Tray, ohne Ab- und Anmelden) und startet bei jeder Anmeldung von selbst. Ist noch eine alte Einrichtung im
+Haupt-PipeWire aktiv, gilt bis zum nächsten Rechnerstart der Übergang aus A2.
 
 ### B3. Benutzen
 

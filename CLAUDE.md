@@ -13,7 +13,14 @@ zu Hause auf Cinnamon. Music Assistant ist nur ein Ziel, keine Integration.
 | `KONZEPT-GUI.md` | **Konzept 2.1**, verbindlich. Abschnitt 0 = Julians Entscheidungen, 0a = Review-Änderungen |
 | `KONZEPT-GUI-v1.md`, `REVIEW-2026-12-05.md` | Vorgeschichte, Review von setup-airplay.sh |
 | `BACKLOG.md` | Product Backlog + aktueller Sprint |
-| `Makefile` | `make install` (check → Altlasten entfernen → pipx → airplayctl install), `make uninstall`, `check`, `status`, `test` |
+| `Makefile` | `make install` (check → Altlasten entfernen → pipx → `airplayctl install --yes`, startet den Suchdienst sofort), `make uninstall`, `check` (ruft `airplayctl check`), `status`, `test` |
+| `src/pwairplay/cli/__init__.py` | `airplayctl` mit `check`, `status`, `apply`, `install`, `uninstall` (ändernde Befehle ohne `--yes` = Probelauf) |
+| `src/pwairplay/services/check.py` | `airplayctl check [--json]`: Voraussetzungen, Suchdienst, Altlast, Firewall – nur lesend |
+| `src/pwairplay/services/discover.py` | Discover-Config (`stream.rules`, `node.name = airplay.<id>`, `raop.ip` explizit, Startlautstärke 30 %, Deckel 100 %) und User-Unit `pipewire-airplay-gui-discover.service` |
+| `src/pwairplay/services/apply.py` | `airplayctl apply`: Config schreiben, nur den eigenen Suchdienst neu starten, prüfen, Rückfall; Übergangs-Config unter `/run/user/<uid>/pipewire-airplay-gui/` solange altes raop-discover im Haupt-PipeWire läuft |
+| `src/pwairplay/services/install.py` | `airplayctl install`: check → Altlast entfernen → Unit → enable → apply (Tray-Autostart folgt mit Phase 2) |
+| `src/pwairplay/services/program_state.py` | Programmzustand `state.json` (bekannte Ziele, `volume_initialized`) |
+| `src/pwairplay/services/uninstall.py` | `airplayctl uninstall`: Altlast + eigene Dateien entfernen, Sicherung, `--restore` |
 | `README.md`, `INSTALL.md` | Nutzer-Doku; die alte Übergangslösung `setup-airplay.sh` liegt in BashScripts, nicht hier |
 | `docs/linux-audio-stapel.html` | Erklärseite Linux-Audio (Artifact) |
 | `src/`, `tests/`, `packaging/`, `pyproject.toml` | Code (Python-Paket `pwairplay`, Tests, Paketierung) |
@@ -51,7 +58,7 @@ Mint 22.3, PipeWire 1.0.5, WirePlumber 0.4.17, Cinnamon mit `xapp-sn-watcher` (z
 Music Assistant ist am 2026-12-05 umgezogen: Rechnername jetzt `music.local` → 192.168.188.197 (vorher
 d5369777-music-assistant.local → .178). Gemeldet wird 172.17.0.1, das ist die **eigene** docker0-Adresse des Laptops
 (`ip route get` → `local … dev lo`). Küche (pi4) meldet fe80::…, richtig 192.168.188.77. Jedes Ziel kommt doppelt
-(Kabel .3 + WLAN .121). UFW ist aktiv. Eigene Docker-Netze 172.17–172.24. `pactl -f json` zerstört Umlaute → pw-dump lesen.
+(Kabel .3 + WLAN .121). UFW-Dienst läuft, Firewall aber aus (`/etc/ufw/ufw.conf`: ENABLED=no; `systemctl is-active ufw` täuscht). Eigene Docker-Netze 172.17–172.24. `pactl -f json` zerstört Umlaute → pw-dump lesen.
 Der alte Extra-Dienst `raop-music-assistant` wurde auf .197 umgestellt (Beweis, dass feste Adressen veralten).
 Seit 05.12.2026 abends: `raop-discover.conf` hat `stream.rules` (nur 192.168.x, fe80 nur pi4remoteAudioSink); damit
 kommen die MA-Eingänge mit .197 an (Hörtest Onkyo über MA ok). Extra-Dienst `raop-music-assistant` deaktiviert,

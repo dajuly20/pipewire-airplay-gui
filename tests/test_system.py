@@ -172,8 +172,9 @@ def test_gio_runner_echo_and_lc_all() -> None:
         assert res.returncode == 0
         assert "LC_ALL=C" in res.stdout.splitlines()  # LC_ALL=C gewinnt immer
         assert "X_TEST=ä" in res.stdout.splitlines()
-        res = run_sync(runner.run(["sh", "-c", "echo fehler >&2; exit 3"], timeout=5), loop, timeout=10)
-        assert (res.returncode, res.stderr.strip()) == (3, "fehler")
+        # Keine Shell (guard_argv sperrt Interpreter, P-3b): Fehler und stderr über ein echtes Programm.
+        res = run_sync(runner.run(["ls", "/nonexistent-pwairplay-xyz"], timeout=5), loop, timeout=10)
+        assert res.returncode == 2 and "nonexistent-pwairplay-xyz" in res.stderr
     finally:
         loop.close()
 

@@ -15,6 +15,7 @@ Abbrüche: BrokenPipeError (z. B. ``airplayctl status | head -1``) → Exit 1 oh
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -30,6 +31,7 @@ from pwairplay.i18n import _
 from pwairplay.model import StatusReport, Target
 
 if TYPE_CHECKING:
+    from pwairplay.services.apply import ApplyResult
     from pwairplay.system.context import SystemContext
 
 PROG = "airplayctl"
@@ -112,6 +114,45 @@ def build_parser() -> argparse.ArgumentParser:
         default=6.0,
         help=_("Suchzeit für Avahi in Sekunden, 0,5 bis 60 (Standard 6)"),
     )
+    p_check = sub.add_parser(
+        "check",
+        help=_("Voraussetzungen, alte Einrichtung, Suchdienst und Firewall prüfen (nur lesend)"),
+    )
+    p_check.add_argument("--json", action="store_true", help=_("Ausgabe als JSON (schema_version 1)"))
+    p_apply = sub.add_parser(
+        "apply",
+        help=_("Regeln erzeugen und nur den eigenen Suchdienst neu starten; ohne --yes nur Probelauf"),
+        description=_(
+            "Erzeugt die Discover-Config (stream.rules mit reparierten Adressen und festen Ausgangsnamen) und "
+            "startet nur pipewire-airplay-gui-discover.service neu, wenn sie sich geändert hat. Ohne --yes "
+            "wird nur angezeigt, was passieren würde. PipeWire, pipewire-pulse und WirePlumber werden nie "
+            "neu gestartet."
+        ),
+    )
+    p_apply.add_argument("--yes", action="store_true", help=_("wirklich ausführen (sonst Probelauf)"))
+    p_apply.add_argument(
+        "--force",
+        action="store_true",
+        help=_(
+            "auch neu starten, wenn gerade Ton über einen eigenen AirPlay-Ausgang läuft (der bricht kurz ab)"
+        ),
+    )
+    p_apply.add_argument("--quiet", action="store_true", help=_("Probelauf ohne die vollständige Config"))
+    p_inst = sub.add_parser(
+        "install",
+        help=_("prüfen, alte Einrichtung entfernen, Suchdienst einrichten und starten; ohne --yes Probelauf"),
+        description=_(
+            "Prüft die Voraussetzungen, entfernt die alte Einrichtung aus setup-airplay.sh (mit Sicherung), "
+            "legt die eigene User-Unit an, schaltet sie ein und startet sie über apply. Ohne --yes nur "
+            "Probelauf. PipeWire, pipewire-pulse und WirePlumber werden nie neu gestartet."
+        ),
+    )
+    p_inst.add_argument("--yes", action="store_true", help=_("wirklich ausführen (sonst Probelauf)"))
+    p_inst.add_argument(
+        "--force",
+        action="store_true",
+        help=_("auch ausführen, wenn gerade Ton über einen betroffenen Dienst läuft"),
+    )
     p_un = sub.add_parser(
         "uninstall",
         help=_("alte Einrichtung (setup-airplay.sh) und eigene Dateien entfernen; ohne --yes nur Probelauf"),
@@ -175,12 +216,22 @@ def cmd_status(
             file=err,
         )
         return EXIT_ERROR
+    from dataclasses import replace
+
+    from pwairplay.services import program_state
+    from pwairplay.services.apply import discover_status
+
     cfg, cfg_issues = status_config(ctx.paths)
+    state = program_state.load(ctx.paths)
     report = run_sync(
-        build_status(ctx, cfg, config_issues=cfg_issues, timeout=args.timeout),
+        build_status(ctx, cfg, known=state.targets, config_issues=cfg_issues, timeout=args.timeout),
         ctx.loop,
         timeout=STATUS_TIMEOUT_S + args.timeout,
     )
+    if report.pipewire_version is not None:
+        # Suchdienst-Zustand nicht ermittelbar: bleibt „none“
+        with contextlib.suppress(PwairplayError):
+            report = replace(report, discover=discover_status(ctx, report, cfg, state))
     if args.json:
         dump_json(to_json(report), out)
     else:
@@ -236,6 +287,211 @@ def cmd_uninstall(
     if code == EXIT_OK and not plan.ok:
         code = EXIT_ERROR
     return code
+
+
+def _make_ctx_or_fail(err: TextIO, make_ctx: Callable[[], SystemContext]) -> SystemContext | None:
+    try:
+        return make_ctx()
+    except ImportError as exc:
+        print(
+            _(
+                "airplayctl: Python-GObject (gi) mit Gio fehlt ({detail}). Bitte python3-gi installieren."
+            ).format(detail=safe_text(str(exc))),
+            file=err,
+        )
+        return None
+
+
+def _error_exit(exc: PwairplayError) -> int:
+    return {
+        "pipewire_unavailable": EXIT_PIPEWIRE,
+        "avahi_unavailable": EXIT_AVAHI,
+        "config_invalid": EXIT_CONFIG,
+    }.get(exc.code, EXIT_ERROR)
+
+
+def cmd_check(
+    args: argparse.Namespace,
+    out: TextIO,
+    err: TextIO,
+    make_ctx: Callable[[], SystemContext] = _live_context,
+) -> int:
+    """check: nur lesend; Exit 0, wenn alle Voraussetzungen da sind, sonst 1."""
+    from pwairplay.services import check as chk
+
+    ctx = _make_ctx_or_fail(err, make_ctx)
+    if ctx is None:
+        return EXIT_ERROR
+    rep = chk.run_check(ctx)
+    if args.json:
+        dump_json(chk.to_json(rep), out)
+    else:
+        out.write("\n".join(safe_text(line) for line in chk.format_text(rep).splitlines()) + "\n")
+    return EXIT_OK if rep.ok else EXIT_ERROR
+
+
+def format_apply(res: ApplyResult, *, show_conf: bool = True) -> str:
+    """Bericht von apply (Probelauf oder Ausführung)."""
+    from pwairplay.services.discover import DISCOVER_UNIT
+
+    lines: list[str] = []
+    head = _("Probelauf (nichts geändert, mit --yes ausführen)") if res.dry_run else _("apply")
+    lines.append(head + ":")
+    if res.transition:
+        lines.append(
+            "  "
+            + _(
+                "Übergang: raop-discover läuft noch im Haupt-PipeWire. Ziele, die es bedient, bekommen keine eigene "
+                "Regel (keine Duplikate); ohne Auffangregel. Benutzt wird {path} (verschwindet beim Rechnerstart, "
+                "danach gilt die volle Config)."
+            ).format(path=res.active_path)
+        )
+    for c in res.plan.targets:
+        lines.append(
+            "  "
+            + _("eigener Ausgang {node}: {name} → {ip} (Dienst {service})").format(
+                node="airplay." + c.id, name=c.name, ip=c.ip, service=c.service_name
+            )
+        )
+    why_text = {
+        "hidden": _("ausgeblendet"),
+        "legacy": _("bedient das alte Modul im Haupt-PipeWire"),
+        "no_address": _("keine gültige Adresse"),
+    }
+    for c, why in res.plan.skipped:
+        lines.append(
+            "  " + _("kein eigener Ausgang: {name} ({why})").format(name=c.name, why=why_text.get(why, why))
+        )
+    for host, ip in res.plan.hosts:
+        lines.append("  " + _("neue Dienste auf {host} → {ip}").format(host=host, ip=ip))
+    if not res.transition:
+        lines.append("  " + _("Auffangregel: unbekannte Geräte (nur IPv4) bekommen einen Ausgang"))
+    lines.append(
+        "  "
+        + (
+            _("Config {path}: geändert").format(path=res.active_path)
+            if res.active_changed
+            else _("Config {path}: unverändert").format(path=res.active_path)
+        )
+    )
+    if res.transition and res.full_changed:
+        lines.append("  " + _("volle Config für nach dem Rechnerstart wird ebenfalls geschrieben"))
+    if res.need_restart:
+        verb = "restart" if res.unit.active else "start"
+        lines.append(
+            "  "
+            + (
+                _("würde ausführen: systemctl --user {verb} {unit}")
+                if res.dry_run
+                else _("ausgeführt: systemctl --user {verb} {unit}")
+            ).format(verb=verb, unit=DISCOVER_UNIT)
+        )
+    elif res.unit.loaded:
+        lines.append("  " + _("kein Neustart nötig"))
+    if res.pid:
+        lines.append("  " + _("Suchdienst läuft, PID {pid}").format(pid=res.pid))
+    for v in res.volumes:
+        before = "?" if v.before is None else f"{round(v.before * 100)} %"
+        lines.append(
+            "  "
+            + _("Lautstärke {node}: {before} → {after} %").format(
+                node=v.node_name, before=before, after=round(v.after * 100)
+            )
+        )
+    for m in res.missing_outputs:
+        lines.append("  " + _("Warnung: Ausgang {node} fehlt noch (Gerät im Standby?)").format(node=m))
+    for w in res.warnings:
+        lines.append("  " + _("Warnung: {text}").format(text=w))
+    if res.error:
+        lines.append(_("Fehler: {text}").format(text=res.error))
+        if res.rolled_back:
+            lines.append("  " + _("vorige Config wiederhergestellt"))
+        if res.journal:
+            lines.append("  " + _("Journal:"))
+            lines.extend("    " + line for line in res.journal.splitlines())
+    if res.dry_run and show_conf:
+        lines.append("")
+        lines.append(_("Erzeugte Config ({path}):").format(path=res.active_path))
+        lines.extend(res.active_text.rstrip("\n").splitlines())
+    return "\n".join(safe_text(line) for line in lines) + "\n"
+
+
+def cmd_apply(
+    args: argparse.Namespace,
+    out: TextIO,
+    err: TextIO,
+    make_ctx: Callable[[], SystemContext] = _live_context,
+    geteuid: Callable[[], int] = os.geteuid,
+) -> int:
+    from pwairplay.services import uninstall as un
+    from pwairplay.services.apply import apply
+
+    un.refuse_root(geteuid())
+    ctx = _make_ctx_or_fail(err, make_ctx)
+    if ctx is None:
+        return EXIT_ERROR
+    try:
+        res = apply(
+            ctx, yes=args.yes, force=args.force, on_step=lambda t: print(safe_text(t), file=err, flush=True)
+        )
+    except PwairplayError as exc:
+        print(f"{PROG}: {safe_text(str(exc))}", file=err)
+        return _error_exit(exc)
+    out.write(format_apply(res, show_conf=not args.quiet))
+    return EXIT_OK if res.ok else EXIT_ERROR
+
+
+def cmd_install(
+    args: argparse.Namespace,
+    out: TextIO,
+    err: TextIO,
+    make_ctx: Callable[[], SystemContext] = _live_context,
+    geteuid: Callable[[], int] = os.geteuid,
+) -> int:
+    from pwairplay.services import check as chk
+    from pwairplay.services import uninstall as un
+    from pwairplay.services.install import install
+
+    un.refuse_root(geteuid())
+    ctx = _make_ctx_or_fail(err, make_ctx)
+    if ctx is None:
+        return EXIT_ERROR
+
+    def announce(path: object) -> None:
+        print(safe_text(_("Sicherung angelegt: {dir}").format(dir=path)), file=err, flush=True)
+
+    res = install(
+        ctx,
+        yes=args.yes,
+        force=args.force,
+        on_step=lambda t: print(safe_text("== " + t), file=err, flush=True),
+        on_backup=announce,
+    )
+    out.write(chk.format_text(res.check))
+    out.write("\n" + _("Alte Einrichtung:") + "\n")
+    out.write(
+        "\n".join(safe_text("  " + line) for line in un.format_text(res.legacy_plan).splitlines()) + "\n"
+    )
+    out.write(
+        "\n"
+        + (
+            _("Unit {path}: wird geschrieben").format(path=res.unit_path)
+            if res.unit_changed
+            else _("Unit {path}: unverändert").format(path=res.unit_path)
+        )
+        + "\n"
+    )
+    if res.dry_run and res.unit_changed:
+        out.write("".join(safe_text("  " + line) + "\n" for line in res.unit_text.splitlines()))
+    if res.apply is not None:
+        out.write("\n" + format_apply(res.apply))
+    for h in res.hints:
+        out.write(safe_text(_("Hinweis: {text}").format(text=h)) + "\n")
+    for e in res.errors:
+        out.write(safe_text(_("Fehler: {text}").format(text=e)) + "\n")
+    if res.dry_run and not res.errors:
+        out.write(_("Probelauf: nichts geändert. Ausführen mit: airplayctl install --yes") + "\n")
+    return EXIT_OK if res.ok else EXIT_ERROR
 
 
 # ---------------------------------------------------------------- Textausgabe
@@ -321,6 +577,10 @@ def format_status(report: StatusReport) -> str:
         lines.extend(_target_lines(t))
         lines.append("")
     d = report.discover
+    if d.backend != "none":
+        state = _("läuft, PID {pid}").format(pid=d.pid) if d.running else _("läuft nicht")
+        cur = _("Config aktuell") if d.config_current else _("Config veraltet (airplayctl apply)")
+        lines.append(_("Suchdienst: {state}, {cur}").format(state=state, cur=cur))
     if d.legacy_main_discover or d.legacy_services:
         parts = []
         if d.legacy_main_discover:
@@ -363,6 +623,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             return cmd_status(args, sys.stdout, sys.stderr)
         if args.command == "uninstall":
             return cmd_uninstall(args, sys.stdout, sys.stderr)
+        if args.command == "check":
+            return cmd_check(args, sys.stdout, sys.stderr)
+        if args.command == "apply":
+            return cmd_apply(args, sys.stdout, sys.stderr)
+        if args.command == "install":
+            return cmd_install(args, sys.stdout, sys.stderr)
     except PwairplayError as exc:
         print(f"{PROG}: {safe_text(str(exc))}", file=sys.stderr)
         return EXIT_ERROR

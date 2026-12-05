@@ -10,10 +10,10 @@ Status: `offen` · `läuft` · `Review` · `fertig` · `blockiert`
 | P-2 | ✅ `--restart-pipewire` entfernt; WirePlumber-Zustand wird nie geschrieben, tote Einträge nur gemeldet; BusyStreaming/--force, install_also, legacy_pending | backend-entwickler | fertig (Review: ja) |
 | P-3 | ✅ Test: kein `restart`/`stop` von pipewire*/wireplumber im Code (AST/Text), Review-Prüfpunkt in code-reviewer.md | backend-entwickler + code-reviewer | fertig (Review: ja) |
 
-| P-3b | Lücken in guard_argv schließen (Review 05.12.): *.slice/exit.target/shutdown.target/--job-mode=isolate sperren oder Positivliste; systemd-D-Bus (busctl/gdbus/dbus-send/qdbus) grundsätzlich sperren außer lesend; Shells/Interpreter als Programm sperren, `env -S…`; pw-cli d/um/q, killall5, fuser -k, pactl suspend-*; Permit-Referenzen statisch verbieten; asyncio/Gio.AppInfo/ctypes-Prozessstarts; Restore prüft Unit-Inhalt; `-p MainPID show` nicht sperren; sec.pid bevorzugen | backend-entwickler | offen (vor apply/recover/emergency) |
-| A-1 | Automatisch starten (Julian): `airplayctl install` → eigener Dienst `enable --now` + Tray sofort + Autostart; Pakete: globale Aktivierung + XDG-Autostart, Sofortstart in laufender Sitzung klären; Flatpak/Snap: Background-Portal. Live-Test: nach install ohne Abmelden sind Dienst + Tray da, nach Neuanmeldung ebenfalls | release-paketierer + backend-entwickler | offen (mit Phase 1/2) |
+| P-3b | Lücken in guard_argv schließen (Review 05.12.): *.slice/exit.target/shutdown.target/--job-mode=isolate sperren oder Positivliste; systemd-D-Bus (busctl/gdbus/dbus-send/qdbus) grundsätzlich sperren außer lesend; Shells/Interpreter als Programm sperren, `env -S…`; pw-cli d/um/q, killall5, fuser -k, pactl suspend-*; Permit-Referenzen statisch verbieten; asyncio/Gio.AppInfo/ctypes-Prozessstarts; Restore prüft Unit-Inhalt; `-p MainPID show` nicht sperren; sec.pid bevorzugen | backend-entwickler | siehe S2-1 (fertig, Review läuft) |
+| A-1 | Automatisch starten (Julian): `airplayctl install` → eigener Dienst `enable --now` + Tray sofort + Autostart; Pakete: globale Aktivierung + XDG-Autostart, Sofortstart in laufender Sitzung klären; Flatpak/Snap: Background-Portal. Live-Test: nach install ohne Abmelden sind Dienst + Tray da, nach Neuanmeldung ebenfalls | release-paketierer + backend-entwickler | teilweise: Suchdienst `install` → enable + sofort über apply, startet bei Anmeldung (S2-2); Tray, Pakete, Portal offen (Phase 2+) |
 | M-1 | ✅ Makefile: `make install` (check → uninstall Altlasten → pipx → airplayctl install, sobald vorhanden), `make uninstall`, `check`, `status`, `test`; getestet mit Wegwerf-pipx, PipeWire unberührt | Koordinator | fertig |
-| M-2 | `make check` an `airplayctl check` übergeben, sobald es existiert; Spaltenausrichtung bei Umlauten | backend-entwickler | offen (Phase 1) |
+| M-2 | `make check` an `airplayctl check` übergeben, sobald es existiert (✅ ruft es auf, wenn vorhanden – die eigene Grundprüfung läuft noch davor); Spaltenausrichtung bei Umlauten | backend-entwickler | teilweise (Ausrichtung offen) |
 | P-4 | ADR-0005 an Julians Entscheidung anpassen: Notfall-Neustart nur nach Rückfrage als einziger gekapselter Codepfad (+ danach Reparatur mit Rückfrage); Test erlaubt Neustart nur dort | architekt | offen |
 
 **Bis P-1–P-3 erledigt sind: keine Live-Schritte, die PipeWire neu starten.**
@@ -25,11 +25,11 @@ leise Startlautstärke, Hörtest mit Julian bestanden. Nie ein Neustart von Pipe
 
 | # | Aufgabe | Rolle | Status |
 |---|---|---|---|
-| S2-1 | P-3b: Lücken in guard_argv schließen (siehe P-3b) | backend-entwickler (A) | läuft |
-| S2-2 | Phase 1: Discover-Config-Generator (stream.rules nach ADR-0002/0005, feste node.name `airplay.<id>`, raop.ip explizit, ausgeblendete nicht anlegen), eigene User-Unit, `airplayctl apply` (atomisch, Sperre, nur eigene Unit neu, Rückfall), `airplayctl check` (lesend), `airplayctl install` (check → Altlasten → Unit + Autostart-Platzhalter → enable --now → apply), uninstall kennt eigene Dateien. **Übergang:** solange das alte raop-discover im Haupt-PipeWire läuft, nur Ziele anlegen, die es nicht schon bedient (kein Duplikat); nach Rechnerstart alle. Startlautstärke ≤ 30 % | backend-entwickler (B) | läuft |
+| S2-1 | P-3b: Lücken in guard_argv schließen (siehe P-3b) | backend-entwickler (A) | fertig (Review läuft) |
+| S2-2 | Phase 1: Discover-Config-Generator (stream.rules nach ADR-0002/0005, feste node.name `airplay.<id>`, raop.ip explizit, ausgeblendete nicht anlegen), eigene User-Unit, `airplayctl apply` (atomisch, Sperre, nur eigene Unit neu, Rückfall), `airplayctl check` (lesend), `airplayctl install` (check → Altlasten → Unit + Autostart-Platzhalter → enable --now → apply), uninstall kennt eigene Dateien. **Übergang:** solange das alte raop-discover im Haupt-PipeWire läuft, nur Ziele anlegen, die es nicht schon bedient (kein Duplikat); nach Rechnerstart alle. Startlautstärke ≤ 30 % | backend-entwickler (B) | fertig (Review läuft; Probeläufe check/apply/install am Laptop ok, Hörtest offen) |
 | S2-3 | Review S2-1 + S2-2 (MUSS-Regel blockierend) | code-reviewer | offen |
 | S2-4 | Live: `make install`, Ausgänge prüfen, Hörtest **leise** (20 %) Onkyo über MA, dann Küche; Ton/Mikro der Apps bleibt ungestört (PIDs von pipewire* unverändert) | Koordinator + Julian | offen |
-| S2-5 | Doku überall (README, INSTALL, CLAUDE.md, BACKLOG) | doku-ux/Koordinator | offen |
+| S2-5 | Doku überall (README, INSTALL, CLAUDE.md, BACKLOG, Makefile-Kommentare): check/apply/install/status, Übergang, Startlautstärke | doku-ux/Koordinator | fertig (nach Hörtest S2-4 „Getestet“-Zeile nachziehen) |
 
 ## Sprint 1 – Fundament (geplant 2026-12-05)
 **Ziel:** Am Ende zeigt `airplayctl status --json` alle AirPlay-Ziele mit reparierter Adresse und Zustand, rein
@@ -55,9 +55,9 @@ Parallel startbar: S1-1, S1-2, S1-7. Danach S1-3 → S1-4 → S1-5. S1-6 wenn Ju
 ## Product Backlog (spätere Sprints)
 | Thema | Inhalt | Phase |
 |---|---|---|
-| apply mit Rückfall | Config → stream.rules → Discover-Dienst neu → Ausgänge prüfen → sonst zurück | 1 |
-| Discover-Dienst | systemd-User-Unit + Kindprozess-Modus | 1 |
-| install/uninstall | Distro-Erkennung, Fähigkeitsprüfung, pkexec-Installation, alte Einrichtung abschalten | 1 |
+| apply mit Rückfall | Config → stream.rules → Discover-Dienst neu → Ausgänge prüfen → sonst zurück (✅ Sprint 2, S2-2) | 1 |
+| Discover-Dienst | systemd-User-Unit (✅ Sprint 2) + Kindprozess-Modus (offen) | 1 |
+| install/uninstall | Fähigkeitsprüfung + alte Einrichtung entfernen (✅ Sprint 2); Distro-Erkennung, pkexec-Installation offen | 1 |
 | Trennen + Schutz bei Verlust | Streams verschieben, MPRIS-Pause bei eindeutiger Zuordnung, Ereignisse aus pw-mon | 1–2 |
 | Tray + Fenster | Ziele, Programme, Regeln, Diagnose, Einrichtungsdialog (Mockups) | 2 |
 | Distro-Tests | Container Debian/Fedora/Arch/openSUSE, Tray auf GNOME/KDE/XFCE | 3 |

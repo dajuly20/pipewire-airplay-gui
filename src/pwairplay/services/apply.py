@@ -1,0 +1,585 @@
+"""``airplayctl apply``: Regeln erzeugen, Config atomar schreiben, nur die eigene Unit neu starten (ADR-0002 §3).
+
+Ablauf mit ``yes=True``:
+
+1. Sperre ``apply.lock`` (``fcntl.flock``, nicht blockierend → :class:`LockBusy`).
+2. Frische Momentaufnahme (pw-dump, Avahi, Routen), Ziel-IDs mit ``state.json``.
+3. Volle Config (``discover.conf``) und – solange raop-discover im Haupt-PipeWire läuft – Übergangs-Config +
+   Laufzeit-Drop-in erzeugen (siehe ``services.discover``).
+4. Hat sich die **benutzte** Config (oder das Drop-in) nicht geändert und der Dienst läuft → kein Neustart.
+5. Läuft Ton über einen eigenen Ausgang → ohne ``force`` :class:`BusyStreaming` (vor dem ersten Schreiben).
+6. Atomar schreiben (alte ``discover.conf`` → ``discover.conf.prev``), ggf. ``daemon-reload``, dann **nur**
+   ``systemctl --user restart pipewire-airplay-gui-discover.service`` (bzw. ``start``, wenn nicht aktiv).
+7. Erfolg = Dienst ``active`` mit gleicher MainPID und gleichem NRestarts über ≥ 3 s **und** ein Client mit dieser
+   PID im Haupt-Graphen. Sonst Rückfall: vorige Dateien zurück, noch einmal neu starten, Fehler mit Journal-Auszug.
+8. Fehlende Ausgänge (Gerät im Standby) sind nur Warnungen. Startlautstärke: neue eigene Ausgänge einmalig auf
+   30 % (``wpctl set-volume``), gemerkt in ``state.json`` (``volume_initialized``); über 100 % → 100 %.
+
+Nie (ADR-0005): pipewire, pipewire-pulse oder wireplumber anfassen, WirePlumber-Dateien schreiben.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import os
+import shutil
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from pwairplay.config import Config, status_config
+from pwairplay.errors import AvahiUnavailable, BusyStreaming, LockBusy, PipeWireUnavailable, PwairplayError
+from pwairplay.i18n import _
+from pwairplay.model import DiscoverStatus, StatusReport
+from pwairplay.services import program_state
+from pwairplay.services.discover import (
+    DEFAULT_PIPEWIRE_BIN,
+    DISCOVER_UNIT,
+    MAX_VOLUME,
+    START_VOLUME,
+    DiscoverFiles,
+    RulePlan,
+    UnitInfo,
+    candidates_from_report,
+    discover_paths,
+    legacy_served,
+    parse_show,
+    plan_rules,
+    render_conf,
+    render_dropin,
+    show_argv,
+    update_known,
+)
+from pwairplay.services.program_state import ProgramState
+from pwairplay.services.uninstall import streaming_outputs
+from pwairplay.state import Snapshot, collect_snapshot, report_from_snapshot
+from pwairplay.state.graph import PwGraph, parse_graph
+from pwairplay.system import pipewire as _pw
+from pwairplay.system.command import CommandResult
+from pwairplay.system.files import atomic_write_bytes, remove_entry
+from pwairplay.system.ops import Op, run_sync
+
+if TYPE_CHECKING:
+    from pwairplay.system.context import SystemContext
+
+SYSTEMCTL_TIMEOUT_S = 30.0
+WPCTL_TIMEOUT_S = 5.0
+PW_DUMP_TIMEOUT_S = 10.0
+AVAHI_TIMEOUT_S = 6.0
+STABLE_S = 3.0
+POLL_S = 0.5
+WAIT_S = 15.0
+LOCK_NAME = "apply.lock"
+RESTART_MARKER = "restart-expected"
+
+
+# ---------------------------------------------------------------- kleine Helfer
+
+
+def _run(ctx: SystemContext, argv: Sequence[str], timeout: float) -> CommandResult:
+    return run_sync(ctx.runner.run(list(argv), timeout=timeout), ctx.loop, timeout=timeout + 5)
+
+
+def _systemctl(ctx: SystemContext, *args: str) -> CommandResult:
+    return _run(ctx, ["systemctl", "--user", *args], SYSTEMCTL_TIMEOUT_S)
+
+
+def _check(res: CommandResult, what: str) -> None:
+    if not res.ok:
+        raise PwairplayError(
+            _("{what} fehlgeschlagen (Exit {rc}): {detail}").format(
+                what=what, rc=res.returncode, detail=res.stderr.strip()[:300]
+            )
+        )
+
+
+def sleep(ctx: SystemContext, seconds: float) -> None:
+    """Im Loop warten (FakeLoop: simulierte Zeit)."""
+    op: Op[None] = Op()
+    ctx.loop.call_later(seconds, lambda: op.set_result(None))
+    run_sync(op, ctx.loop, timeout=seconds + 5)
+
+
+def unit_info(ctx: SystemContext) -> UnitInfo:
+    """``systemctl --user show`` der eigenen Unit (nur lesend). Fehler → ``UnitInfo(error=…)``."""
+    try:
+        res = _run(ctx, show_argv(), SYSTEMCTL_TIMEOUT_S)
+    except PwairplayError as exc:
+        return UnitInfo(error=str(exc))
+    if not res.ok:
+        return UnitInfo(error=res.stderr.strip()[:300] or f"Exit {res.returncode}")
+    return parse_show(res.stdout)
+
+
+def read_graph(ctx: SystemContext) -> PwGraph | None:
+    try:
+        objects = run_sync(_pw.dump(ctx, timeout=PW_DUMP_TIMEOUT_S), ctx.loop, timeout=PW_DUMP_TIMEOUT_S + 5)
+    except PwairplayError:
+        return None
+    return parse_graph(objects)
+
+
+def pipewire_binary(env: dict[str, str] | None = None) -> str:
+    """Absoluter Pfad von ``pipewire`` aus PATH (sonst /usr/bin/pipewire); nie aus einem venv/pipx-Ordner."""
+    path = env.get("PATH") if env is not None else os.environ.get("PATH")
+    found = shutil.which("pipewire", path=path)
+    if found and os.path.isabs(found) and "/venvs/" not in found and "/.venv" not in found:
+        return found
+    return DEFAULT_PIPEWIRE_BIN
+
+
+def _read(path: Path | None) -> bytes | None:
+    if path is None:
+        return None
+    try:
+        return path.read_bytes()
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+        return None
+
+
+@contextlib.contextmanager
+def apply_lock(ctx: SystemContext) -> Iterator[None]:
+    """Gemeinsame Sperre für CLI und Tray (``$XDG_RUNTIME_DIR/pipewire-airplay-gui/apply.lock``)."""
+    base = ctx.paths.runtime_dir or ctx.paths.state_dir
+    base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(base / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise LockBusy(_("apply läuft schon (Sperre {path}).").format(path=base / LOCK_NAME)) from None
+        yield
+    finally:
+        os.close(fd)
+
+
+# ---------------------------------------------------------------- Ergebnis
+
+
+@dataclass
+class VolumeChange:
+    node_id: int
+    node_name: str
+    before: float | None
+    after: float
+
+
+@dataclass
+class ApplyResult:
+    dry_run: bool
+    transition: bool
+    plan: RulePlan
+    full_plan: RulePlan
+    active_path: Path
+    active_text: str
+    active_changed: bool
+    full_changed: bool
+    dropin_changed: bool
+    unit: UnitInfo
+    need_restart: bool
+    legacy: tuple[program_state.LegacyServed, ...] = ()
+    restarted: bool = False
+    started: bool = False
+    rolled_back: bool = False
+    error: str | None = None
+    journal: str = ""
+    missing_outputs: list[str] = field(default_factory=list)
+    volumes: list[VolumeChange] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    pid: int | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+
+# ---------------------------------------------------------------- Vorbereitung (nur lesen)
+
+
+@dataclass
+class Prepared:
+    snap: Snapshot
+    report: StatusReport
+    cfg: Config
+    state: ProgramState
+    files: DiscoverFiles
+    transition: bool
+    legacy: tuple[program_state.LegacyServed, ...]
+    full_plan: RulePlan
+    plan: RulePlan
+    full_text: str
+    active_text: str
+    active_path: Path
+    dropin_text: str | None
+    warnings: list[str]
+
+
+def files_for(ctx: SystemContext) -> DiscoverFiles:
+    return discover_paths(ctx.paths.state_dir, ctx.paths.config_dir, ctx.paths.runtime_dir)
+
+
+def plan_from_report(
+    ctx: SystemContext,
+    report: StatusReport,
+    cfg: Config,
+    state: ProgramState,
+    *,
+    pipewire_bin: str | None = None,
+) -> tuple[RulePlan, RulePlan, str, str, Path, str | None, tuple[program_state.LegacyServed, ...]]:
+    """(volle Regeln, benutzte Regeln, voller Text, benutzter Text, benutzter Pfad, Drop-in, Altlast-Ziele)."""
+    files = files_for(ctx)
+    transition = report.discover.legacy_main_discover
+    legacy = legacy_served(report, state)
+    cands = candidates_from_report(report, legacy)
+    full_plan = plan_rules(cands, hide=cfg.rules.hide, transition=False)
+    full_text = render_conf(full_plan)
+    if not transition:
+        return full_plan, full_plan, full_text, full_text, files.discover_conf, None, legacy
+    if files.transition_conf is None or files.dropin is None:
+        raise PwairplayError(
+            _("XDG_RUNTIME_DIR fehlt: die Übergangs-Config (alte Einrichtung läuft noch) braucht ihn.")
+        )
+    plan = plan_rules(cands, hide=cfg.rules.hide, transition=True)
+    text = render_conf(plan)
+    dropin = render_dropin(
+        pipewire_bin=pipewire_bin or pipewire_binary(dict(ctx.env)), transition_conf=files.transition_conf
+    )
+    return full_plan, plan, full_text, text, files.transition_conf, dropin, legacy
+
+
+def prepare(ctx: SystemContext, *, avahi_timeout: float = AVAHI_TIMEOUT_S) -> Prepared:
+    cfg, cfg_issues = status_config(ctx.paths)
+    warnings = [
+        _("{file} wird noch nicht gelesen (Laden der Config folgt), es gelten Standardwerte.").format(
+            file=ci.params.get("path", ci.source)
+        )
+        for ci in cfg_issues
+    ]
+    state = program_state.load(ctx.paths)
+    if state.problems:
+        warnings.append(
+            _("state.json verworfen ({why}), IDs werden neu vergeben.").format(why=state.problems[0])
+        )
+    snap: Snapshot = run_sync(
+        collect_snapshot(ctx, cfg, known=state.targets, timeout=avahi_timeout),
+        ctx.loop,
+        timeout=avahi_timeout + 40,
+    )
+    if snap.pipewire_error is not None:
+        raise PipeWireUnavailable(snap.pipewire_error)
+    if snap.avahi_error is not None:
+        raise AvahiUnavailable(snap.avahi_error)
+    report = report_from_snapshot(snap, cfg)
+    full_plan, plan, full_text, text, path, dropin, legacy = plan_from_report(ctx, report, cfg, state)
+    return Prepared(
+        snap=snap,
+        report=report,
+        cfg=cfg,
+        state=state,
+        files=files_for(ctx),
+        transition=report.discover.legacy_main_discover,
+        legacy=legacy,
+        full_plan=full_plan,
+        plan=plan,
+        full_text=full_text,
+        active_text=text,
+        active_path=path,
+        dropin_text=dropin,
+        warnings=warnings,
+    )
+
+
+# ---------------------------------------------------------------- Prüfen nach dem Neustart
+
+
+def verify(ctx: SystemContext, wait_s: float) -> tuple[bool, str, int | None]:
+    """Dienst aktiv, MainPID und NRestarts ≥ :data:`STABLE_S` gleich, Client mit dieser PID im Graphen."""
+    start = ctx.loop.now()
+    seen: tuple[int | None, int | None] | None = None
+    since = start
+    last = _("Dienst wurde nicht aktiv")
+    while ctx.loop.now() - start <= wait_s:
+        info = unit_info(ctx)
+        if info.active_state == "failed":
+            return False, _("Dienst ist fehlgeschlagen (failed)"), None
+        if info.active and info.main_pid:
+            key = (info.main_pid, info.n_restarts)
+            if key != seen:
+                seen, since = key, ctx.loop.now()
+            elif ctx.loop.now() - since >= STABLE_S:
+                graph = read_graph(ctx)
+                if graph is not None and any(graph.client_pid(cid) == info.main_pid for cid in graph.clients):
+                    return True, "", info.main_pid
+                last = _("kein Client mit PID {pid} im PipeWire-Graphen").format(pid=info.main_pid)
+        else:
+            seen = None
+            last = _("Dienst nicht aktiv ({state})").format(state=info.active_state)
+        sleep(ctx, POLL_S)
+    return False, last, None
+
+
+def journal_tail(ctx: SystemContext) -> str:
+    try:
+        res = _run(
+            ctx,
+            ["journalctl", "--user", "-u", DISCOVER_UNIT, "-n", "20", "--no-pager", "-o", "cat"],
+            10.0,
+        )
+    except PwairplayError:
+        return ""
+    return res.stdout.strip() if res.ok else ""
+
+
+# ---------------------------------------------------------------- Lautstärke-Schutz
+
+
+def protect_volumes(
+    ctx: SystemContext, graph: PwGraph, plan: RulePlan, state: ProgramState
+) -> tuple[list[VolumeChange], set[str], list[str]]:
+    """Neue eigene Ausgänge einmalig auf :data:`START_VOLUME`, alle eigenen auf höchstens :data:`MAX_VOLUME`.
+
+    Rückgabe: (Änderungen, Ziel-IDs mit erledigter Startlautstärke, Warnungen). Nur Knoten ``airplay.<id>``.
+    """
+    expected = plan.expected_nodes()
+    changes: list[VolumeChange] = []
+    done: set[str] = set()
+    warnings: list[str] = []
+    for node in sorted(graph.nodes.values(), key=lambda n: n.id):
+        if node.media_class != "Audio/Sink" or node.name not in expected:
+            continue
+        tid = str(expected[node.name].id)
+        target: float | None = None
+        if not state.volume_initialized(tid):
+            if node.volume is None:
+                continue  # Lautstärke unbekannt: beim nächsten Mal
+            if node.volume > START_VOLUME + 0.005:
+                target = START_VOLUME
+            done.add(tid)
+        elif node.volume is not None and node.volume > MAX_VOLUME + 0.005:
+            target = MAX_VOLUME
+        if target is None:
+            continue
+        try:
+            res = _run(ctx, ["wpctl", "set-volume", str(node.id), f"{target:.2f}"], WPCTL_TIMEOUT_S)
+        except PwairplayError as exc:
+            res = CommandResult(("wpctl",), 1, "", str(exc))
+        if res.ok:
+            changes.append(VolumeChange(node.id, node.name, node.volume, target))
+        else:
+            done.discard(tid)
+            warnings.append(
+                _("Lautstärke von {node} nicht gesetzt: {detail}").format(
+                    node=node.name, detail=res.stderr.strip()[:200]
+                )
+            )
+    return changes, done, warnings
+
+
+def wait_for_outputs(ctx: SystemContext, plan: RulePlan, wait_s: float) -> tuple[PwGraph | None, list[str]]:
+    """Bis zu ``wait_s`` warten, bis alle erwarteten eigenen Ausgänge da sind. Rückgabe: Graph, fehlende."""
+    expected = set(plan.expected_nodes())
+    start = ctx.loop.now()
+    graph: PwGraph | None = None
+    while True:
+        graph = read_graph(ctx)
+        present = {n.name for n in graph.nodes.values()} if graph else set()
+        missing = sorted(expected - present)
+        if not missing or ctx.loop.now() - start >= wait_s:
+            return graph, missing
+        sleep(ctx, 1.0)
+
+
+# ---------------------------------------------------------------- apply
+
+
+def _write(path: Path, text: str | None) -> None:
+    if text is None:
+        remove_entry(path)
+    else:
+        atomic_write_bytes(path, text.encode("utf-8"), mode=0o644)
+
+
+def _restore(path: Path, data: bytes | None) -> None:
+    if data is None:
+        remove_entry(path)
+    else:
+        atomic_write_bytes(path, data, mode=0o644)
+
+
+def _marker(ctx: SystemContext) -> Path | None:
+    return ctx.paths.runtime_dir / RESTART_MARKER if ctx.paths.runtime_dir else None
+
+
+def apply(
+    ctx: SystemContext,
+    *,
+    yes: bool,
+    force: bool = False,
+    wait_s: float = WAIT_S,
+    prepared: Prepared | None = None,
+    on_step: Callable[[str], None] | None = None,
+) -> ApplyResult:
+    """Siehe Moduldoku. Ohne ``yes``: nur Probelauf (nichts schreiben, nichts starten)."""
+    p = prepared or prepare(ctx)
+    files = p.files
+    cur_active = _read(p.active_path)
+    cur_full = _read(files.discover_conf)
+    cur_dropin = _read(files.dropin)
+    active_changed = cur_active != p.active_text.encode("utf-8")
+    full_changed = cur_full != p.full_text.encode("utf-8")
+    want_dropin = p.dropin_text.encode("utf-8") if p.dropin_text is not None else None
+    dropin_changed = cur_dropin != want_dropin
+    info = unit_info(ctx)
+    need_restart = active_changed or dropin_changed or (info.loaded and not info.active)
+    result = ApplyResult(
+        dry_run=not yes,
+        transition=p.transition,
+        plan=p.plan,
+        full_plan=p.full_plan,
+        active_path=p.active_path,
+        active_text=p.active_text,
+        active_changed=active_changed,
+        full_changed=full_changed,
+        dropin_changed=dropin_changed,
+        unit=info,
+        need_restart=need_restart and info.loaded,
+        legacy=p.legacy,
+        warnings=list(p.warnings),
+    )
+    if not info.loaded:
+        result.warnings.append(
+            _("Suchdienst {unit} ist nicht eingerichtet: erst airplayctl install --yes.").format(
+                unit=DISCOVER_UNIT
+            )
+        )
+    if not yes:
+        return result
+
+    def step(text: str) -> None:
+        if on_step is not None:
+            on_step(text)
+
+    with apply_lock(ctx):
+        restart = need_restart and info.loaded
+        if restart and info.active and not force:
+            graph = read_graph(ctx)
+            busy = None if graph is None else streaming_outputs(graph, ctx.proc, DISCOVER_UNIT)
+            if busy is None or busy:
+                names = ", ".join(busy or (DISCOVER_UNIT,))
+                raise BusyStreaming(
+                    _(
+                        "Über {outputs} läuft gerade Ton (oder es ist nicht prüfbar). Ein Neustart des Suchdienstes "
+                        "unterbricht ihn: erst die Wiedergabe beenden oder mit --force."
+                    ).format(outputs=names),
+                    outputs=names,
+                )
+
+        # Schreiben (vorher Stand merken für den Rückfall).
+        if full_changed:
+            if cur_full is not None:
+                atomic_write_bytes(files.discover_prev, cur_full, mode=0o644)
+            _write(files.discover_conf, p.full_text)
+        if p.transition:
+            assert files.dropin is not None and files.transition_conf is not None
+            if active_changed:
+                _write(files.transition_conf, p.active_text)
+            if dropin_changed:
+                _write(files.dropin, p.dropin_text)
+        elif files.dropin is not None and cur_dropin is not None:
+            remove_entry(files.dropin)
+            if files.transition_conf is not None:
+                remove_entry(files.transition_conf)
+        if dropin_changed and info.loaded:
+            _check(_systemctl(ctx, "daemon-reload"), "systemctl --user daemon-reload")
+
+        state = update_known(p.state, p.snap.services, _ids(p.report), p.legacy, ctx.clock())
+        program_state.save(ctx.paths, state)
+
+        if restart:
+            marker = _marker(ctx)
+            if marker is not None:
+                until = ctx.clock() + timedelta(seconds=wait_s + 5)
+                atomic_write_bytes(marker, until.isoformat(timespec="seconds").encode() + b"\n", mode=0o600)
+            verb = "restart" if info.active else "start"
+            step(_("systemctl --user {verb} {unit}").format(verb=verb, unit=DISCOVER_UNIT))
+            res = _systemctl(ctx, verb, DISCOVER_UNIT)
+            ok, why, pid = (False, res.stderr.strip()[:300], None) if not res.ok else verify(ctx, wait_s)
+            if not ok:
+                result.error = _("Suchdienst läuft nach dem Neustart nicht: {why}").format(why=why)
+                result.journal = journal_tail(ctx)
+                step(_("Rückfall auf die vorige Config"))
+                if p.transition:
+                    assert files.transition_conf is not None and files.dropin is not None
+                    _restore(files.transition_conf, cur_active)
+                    _restore(files.dropin, cur_dropin)
+                else:
+                    if files.dropin is not None and cur_dropin is not None:
+                        _restore(files.dropin, cur_dropin)
+                _restore(files.discover_conf, cur_full)
+                if dropin_changed:
+                    _systemctl(ctx, "daemon-reload")
+                _systemctl(ctx, "restart", DISCOVER_UNIT)
+                result.rolled_back = True
+                if marker is not None:
+                    remove_entry(marker)
+                return result
+            result.restarted = info.active
+            result.started = not info.active
+            result.pid = pid
+            if marker is not None:
+                remove_entry(marker)
+        else:
+            result.pid = info.main_pid
+
+        if info.loaded:
+            graph, missing = wait_for_outputs(ctx, p.plan, wait_s if restart else 0.0)
+            result.missing_outputs = missing
+            if graph is not None:
+                changes, done, warns = protect_volumes(ctx, graph, p.plan, state)
+                result.volumes = changes
+                result.warnings += warns
+                if done:
+                    program_state.save(ctx.paths, state.with_volume_initialized(done))
+    return result
+
+
+def _ids(report: StatusReport) -> dict[str, Any]:
+    return {t.service_name: t.id for t in report.targets if t.service_name}
+
+
+# ---------------------------------------------------------------- Status
+
+
+def discover_status(
+    ctx: SystemContext, report: StatusReport, cfg: Config, state: ProgramState
+) -> DiscoverStatus:
+    """DiscoverStatus für ``status``: Backend systemd, läuft, PID, benutzte Config aktuell?"""
+    info = unit_info(ctx)
+    files = files_for(ctx)
+    try:
+        _f, _p, _ft, text, path, dropin, _l = plan_from_report(ctx, report, cfg, state)
+        current = _read(path) == text.encode("utf-8") and _read(files.dropin) == (
+            dropin.encode("utf-8") if dropin is not None else None
+        )
+    except PwairplayError:
+        path, current = files.discover_conf, False
+    until: datetime | None = None
+    marker = _marker(ctx)
+    raw = _read(marker)
+    if raw:
+        with contextlib.suppress(ValueError):
+            until = datetime.fromisoformat(raw.decode().strip())
+            if until < ctx.clock():
+                until = None
+    return replace(
+        report.discover,
+        backend="systemd" if info.loaded else "none",
+        running=info.active,
+        pid=info.main_pid if info.active else None,
+        config_path=str(path),
+        config_current=current,
+        restart_expected_until=until,
+    )

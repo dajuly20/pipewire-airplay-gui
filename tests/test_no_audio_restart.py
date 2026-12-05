@@ -9,7 +9,10 @@ dürfen nie wegbrechen (Julian, 05.12.).
    Kommentaren/Docstrings mit ``# erlaubt: ADR-0005``.
 3. systemd-D-Bus-Methoden (RestartUnit …) nur in ``system/command.py`` (Sperrliste).
 4. ``os.kill``/``os.killpg``/``signal.pthread_kill``/``os.system``/``os.exec*``/``os.spawn*`` nur in
-   ``system/signals.py`` (darf noch fehlen), ``subprocess`` nirgends; Prozesse nur über den Runner.
+   ``system/signals.py`` (darf noch fehlen), ``subprocess`` nirgends; Prozesse nur über den Runner (auch kein
+   ``asyncio.create_subprocess_*``, ``Gio.AppInfo``/``DesktopAppInfo``, ``ctypes``). Der Bus-Name
+   ``org.freedesktop.systemd1`` steht nur in ``system/command.py``; ``AudioRestartPermit`` und ``permit=``
+   nur dort und in ``control/emergency.py``.
 5. Unit-Vorlagen: kein ``Also=``, kein ``PartOf=``/``Requisite=`` auf geschützte Units.
 6. ``guard_argv``: Tabelle verbotener und erlaubter Befehle.
 
@@ -29,7 +32,13 @@ from pathlib import Path
 import pytest
 
 from pwairplay.errors import ForbiddenAudioAction, PwairplayError
-from pwairplay.system.command import AudioRestartPermit, guard_argv, is_protected_unit, validate_argv
+from pwairplay.system.command import (
+    AudioRestartPermit,
+    guard_argv,
+    is_allowed_unit,
+    is_protected_unit,
+    validate_argv,
+)
 from pwairplay.system.fake import FakeRunner
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -294,17 +303,30 @@ def test_dbus_methods_only_in_command_py() -> None:
 # ---------------------------------------------------------------- 4. Signale und Prozesse
 
 
+#: Module, die Prozesse starten oder Systemaufrufe am Runner vorbei erlauben (nirgends im Paket).
+PROCESS_MODULES = frozenset({"subprocess", "pty", "ctypes", "cffi", "pexpect", "webbrowser", "sh", "plumbum"})
+#: Attribute/Namen, die Prozesse starten: asyncio, Gio.AppInfo (startet .desktop-Programme), Kommandozeilen.
+PROCESS_ATTRS = re.compile(
+    r"^(create_subprocess_\w+|subprocess_exec|subprocess_shell|AppInfo|DesktopAppInfo|"
+    r"launch_default_for_uri\w*|create_from_commandline|launch_uris\w*|CDLL|PyDLL|cdll|pydll)$"
+)
+
+
 def process_findings(name: str, text: str, *, signals_allowed: bool) -> list[str]:
     out: list[str] = []
     for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Attribute) and PROCESS_ATTRS.match(node.attr):
+            out.append(f"{name}:{node.lineno}: .{node.attr}")
         if isinstance(node, ast.Import):
             for a in node.names:
-                if a.name.split(".")[0] in ("subprocess", "pty"):
+                if a.name.split(".")[0] in PROCESS_MODULES:
                     out.append(f"{name}:{node.lineno}: import {a.name}")
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ""
-            if mod.split(".")[0] in ("subprocess", "pty"):
+            if mod.split(".")[0] in PROCESS_MODULES:
                 out.append(f"{name}:{node.lineno}: from {mod}")
+            if any(PROCESS_ATTRS.match(a.name) for a in node.names):
+                out.append(f"{name}:{node.lineno}: from {mod} import {', '.join(a.name for a in node.names)}")
             if not signals_allowed and mod == "os" and any(OS_FORBIDDEN.match(a.name) for a in node.names):
                 out.append(f"{name}:{node.lineno}: from os import …")
             if (
@@ -334,6 +356,24 @@ def test_process_checker_self_test() -> None:
     assert len(process_findings("x.py", bad, signals_allowed=False)) == 5
     assert process_findings("s.py", "import os\nos.kill(1, 15)\n", signals_allowed=True) == []
     assert len(process_findings("s.py", "import subprocess\n", signals_allowed=True)) == 1
+    sneaky = (
+        "import asyncio, ctypes\n"
+        "from asyncio import create_subprocess_exec\n"
+        "asyncio.create_subprocess_shell('x')\n"
+        "loop.subprocess_exec(f, 'x')\n"
+        "from gi.repository import Gio\n"
+        "Gio.AppInfo.create_from_commandline('x', None, 0)\n"
+        "Gio.DesktopAppInfo.new('x.desktop').launch([], None)\n"
+        "Gio.AppInfo.launch_default_for_uri('file:///x', None)\n"
+        "ctypes.CDLL(None).system(b'x')\n"
+        "import webbrowser\n"
+    )
+    found = process_findings("x.py", sneaky, signals_allowed=True)
+    for what in ("import ctypes", "create_subprocess_exec", "create_subprocess_shell", "subprocess_exec",
+                 ".AppInfo", ".DesktopAppInfo", "create_from_commandline", "launch_default_for_uri", ".CDLL",
+                 "import webbrowser"):  # fmt: skip
+        assert any(what in f for f in found), (what, found)
+    assert process_findings("ok.py", "import asyncio\nasyncio.sleep(1)\n", signals_allowed=False) == []
 
 
 def test_only_runner_starts_processes() -> None:
@@ -349,16 +389,74 @@ def test_only_runner_starts_processes() -> None:
     assert "validate_argv(argv)" in (PKG / "system" / "fake.py").read_text(encoding="utf-8")
 
 
-def test_audio_restart_permit_only_in_emergency_module() -> None:
+PERMIT = "AudioRestartPermit"
+
+
+def permit_findings(name: str, text: str, *, is_command: bool = False) -> list[str]:
+    """Jede Spur von ``AudioRestartPermit`` (Name, Attribut, Import, Alias, Zeichenkette) und jedes
+    ``permit=``/``**{"permit": …}``/Parameter ``permit``. In ``command.py`` (Definition) zählt nur ein
+    ``permit=``, das nicht einfach den eigenen Parameter ``permit`` weiterreicht."""
+    out: list[str] = []
+    for node in ast.walk(ast.parse(text)):
+        line = getattr(node, "lineno", 0)
+        forwarded = is_command and isinstance(getattr(node, "value", None), ast.Name)
+        forwarded = forwarded and getattr(node.value, "id", "") == "permit"  # type: ignore[attr-defined]
+        if isinstance(node, ast.keyword) and node.arg == "permit" and not forwarded:
+            out.append(f"{name}:{line}: permit=")
+        if is_command:
+            continue
+        if isinstance(node, ast.Name) and node.id == PERMIT:
+            out.append(f"{name}:{line}: {PERMIT}")
+        elif isinstance(node, ast.Attribute) and node.attr == PERMIT:
+            out.append(f"{name}:{line}: .{PERMIT}")
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for a in node.names:
+                if PERMIT in (a.name.rsplit(".", 1)[-1], a.asname):
+                    out.append(f"{name}:{line}: import {PERMIT}")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if "Permit" in node.value or node.value == "permit":
+                out.append(f"{name}:{line}: Zeichenkette {node.value[:40]!r}")
+        elif isinstance(node, ast.arg) and node.arg == "permit":
+            out.append(f"{name}:{line}: Parameter permit")
+    return out
+
+
+def test_audio_restart_permit_only_in_command_and_emergency() -> None:
     found: list[str] = []
     for p in py_files():
-        for node in ast.walk(ast.parse(p.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Call):
-                fn = node.func
-                name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else ""
-                if name == "AudioRestartPermit":
-                    found.append(f"{rel(p)}:{node.lineno}")
+        found += permit_findings(rel(p), p.read_text(encoding="utf-8"), is_command=p == COMMAND)
     assert found == []
+
+
+def test_permit_checker_self_test() -> None:
+    bad = (
+        "from pwairplay.system.command import AudioRestartPermit as P\n"
+        "from pwairplay.system import command as c\n"
+        "x = c.AudioRestartPermit('r')\n"
+        "y = getattr(c, 'AudioRestartPermit')\n"
+        "AudioRestartPermit\n"
+        "validate_argv(argv, permit=p)\n"
+        "guard_argv(argv, **{'permit': p})\n"
+        "def run(argv, permit=None): ...\n"
+    )
+    lines = {int(f.split(":")[1]) for f in permit_findings("x.py", bad)}
+    assert lines == {1, 3, 4, 5, 6, 7, 8}, permit_findings("x.py", bad)  # Zeile 2: Modulimport ist ok
+    fwd = "def validate_argv(argv, *, permit=None):\n    guard_argv(argv, permit=permit)\n"
+    assert permit_findings("command.py", fwd, is_command=True) == []
+    assert len(permit_findings("command.py", "guard_argv(a, permit=make())\n", is_command=True)) == 1
+
+
+def test_systemd_bus_name_only_in_command_py() -> None:
+    """Kein D-Bus-Zugriff auf systemd am Runner vorbei (Gio.DBusProxy o. ä.): der Name steht nur in command.py."""
+    found = [
+        f"{rel(p)}:{no}"
+        for p in text_files()
+        if p != COMMAND
+        for no, line in enumerate(p.read_text(encoding="utf-8", errors="replace").split("\n"), 1)
+        if "org.freedesktop.systemd1" in line or "org/freedesktop/systemd1" in line
+    ]
+    assert found == []
+    assert "org.freedesktop.systemd1" in COMMAND.read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------- 5. Unit-Vorlagen
@@ -458,6 +556,105 @@ FORBIDDEN = [
     ["env", "-S", "systemctl --user stop pipewire"],
     ["env", "-u", "X", "systemctl", "--user", "stop", "pipewire"],
     ["loginctl", "terminate-user", "julian"],
+    # P-3b, 1: systemctl ändert nur Units der Positivliste; Slices/Targets/Fremdes gesperrt
+    ["systemctl", "--user", "stop", "app.slice"],
+    ["systemctl", "--user", "stop", "session.slice"],
+    ["systemctl", "--user", "start", "exit.target"],
+    ["systemctl", "--user", "start", "shutdown.target"],
+    ["systemctl", "--user", "start", "poweroff.target"],
+    ["systemctl", "--user", "restart", "default.target"],
+    ["systemctl", "--user", "start", "halt.target"],
+    ["systemctl", "--user", "stop", "filter-chain.service"],
+    ["systemctl", "--user", "restart", "pipewire-airplay-gui-discover.service", "pipewire.service"],
+    ["systemctl", "--user", "restart", "pipewire-airplay-gui-*.service"],
+    ["systemctl", "--user", "enable", "/home/x/.config/systemd/user/pipewire.service"],
+    ["systemctl", "--user", "link", "/tmp/pipewire-airplay-gui-discover.service"],
+    ["systemctl", "--user", "add-wants", "default.target", "pipewire-airplay-gui-discover.service"],
+    ["systemctl", "--user", "set-property", "pipewire.service", "CPUQuota=1%"],
+    ["systemctl", "--user", "freeze", "pipewire.service"],
+    ["systemctl", "--user", "thaw", "wireplumber.service"],
+    ["systemctl", "--user", "clean", "--what=all", "wireplumber.service"],
+    ["systemctl", "--user", "revert", "pipewire.service"],
+    ["systemctl", "--user", "edit", "pipewire-pulse.service"],
+    ["systemctl", "--user", "preset", "pipewire.socket"],
+    ["systemctl", "--user", "reset-failed"],
+    ["systemctl", "--user", "daemon-reexec"],
+    ["systemctl", "--user", "set-environment", "X=1"],
+    ["systemctl", "--user", "--job-mode=isolate", "start", "pipewire-airplay-gui-discover.service"],
+    ["systemctl", "--user", "-j", "isolate", "start", "pipewire-airplay-gui-discover.service"],
+    ["systemctl", "--user", "--job-mode", "flush", "restart", "pipewire-airplay-gui-discover.service"],
+    ["systemctl", "--user", "--job-mode=restart-dependencies", "restart", "raop-music-assistant.service"],
+    ["systemctl", "--user", "isolate", "pipewire-airplay-gui-discover.service"],
+    ["systemctl", "--user", "-pMainPID", "restart", "pipewire"],
+    ["systemctl", "--user", "-qp", "MainPID", "stop", "wireplumber"],
+    ["systemctl", "--user", "--property", "MainPID", "kill", "pipewire-pulse"],
+    ["systemctl", "--user", "-t", "service", "stop", "pipewire"],
+    ["systemctl", "--user", "--", "stop", "pipewire"],
+    # P-3b, 2: systemd über D-Bus nur lesend
+    ["busctl", "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+     "org.freedesktop.systemd1.Manager", "StartUnit", "ss", "pipewire.service", "replace"],
+    ["busctl", "--user", "set-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+     "org.freedesktop.systemd1.Manager", "LogLevel", "s", "debug"],
+    ["busctl", "--user", "call", ":1.5", "/org/freedesktop/systemd1", "org.freedesktop.DBus.Properties",
+     "Set", "ssv", "x", "y", "s", "z"],
+    ["gdbus", "call", "--session", "--dest", "org.freedesktop.systemd1", "--object-path",
+     "/org/freedesktop/systemd1", "--method", "org.freedesktop.systemd1.Manager.StartUnit",
+     "pipewire.service", "replace"],
+    ["dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+     "org.freedesktop.systemd1.Manager.StartUnit", "string:pipewire.service", "string:replace"],
+    ["qdbus", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "Reload"],
+    ["qdbus6", "org.freedesktop.systemd1", "/org/freedesktop/systemd1"],
+    # P-3b, 3: Shells und Interpreter, auch hinter Startern
+    ["sh", "x.sh"],
+    ["/bin/bash", "-c", "true"],
+    ["dash"],
+    ["zsh", "-c", "true"],
+    ["fish"],
+    ["ksh"],
+    ["python3", "-c", "print(1)"],
+    ["/usr/bin/python3.12", "x.py"],
+    ["perl", "-e", "1"],
+    ["ruby", "-e", "1"],
+    ["node", "x.js"],
+    ["busybox", "sh"],
+    ["lua", "x.lua"],
+    ["php", "x.php"],
+    ["env", "bash"],
+    ["env", "-i", "PATH=/usr/bin", "python3", "x.py"],
+    ["nice", "-n", "5", "sh", "x"],
+    ["ionice", "-c", "3", "python3", "x"],
+    ["nohup", "perl", "x"],
+    ["setsid", "-f", "node", "x"],
+    ["timeout", "5", "bash", "-c", "true"],
+    ["stdbuf", "-oL", "sh", "x"],
+    ["xargs", "-0", "sh", "-c", "x"],
+    ["sudo", "-u", "root", "bash"],
+    ["doas", "sh"],
+    ["pkexec", "--user", "root", "python3"],
+    ["systemd-run", "--user", "--scope", "sh", "-c", "true"],
+    ["flatpak-spawn", "--host", "bash", "-c", "true"],
+    ["env", "-S", "sh -c true"],
+    ["env", "-Ssh -c true"],
+    ["env", "-iS", "bash -c true"],
+    ["env", "--split-string=python3 -c 1"],
+    ["env", "--split-string=systemctl --user restart wireplumber"],
+    ["env", "-S", "LC_ALL=C systemctl --user stop pipewire"],
+    # P-3b, 4: Kurzformen und weitere Wege, Audio-Objekte abzuräumen
+    ["pw-cli", "d", "29"],
+    ["pw-cli", "um", "3"],
+    ["pw-cli", "q"],
+    ["killall5", "-15"],
+    ["skill", "-KILL", "pipewire"],
+    ["snice", "+19", "pipewire"],
+    ["fuser", "-k", "/dev/snd/pcmC0D0p"],
+    ["fuser", "-km", "/dev/snd"],
+    ["fuser", "--kill", "/dev/snd/pcmC0D0p"],
+    ["pactl", "suspend-sink", "@DEFAULT_SINK@", "1"],
+    ["pactl", "suspend-source", "0", "1"],
+    ["pw-metadata", "-d", "0", "default.audio.sink"],
+    ["pw-metadata", "-n", "default", "-d", "0"],
+    ["pw-metadata", "-r", "pipewire-0", "-d", "0"],
+    ["pw-metadata", "--delete", "0"],
 ]  # fmt: skip
 
 ALLOWED = [
@@ -483,6 +680,40 @@ ALLOWED = [
     ["busctl", "--user", "get-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1/unit/x",
      "org.freedesktop.systemd1.Unit", "ActiveState"],
     ["env", "LC_ALL=C", "ip", "-j", "route"],
+    # P-3b: Optionen mit Wert vor dem Verb, Positivliste, lesende D-Bus-Zugriffe
+    ["systemctl", "--user", "-p", "MainPID", "show", "pipewire.service"],
+    ["systemctl", "--user", "--property=MainPID", "show", "pipewire.service"],
+    ["systemctl", "--user", "--property", "MainPID", "show", "wireplumber.service"],
+    ["systemctl", "--user", "-pMainPID", "show", "pipewire-pulse.service"],
+    ["systemctl", "--user", "-qp", "MainPID", "show", "pipewire.service"],
+    ["systemctl", "--user", "-t", "service", "-o", "json", "list-units"],
+    ["systemctl", "--user", "--state=running", "list-units", "pipewire*"],
+    ["systemctl", "--user", "-n", "0", "status", "pipewire.service"],
+    ["systemctl", "--user", "list-dependencies", "--reverse", "pipewire.service"],
+    ["systemctl", "--user", "is-failed", "wireplumber.service"],
+    ["systemctl", "--user", "enable", "--now", "pipewire-airplay-gui-discover.service"],
+    ["systemctl", "--user", "--job-mode=fail", "restart", "pipewire-airplay-gui-discover.service"],
+    ["systemctl", "--user", "--no-block", "restart", "pipewire-airplay-gui-discover"],
+    ["systemctl", "--user", "start", "pipewire-airplay-gui-discover.socket"],
+    ["systemctl", "--user", "stop", "airplay-discover.service"],
+    ["systemctl", "--user", "disable", "--now", "raop-music-assistant"],
+    ["systemctl", "--user", "set-property", "pipewire-airplay-gui-discover.service", "CPUWeight=20"],
+    ["busctl", "--user", "introspect", "org.freedesktop.systemd1", "/org/freedesktop/systemd1"],
+    ["busctl", "--user", "tree", "org.freedesktop.systemd1"],
+    ["busctl", "--user", "status", "org.freedesktop.systemd1"],
+    ["gdbus", "introspect", "--session", "--dest", "org.freedesktop.systemd1", "--object-path",
+     "/org/freedesktop/systemd1"],
+    ["dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.systemd1",
+     "/org/freedesktop/systemd1/unit/pipewire_2eservice", "org.freedesktop.DBus.Properties.Get",
+     "string:org.freedesktop.systemd1.Unit", "string:ActiveState"],
+    ["pw-cli", "ls", "Node"],
+    ["pw-cli", "info", "42"],
+    ["pw-metadata", "-n", "default", "0", "default.configured.audio.sink", '{"name":"x"}'],
+    ["fuser", "-v", "/dev/snd/pcmC0D0p"],
+    ["nice", "-n", "10", "pipewire", "-c", "x.conf"],
+    ["timeout", "5", "pw-dump"],
+    ["env", "LC_ALL=C", "pw-dump"],
+    ["avahi-browse", "-rpt", "_raop._tcp"],
 ]  # fmt: skip
 
 
@@ -510,33 +741,57 @@ def test_fake_runner_is_guarded_before_recording() -> None:
     assert runner.calls == []  # nicht einmal „ausgeführt“
 
 
-def test_permit_allows_only_restart_or_start_with_user() -> None:
+PERMIT_OK = [
+    ["systemctl", "--user", "restart", "pipewire.service"],
+    ["systemctl", "--user", "try-restart", "wireplumber.service"],
+    ["systemctl", "--user", "--no-block", "start", "pipewire-pulse.service"],
+]
+PERMIT_STILL_FORBIDDEN = [
+    ["systemctl", "--user", "restart", "pipewire.service", "pipewire-pulse.service"],  # mehrere Units
+    ["systemctl", "--user", "restart", "pipewire.service", "pipewire-airplay-gui-discover.service"],
+    ["systemctl", "--user", "restart", "pipewire"],  # nur exakt <name>.service
+    ["systemctl", "--user", "restart", "pipewire.socket"],
+    ["systemctl", "--user", "restart", "pipewire-session-manager.service"],
+    ["systemctl", "--user", "restart", "pipewire*"],
+    ["systemctl", "--user", "--job-mode=replace", "restart", "pipewire.service"],
+    ["systemctl", "--user", "-j", "fail", "restart", "pipewire.service"],
+    ["systemctl", "--user", "--job-mode=isolate", "start", "wireplumber.service"],
+    ["systemctl", "--user", "-H", "host", "restart", "pipewire.service"],
+    ["systemctl", "--user", "reload-or-restart", "pipewire.service"],
+    ["systemctl", "--user", "stop", "pipewire.service"],
+    ["systemctl", "--user", "disable", "pipewire.socket"],
+    ["systemctl", "--user", "mask", "wireplumber.service"],
+    ["systemctl", "--user", "exit"],
+    ["systemctl", "restart", "pipewire.service"],  # ohne --user (System-Instanz)
+    ["kill", "1"],
+    ["sh", "-c", "systemctl --user restart pipewire.service"],
+    ["busctl", "--user", "call", "x", "/", "org.freedesktop.systemd1.Manager", "RestartUnit", "ss",
+     "pipewire.service"],
+]  # fmt: skip
+
+
+def test_permit_allows_exactly_one_protected_unit() -> None:
     permit = AudioRestartPermit(reason="Test: Notfall nach Rückfrage")
-    guard_argv(
-        ["systemctl", "--user", "restart", "pipewire.service", "pipewire-pulse.service"], permit=permit
-    )
-    guard_argv(["systemctl", "--user", "start", "wireplumber.service"], permit=permit)
-    for argv in (
-        ["systemctl", "--user", "stop", "pipewire"],
-        ["systemctl", "--user", "disable", "pipewire.socket"],
-        ["systemctl", "--user", "mask", "wireplumber"],
-        ["systemctl", "--user", "exit"],
-        ["systemctl", "restart", "pipewire"],  # ohne --user (System-Instanz)
-        ["kill", "1"],
-        [
-            "busctl",
-            "--user",
-            "call",
-            "x",
-            "/",
-            "org.freedesktop.systemd1.Manager",
-            "RestartUnit",
-            "ss",
-            "pipewire",
-        ],
-    ):
+    for argv in PERMIT_OK:
+        guard_argv(argv, permit=permit)
+        with pytest.raises(ForbiddenAudioAction):
+            guard_argv(argv)  # ohne Permit gesperrt
+    for argv in PERMIT_STILL_FORBIDDEN:
         with pytest.raises(ForbiddenAudioAction):
             guard_argv(argv, permit=permit)
+
+
+def test_is_allowed_unit() -> None:
+    for name in ("pipewire-airplay-gui-discover.service", "pipewire-airplay-gui-discover",
+                 "pipewire-airplay-gui-tray.socket", "pipewire-airplay-gui.service", "airplay-discover.service",
+                 "raop-music-assistant.service", "raop-music-assistant"):  # fmt: skip
+        assert is_allowed_unit(name), name
+    for name in ("pipewire.service", "pipewire", "wireplumber.service", "pipewire-pulse.socket",
+                 "pipewire-session-manager.service", "app.slice", "exit.target", "default.target",
+                 "pipewire-airplay-gui-discover.target", "pipewire-airplay-gui-*.service",
+                 "pipewire-airplay-gui-discover@x.service", "/x/pipewire-airplay-gui-discover.service",
+                 "filter-chain.service", "raop-music-assistant.socket", "", "pipewire-airplay-gui-.service"):  # fmt: skip
+        assert not is_allowed_unit(name), name
 
 
 def test_is_protected_unit() -> None:

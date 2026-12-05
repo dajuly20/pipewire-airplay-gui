@@ -1,8 +1,8 @@
 # Makefile – PipeWire AirPlay GUI (RAOP)
 #
-#   make install     prüfen → alte Einrichtung entfernen → installieren → einrichten (startet sofort)
+#   make install     prüfen → alte Einrichtung entfernen → installieren → Suchdienst einrichten + starten
 #   make uninstall   eigene Dateien + Altlasten entfernen (mit Sicherung) → Programm entfernen
-#   make check       nur prüfen, ändert nichts
+#   make check       nur prüfen, ändert nichts (inkl. airplayctl check)
 #   make status      AirPlay-Ziele anzeigen
 #   make test        Tests (braucht pytest)
 #
@@ -24,7 +24,8 @@ SRC_CTL  := PYTHONPATH=$(CURDIR)/src $(PYTHON) -m pwairplay.cli
 help:
 	@sed -n '3,10p' Makefile | sed 's/^# \{0,1\}//'
 
-## Voraussetzungen prüfen (ändert nichts). Später übernimmt das `airplayctl check`.
+## Voraussetzungen prüfen (ändert nichts). Eigene Grundprüfung (pipx, Python-Pakete), danach `airplayctl check`
+## aus dem Quellordner, falls vorhanden (Suchdienst, alte Einrichtung, Firewall).
 check:
 	@ok=1; \
 	say() { printf '  %-26s %s\n' "$$1" "$$2"; }; \
@@ -42,7 +43,8 @@ check:
 	  echo "  sudo apt install pipx python3-gi python3-yaml gir1.2-glib-2.0 avahi-daemon pulseaudio-utils pipewire-bin libpipewire-0.3-modules"; \
 	  exit 1; fi
 
-## 1. prüfen  2. Altlasten entfernen (Sicherung, kein PipeWire-Neustart)  3. pipx-Installation  4. einrichten + starten
+## 1. prüfen  2. Altlasten entfernen (Sicherung, kein PipeWire-Neustart)  3. pipx-Installation
+## 4. airplayctl install --yes: Suchdienst pipewire-airplay-gui-discover.service anlegen, enable, über apply starten
 install: check
 	@echo; echo "== Alte Einrichtung entfernen (falls vorhanden) =="
 	@$(SRC_CTL) uninstall --yes
@@ -52,8 +54,8 @@ install: check
 	@if command -v airplayctl >/dev/null && airplayctl install --help >/dev/null 2>&1; then \
 	  airplayctl install --yes; \
 	else \
-	  echo "  airplayctl install kommt mit Phase 1 (Suchdienst) und Phase 2 (Tray)."; \
-	  echo "  Bis dahin ist nur die Kommandozeile installiert: airplayctl status"; \
+	  echo "  airplayctl install nicht gefunden: Suchdienst NICHT eingerichtet."; \
+	  echo "  Nach 'pipx ensurepath' und neuem Terminal: airplayctl install --yes"; \
 	fi
 	@command -v airplayctl >/dev/null || echo "Hinweis: ~/.local/bin fehlt im PATH -> einmal 'pipx ensurepath', dann neues Terminal."
 

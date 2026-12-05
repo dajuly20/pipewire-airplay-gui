@@ -1,0 +1,27 @@
+# Erzeugt von pipewire-airplay-gui (airplayctl install), Vorlage: filter-chain.service.
+# Eigener PipeWire-Client-Prozess mit raop-discover; das Haupt-PipeWire wird nie angefasst (ADR-0005).
+# Kein Also= im [Install] (ADR-0005 Kontext 8).
+[Unit]
+Description=PipeWire AirPlay GUI (RAOP): AirPlay-Ausgänge (raop-discover im eigenen Prozess)
+Documentation=https://github.com/dajuly20/pipewire-airplay-gui
+After=pipewire.service pipewire-session-manager.service
+BindsTo=pipewire.service
+ConditionPathExists=@DISCOVER_CONF@
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+Type=simple
+ExecStart=@PIPEWIRE@ -c @DISCOVER_CONF@
+Restart=on-failure
+RestartSec=5
+Slice=session.slice
+
+[Install]
+WantedBy=default.target pipewire.service

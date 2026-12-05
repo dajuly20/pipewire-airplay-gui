@@ -58,26 +58,42 @@ class PwGraph:
     default_sink: str | None = None
 
     def client_pid(self, client_id: int | None) -> int | None:
+        """PID des Prozesses hinter dem Client, für die Zuordnung zu Dienst/cgroup.
+
+        ``pipewire.sec.pid`` (vom Server über ``SO_PEERCRED`` gesetzt, nicht fälschbar) geht vor
+        ``application.process.id`` (vom Client selbst gemeldet). Bei pipewire-pulse-Clients ist ``sec.pid`` der
+        pipewire-pulse-Prozess, nicht die App: für „wem gehört dieser Ausgang“ ist genau das richtig.
+        """
         if client_id is None:
             return None
-        v = self.clients.get(client_id, {}).get("application.process.id")
-        try:
-            return int(v) if v is not None else None
-        except (TypeError, ValueError):
-            return None
+        return client_props_pid(self.clients.get(client_id, {}))
 
     @property
     def main_pid(self) -> int | None:
         """PID des Haupt-PipeWire (Client mit ``core.daemon``)."""
         for props in self.clients.values():
             if props.get("core.daemon") is True:
-                pid = props.get("application.process.id")
-                return int(pid) if isinstance(pid, int) else None
+                return client_props_pid(props)
         return None
 
     @property
     def has_main_discover(self) -> bool:
         return any(m.name == RAOP_DISCOVER for m in self.modules.values())
+
+
+def client_props_pid(props: Mapping[str, Any]) -> int | None:
+    """``pipewire.sec.pid`` bevorzugt, sonst ``application.process.id``; nur positive Ganzzahlen."""
+    for key in ("pipewire.sec.pid", "application.process.id"):
+        v = props.get(key)
+        if v is None or isinstance(v, bool):
+            continue
+        try:
+            pid = int(v)
+        except (TypeError, ValueError):
+            continue
+        if pid > 0:
+            return pid
+    return None
 
 
 def _parse_args(raw: Any) -> dict[str, Any]:

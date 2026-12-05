@@ -540,6 +540,34 @@ def test_streaming_outputs_by_cgroup_not_name() -> None:
     assert un.streaming_outputs(idle, proc, "raop-music-assistant.service") == ()
 
 
+def _graph_with_client_props(**props: object) -> object:
+    from pwairplay.state.graph import parse_graph
+
+    data = json.loads(pw_dump_text(running_node=MA_NODE))
+    for o in data:
+        if o.get("type") == "PipeWire:Interface:Client" and o.get("id") == 249:  # Client von Node 203
+            o["info"]["props"].update(props)
+    return parse_graph(data)
+
+
+def test_streaming_outputs_prefers_sec_pid() -> None:
+    """P-3b, 9: ``pipewire.sec.pid`` (vom Server gesetzt) schlägt die selbst gemeldete ``application.process.id``."""
+    proc = FakeProc(dict(CGROUPS))
+    unit = "raop-music-assistant.service"
+    # Client lügt bei application.process.id, sec.pid stimmt → Zuordnung bleibt richtig.
+    g = _graph_with_client_props(**{"application.process.id": 1, "pipewire.sec.pid": MA_PID})
+    assert un.streaming_outputs(g, proc, unit) == ("raop_sink.music-assistant.lan",)  # type: ignore[arg-type]
+    assert g.client_pid(249) == MA_PID  # type: ignore[attr-defined]
+    # sec.pid zeigt auf einen anderen Prozess → nicht unser Dienst, egal was application.process.id sagt.
+    g = _graph_with_client_props(**{"application.process.id": MA_PID, "pipewire.sec.pid": 733375})
+    assert un.streaming_outputs(g, proc, unit) == ()  # type: ignore[arg-type]
+    # Ohne sec.pid: Rückfall auf application.process.id; Unsinn (bool, 0, Text) zählt nicht.
+    g = _graph_with_client_props(**{"pipewire.sec.pid": None, "application.process.id": str(MA_PID)})
+    assert g.client_pid(249) == MA_PID  # type: ignore[attr-defined]
+    g = _graph_with_client_props(**{"pipewire.sec.pid": True, "application.process.id": "x"})
+    assert g.client_pid(249) is None  # type: ignore[attr-defined]
+
+
 def test_symlinked_file_only_link_removed(tmp_path: Path) -> None:
     """Liegt die Datei als Link ins Repo, wird nur der Link entfernt, nie das Repo-Original."""
     repo = tmp_path / "repo"
@@ -632,6 +660,119 @@ def test_restore_also_protected_not_enabled(tmp_path: Path) -> None:
     assert p["own_wants"].is_symlink()  # Link kommt aus der Sicherung
     assert snapshot(tmp_path) == before
     assert_audio_stack_untouched(r)
+
+
+# P-3b, 7: Inhalt der Units vor dem Zurückschreiben prüfen
+UNSAFE_UNITS = {
+    "partof": (OWN_UNIT_TEXT.replace("[Service]", "PartOf=pipewire.service\n[Service]"), "PartOf=pipewire.service"),
+    "conflicts": (OWN_UNIT_TEXT.replace("[Service]", "Conflicts=wireplumber.service\n[Service]"),
+                  "Conflicts=wireplumber.service"),
+    "requisite": (OWN_UNIT_TEXT.replace("[Service]", "Requisite=pipewire-pulse.socket\n[Service]"),
+                  "Requisite=pipewire-pulse.socket"),
+    "propagates": (OWN_UNIT_TEXT.replace("[Service]", "PropagatesStopTo=pipewire\n[Service]"),
+                   "PropagatesStopTo=pipewire"),
+    "exec_systemctl": (OWN_UNIT_TEXT.replace("[Install]", "ExecStopPost=/usr/bin/systemctl --user restart "
+                                             "wireplumber.service\n[Install]"), "ExecStopPost=…systemctl"),
+    "exec_kill": (OWN_UNIT_TEXT.replace("[Install]", "ExecStartPre=-/bin/kill -HUP 1\n[Install]"),
+                  "ExecStartPre=…kill"),
+    "exec_pwcli": (OWN_UNIT_TEXT.replace("[Install]", "ExecStartPost=pw-cli destroy 29\n[Install]"),
+                   "ExecStartPost=…pw-cli"),
+    "exec_pactl": (OWN_UNIT_TEXT.replace("[Install]", "ExecReload=pactl exit\n[Install]"), "ExecReload=…pactl"),
+    "foreign": ("[Service]\nExecStart=/usr/bin/true\n[Install]\nWantedBy=default.target\n", "not_owned"),
+}  # fmt: skip
+
+
+def test_unit_restore_problems() -> None:
+    assert (
+        un.unit_restore_problems(
+            "raop-music-assistant.service", (FIX / "raop-music-assistant.service").read_bytes()
+        )
+        == ()
+    )
+    assert un.unit_restore_problems("pipewire-airplay-gui-discover.service", OWN_UNIT_TEXT.encode()) == ()
+    harmless = OWN_UNIT_TEXT.replace("[Service]", "Conflicts=other.service\nPartOf=foo.target\n"
+                                     "# PartOf=pipewire.service\n[Service]")  # fmt: skip
+    assert un.unit_restore_problems("pipewire-airplay-gui-discover.service", harmless.encode()) == ()
+    for text, expected in UNSAFE_UNITS.values():
+        problems = un.unit_restore_problems("pipewire-airplay-gui-discover.service", text.encode())
+        assert expected in problems, (expected, problems)
+    assert un.unit_restore_problems("raop-music-assistant.service", None) == ("not_owned",)
+    assert "not_owned" in un.unit_restore_problems("raop-music-assistant.service", OWN_UNIT_TEXT.encode())
+
+
+@pytest.mark.parametrize("variant", sorted(UNSAFE_UNITS))
+def test_restore_unsafe_unit_is_kept_not_enabled_or_started(tmp_path: Path, variant: str) -> None:
+    """Manipulierte/fremde Unit in der Sicherung: weder zurückschreiben noch enable/start, Rest normal."""
+    text, expected = UNSAFE_UNITS[variant]
+    p = install_all(tmp_path)
+    ctx, r = make_ctx(tmp_path)
+    states(r, active=True)
+    plan = un.execute(ctx, un.plan_uninstall(ctx))
+    assert plan.ok and plan.backup_dir is not None, plan.errors
+    # Sicherung nachträglich verändern (Inhalt + Prüfsumme), wie es ein Angreifer oder Fehler könnte.
+    mpath = plan.backup_dir / un.MANIFEST
+    manifest = json.loads(mpath.read_text(encoding="utf-8"))
+    entry = next(e for e in manifest["files"] if e["path"] == str(p["own_unit"]))
+    (plan.backup_dir / entry["backup"]).write_bytes(text.encode())
+    entry["sha256"] = files.sha256_bytes(text.encode())
+    entry["size"] = len(text.encode())
+    mpath.write_text(json.dumps(manifest), encoding="utf-8")
+
+    r.calls.clear()
+    res = un.plan_restore(ctx, plan.backup_dir)
+    kept = [a for a in res.actions if a.kind == "keep" and a.reason == "unit_unsafe"]
+    assert {a.path for a in kept} == {p["own_unit"], p["own_wants"]}
+    assert all(expected in a.entries for a in kept)
+    own = "pipewire-airplay-gui-discover.service"
+    assert not [a for a in res.actions if a.unit == own and a.kind in ("enable_unit", "start_unit")]
+    assert "greift auf eine Audio-Unit durch" in un.format_text(res)
+    un.execute(ctx, res)
+    assert res.ok, res.errors
+    assert not p["own_unit"].exists() and not p["own_wants"].is_symlink()
+    v = r.verbs()
+    assert ("enable", own) not in v and ("start", own) not in v
+    assert ("enable", "raop-music-assistant.service") in v and ("start", "raop-music-assistant.service") in v
+    assert_audio_stack_untouched(r)
+
+
+def test_restore_unit_only_in_units_list_checks_disk_content(tmp_path: Path) -> None:
+    """Steht die Unit nur in ``units`` (Datei nicht gesichert), entscheidet der Inhalt auf der Platte."""
+    text, _expected = UNSAFE_UNITS["partof"]
+    p = install_all(tmp_path, own_unit=text)
+    b = un.Backup(p["backup"], "20261205-200000", {"command": "uninstall"})
+    b.add_unit(
+        "pipewire-airplay-gui-discover.service", p["own_unit"], {"enabled": "enabled", "active": "active"}
+    )
+    b.add_unit("raop-music-assistant.service", p["unit"], {"enabled": "enabled", "active": "active"})
+    b.commit()
+    assert b.dir is not None
+    ctx, r = make_ctx(tmp_path)
+    res = un.plan_restore(ctx, b.dir)
+    kinds = {(a.kind, a.unit) for a in res.actions}
+    assert ("keep", "pipewire-airplay-gui-discover.service") in kinds
+    assert ("enable_unit", "pipewire-airplay-gui-discover.service") not in kinds
+    assert ("start_unit", "pipewire-airplay-gui-discover.service") not in kinds
+    assert ("enable_unit", "raop-music-assistant.service") in kinds
+    un.execute(ctx, res)
+    assert res.ok, res.errors
+    assert_audio_stack_untouched(r)
+
+
+def test_restore_symlinked_unit_checks_link_target(tmp_path: Path) -> None:
+    text, expected = UNSAFE_UNITS["exec_systemctl"]
+    repo = tmp_path / "repo"
+    write(repo / "pipewire-airplay-gui-discover.service", text)
+    p = P(tmp_path / "home")
+    p["own_unit"].parent.mkdir(parents=True)
+    p["own_unit"].symlink_to(repo / "pipewire-airplay-gui-discover.service")
+    ctx, r = make_ctx(tmp_path / "home")
+    r.enabled["pipewire-airplay-gui-discover.service"] = "enabled"
+    plan = un.execute(ctx, un.plan_uninstall(ctx))
+    assert plan.ok, plan.errors
+    res = un.plan_restore(ctx, plan.backup_dir)  # type: ignore[arg-type]
+    kept = [a for a in res.actions if a.kind == "keep" and a.reason == "unit_unsafe"]
+    assert [a.path for a in kept] == [p["own_unit"]] and expected in kept[0].entries
+    assert not [a for a in res.actions if a.kind in ("enable_unit", "start_unit")]
 
 
 def test_restore_rejects_foreign_paths_and_bad_checksum(tmp_path: Path) -> None:

@@ -37,7 +37,8 @@ JSON (``airplayctl uninstall --json``, ``schema_version`` 2, Felder stabil; 2 = 
     ``system``
   - ``reason``: stabiler Code, siehe :data:`REASON_TEXTS`
   - ``entries``: tote WirePlumber-Einträge (``stale_state``) bzw. geschützte ``Also=``-Units (``remove_unit``,
-    ``keep``/``also_protected``), sonst ``[]``
+    ``keep``/``also_protected``) bzw. Befunde der Inhaltsprüfung (``keep``/``unit_unsafe``, z. B.
+    ``not_owned``, ``PartOf=pipewire.service``, ``ExecStop=…systemctl``), sonst ``[]``
   - ``before``: ``{enabled, active}`` bei Units, sonst null
   - ``streaming``: Ausgänge (node.name) mit laufendem Ton bei ``remove_unit``, ``null`` = nicht prüfbar, sonst ``[]``
   - ``disable``: bei ``remove_unit`` true (``systemctl disable``) oder false (nur Links, wegen ``Also=``), sonst null
@@ -108,6 +109,10 @@ REASON_TEXTS: Mapping[str, str] = {
     "wp_restore_stream": N_("WirePlumber: gemerkte Lautstärken und Ziele"),
     "wp_runtime_owned": N_("WirePlumber-Zustand gehört WirePlumber, wird nicht zurückgeschrieben"),
     "also_protected": N_("[Install] nennt eine Audio-Unit unter Also=, nur Links werden zurückgeschrieben"),
+    "unit_unsafe": N_(
+        "Unit aus der Sicherung ist nicht von uns oder greift auf eine Audio-Unit durch; "
+        "wird weder zurückgeschrieben noch eingeschaltet oder gestartet"
+    ),
     "foreign_content": N_("fremder Inhalt, bleibt"),
     "main_discover_running": N_("raop-discover läuft im Haupt-PipeWire weiter"),
     "units_changed": N_("systemd neu einlesen"),
@@ -279,6 +284,55 @@ def protected_also(lay: Layout, unit: str, data: bytes) -> tuple[str, ...]:
             if extra is not None:
                 also.extend(install_also(extra))
     return tuple(u for u in also if is_protected_unit(u))
+
+
+#: Abhängigkeiten, über die unsere Unit eine Audio-Unit anhalten, neu laden oder anwerfen könnte (ADR-0005).
+_COUPLING_KEYS = frozenset(
+    {
+        "Conflicts",
+        "PartOf",
+        "Requisite",
+        "PropagatesStopTo",
+        "StopPropagatedFrom",
+        "PropagatesReloadTo",
+        "ReloadPropagatedFrom",
+        "OnFailure",
+        "OnSuccess",
+        "Upholds",
+    }
+)
+#: Programme, die in Exec*-Zeilen einer zurückgeschriebenen Unit nichts zu suchen haben.
+_EXEC_FORBIDDEN_RE = re.compile(
+    r"\b(systemctl|kill|pkill|killall5?|pw-cli|pactl|busctl|gdbus|dbus-send|qdbus6?)\b"
+)
+
+
+def unit_restore_problems(unit: str, data: bytes | None) -> tuple[str, ...]:
+    """Befunde gegen das Zurückschreiben/Einschalten einer Unit aus der Sicherung (leer = unbedenklich).
+
+    ``not_owned`` (Inhalt stammt nicht von setup-airplay.sh/pipewire-airplay-gui), ``<Schlüssel>=<Unit>`` für
+    ``Conflicts=``/``PartOf=``/``Requisite=``/``PropagatesStopTo=`` … auf eine geschützte Unit und
+    ``<Exec*>=…<programm>`` für systemctl, kill, pw-cli, pactl, D-Bus-Programme in ``Exec*=``.
+    """
+    if data is None:
+        return ("not_owned",)
+    out: list[str] = []
+    if not owns_unit(unit, data):
+        out.append("not_owned")
+    text = data.decode("utf-8", "replace").replace("\\\n", " ")
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if not line or line.startswith(("#", ";", "[")):
+            continue
+        key, sep, value = line.partition("=")
+        key = key.strip()
+        if not sep:
+            continue
+        if key in _COUPLING_KEYS:
+            out += [f"{key}={u}" for u in value.split() if is_protected_unit(u)]
+        elif key.startswith("Exec"):
+            out += [f"{key}=…{m.group(1)}" for m in _EXEC_FORBIDDEN_RE.finditer(value)]
+    return tuple(out)
 
 
 def streaming_outputs(graph: PwGraph, proc: ProcReader, unit: str) -> tuple[str, ...]:
@@ -808,6 +862,7 @@ def plan_restore(ctx: SystemContext, source: Path) -> Plan:
     plan = Plan("restore", source_dir=source, backup_root=lay.backup_root)
     seen: set[str] = set()
     unit_payloads: dict[Path, bytes] = {}
+    checked: list[tuple[Path, dict[str, Any], str, bytes]] = []
     for raw in manifest.get("files", []):
         entry = validate_entry(raw)
         if entry["path"] in seen:
@@ -823,7 +878,22 @@ def plan_restore(ctx: SystemContext, source: Path) -> Plan:
             continue
         if not lay.is_allowed(path):
             raise UninstallError(_("Pfad aus dem Manifest ist nicht erlaubt: {path}").format(path=path))
-        payload = _backup_payload(source, entry)
+        checked.append((path, entry, category, _backup_payload(source, entry)))
+    unit_names = {name for name, _c in lay.units()}
+    # Inhalt der Units aus der Sicherung prüfen, bevor irgendetwas zurückgeschrieben wird (P-3b).
+    unsafe: dict[str, tuple[str, ...]] = {}
+    for path, entry, _category, payload in checked:
+        if path.parent == lay.unit_dir and path.name in unit_names:
+            # Liegt die Unit als Link (z. B. ins Repo), zählt der Inhalt des Linkziels.
+            content = payload if entry["type"] == "file" else _read(path.parent / os.fsdecode(payload))
+            problems = unit_restore_problems(path.name, content)
+            if problems:
+                unsafe[path.name] = problems
+    for path, entry, category, payload in checked:
+        if path.name in unsafe:
+            # Unit-Datei und ihre *.wants-Links bleiben weg; enable/start entfällt unten.
+            plan.actions.append(Action("keep", category, "unit_unsafe", path=path, entries=unsafe[path.name]))
+            continue
         if entry["type"] == "file":
             unit_payloads[path] = payload
         a = Action("restore_file", category, "restore", path=path, manifest_entry=dict(entry))
@@ -843,13 +913,21 @@ def plan_restore(ctx: SystemContext, source: Path) -> Plan:
         if not isinstance(u, dict):
             raise _bad(u)
         unit = str(u.get("unit", ""))
-        if unit not in {name for name, _c in lay.units()}:
+        if unit not in unit_names:
             raise UninstallError(_("Unit aus dem Manifest ist nicht erlaubt: {unit}").format(unit=unit))
         before = {"enabled": str(u.get("enabled_before")), "active": str(u.get("active_before"))}
         cat = "legacy" if unit == LEGACY_UNIT else "own"
+        if before["enabled"] != "enabled" and before["active"] != "active":
+            continue
+        data = unit_payloads.get(lay.unit_dir / unit) or _read(lay.unit_dir / unit)
+        problems = unsafe.get(unit) or unit_restore_problems(unit, data)
+        if problems:
+            # Weder enable noch start: der Inhalt (aus der Sicherung bzw. auf der Platte) ist nicht geprüft gut.
+            if unit not in unsafe:
+                plan.actions.append(Action("keep", cat, "unit_unsafe", unit=unit, entries=problems))
+            continue
         if before["enabled"] == "enabled":
-            data = unit_payloads.get(lay.unit_dir / unit) or _read(lay.unit_dir / unit) or b""
-            protected = protected_also(lay, unit, data)
+            protected = protected_also(lay, unit, data or b"")
             if protected:
                 # enable würde die Audio-Unit mit einschalten; die *.wants-Links kommen aus der Sicherung.
                 plan.actions.append(
@@ -1120,6 +1198,7 @@ __all__ = [
     "load_manifest",
     "owns_file",
     "owns_unit",
+    "unit_restore_problems",
     "plan_restore",
     "plan_uninstall",
     "refuse_root",

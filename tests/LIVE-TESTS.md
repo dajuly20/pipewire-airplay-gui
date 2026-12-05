@@ -663,3 +663,15 @@ kann der Ton also kurz aus einem anderen Lautsprecher kommen → „Schutz bei V
 - Danach: pipewire/pipewire-pulse/wireplumber aktiv, 0 RAOP-Ausgänge, Standard = alsa_output.pci-…analog-stereo,
   keine raop-Reste in WirePlumber-Dateien, ReSpeaker liefert Pegel (peak 8268) ohne Profil-Trick.
 - Offen: Chrome und Claude-App müssen neu gestartet werden (Julian). `--restore` live noch nicht getestet.
+
+### 2026-12-05 19:30–19:48 – Hörtest Onkyo über Music Assistant (S2-4, mit Julian)
+- 19:30 Testton an `airplay.onkyo-tx-nr575e-e6c195-music-assistant`: MA meldet „Streaming to Onkyo via RAOP“.
+- 19:32:36 pavucontrol geöffnet → alle AirPlay-Ausgänge verbinden sich (Pegelanzeige liest jeden Ausgang mit):
+  MA startet Sitzungen für Sony und Lars' Boxen, 19:32:39 „Onkyo ended the AirPlay session (another sender took over)“.
+  Danach blieb die Laptop→MA-Verbindung offen, aber stumm; weitere Testtöne lösten in MA nichts aus. (MA-Protokoll in UTC.)
+- Radio direkt aus MA auf dem Onkyo: hörbar (Weg MA→Onkyo ok).
+- pavucontrol geschlossen (Julians OK, exakte PID), Standardausgang kurz auf den Dock-Ausgang → alle AirPlay-Ausgänge
+  SUSPENDED, Verbindungen getrennt.
+- 19:47:31 Testton: Verbindung steht, MA startet aber nicht (2 s nach Ende der alten Sitzung).
+- 19:48:13 Testton: MA „Playback started“ → „Streaming to Onkyo via RAOP“; **Julian hört den Ton.** Standardausgang zurück.
+- PipeWire-PIDs unverändert, kein Neustart. Folgepunkt S2-7 im BACKLOG.

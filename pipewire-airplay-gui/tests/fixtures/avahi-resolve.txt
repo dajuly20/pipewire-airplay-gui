@@ -1,0 +1,30 @@
+### avahi-resolve -4 -n music.local
+music.local	192.168.188.197
+# rc=0
+### avahi-resolve -6 -n music.local
+music.local	fe80::be24:11ff:fee1:8460
+# rc=0
+### avahi-resolve -4 -n Onkyo-TX-NR575E-E6C195.local
+Onkyo-TX-NR575E-E6C195.local	192.168.188.173
+# rc=0
+### avahi-resolve -6 -n Onkyo-TX-NR575E-E6C195.local
+Onkyo-TX-NR575E-E6C195.local	fe80::209:b0ff:fee6:c195
+# rc=0
+### avahi-resolve -4 -n pi4remoteAudioSink.local
+pi4remoteAudioSink.local	192.168.188.77
+# rc=0
+### avahi-resolve -6 -n pi4remoteAudioSink.local
+pi4remoteAudioSink.local	fe80::2483:29ca:123c:88e4
+# rc=0
+### avahi-resolve -4 -n sony-wohnzimmer.local
+sony-wohnzimmer.local	192.168.188.70
+# rc=0
+### avahi-resolve -6 -n sony-wohnzimmer.local
+Got SIGTERM, quitting.
+# rc=124
+### avahi-resolve -4 -n d5369777-music-assistant.local
+Got SIGTERM, quitting.
+# rc=124
+### avahi-resolve -6 -n d5369777-music-assistant.local
+Got SIGTERM, quitting.
+# rc=124

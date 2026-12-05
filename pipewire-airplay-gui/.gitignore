@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+*.whl
+
+# Umgebungen
+.venv/
+venv/
+.env
+
+# Werkzeuge
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.tox/
+
+# Paketbau (lokal)
+packaging/**/*.deb
+packaging/**/*.rpm
+packaging/**/*.pkg.tar.*
+packaging/**/*.snap
+packaging/**/*.flatpak
+packaging/**/.flatpak-builder/
+packaging/**/build-dir/

@@ -1,0 +1,92 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pipewire-airplay-gui"
+version = "0.1.0.dev0"
+description = "AirPlay-Lautsprecher (RAOP) unter PipeWire finden, reparieren und umschalten: Tray-Programm und airplayctl"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "GPL-3.0-or-later" }
+authors = [{ name = "pipewire-airplay-gui contributors" }]
+keywords = ["pipewire", "airplay", "raop", "audio", "tray"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: X11 Applications :: GTK",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Multimedia :: Sound/Audio",
+]
+# Einzige pip-Abhängigkeit. PyGObject (gi), GTK3, AppIndicator, PipeWire und Avahi kommen
+# als Systempakete der Distribution (siehe README und packaging/README.md), nicht über pip.
+dependencies = ["PyYAML>=5.4"]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+lint = ["ruff>=0.4", "mypy>=1.8", "types-PyYAML"]
+
+[project.scripts]
+airplayctl = "pwairplay.cli:main"
+
+[project.gui-scripts]
+pipewire-airplay-gui = "pwairplay.gui:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pwairplay = ["py.typed"]
+
+# ---------------------------------------------------------------- pytest
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "live: braucht echtes PipeWire/Avahi (siehe tests/LIVE-TESTS.md); in CI abgeschaltet",
+]
+
+# ---------------------------------------------------------------- ruff
+[tool.ruff]
+target-version = "py310"
+line-length = 110
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes
+    "I",        # isort
+    "B",        # bugbear
+    "UP",       # pyupgrade
+    "SIM",      # simplify
+    "S602", "S604", "S605",  # kein shell=True (ADR-0001)
+    "TID",      # Importregeln
+]
+ignore = ["E501"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"gi".msg = "gi nur in pwairplay.gui und den gi-Adaptern system/runner.py, gloop.py, avahi.py (ADR-0001)."
+
+[tool.ruff.lint.per-file-ignores]
+"src/pwairplay/gui/**" = ["TID251"]
+# Nur die gi-Adapter in system dürfen GLib/Gio/GObject (ADR-0001); dass es nur diese drei sind, prüft
+# zusätzlich tests/test_imports.py.
+"src/pwairplay/system/runner.py" = ["TID251"]
+"src/pwairplay/system/gloop.py" = ["TID251"]
+"src/pwairplay/system/avahi.py" = ["TID251"]
+"tests/**" = ["S", "TID251"]
+
+# ---------------------------------------------------------------- mypy
+[tool.mypy]
+python_version = "3.10"
+files = ["src/pwairplay"]
+strict = true
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = ["gi", "gi.*"]
+ignore_missing_imports = true

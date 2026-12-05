@@ -17,7 +17,8 @@ lesend, getestet mit echten Fixtures. Die riskanten Annahmen aus Konzept Abschni
 | S1-4 | Bibliothek lesend: avahi-Parser, Adress-Prüfung (Route, fe80::, eigene Docker-Netze) + Auflösung, Zustand aus pw-dump, `airplayctl status [--json]` | backend-entwickler | S1-1, S1-3 | fertig |
 | S1-5 | Review von S1-3 und S1-4 | code-reviewer | S1-3, S1-4 | fertig: nichts Blockierendes, 8× „sollte“ |
 | S1-8 | Review-Befunde beheben (Avahi-Freigabe, Rückfall, Identität, macvlan, Steuerzeichen, Exit-Codes, Import-Test, Kleinigkeiten) | backend-entwickler | S1-5 | fertig (Nach-Review: commitbar) |
-| S1-9 | `airplayctl uninstall` (Probelauf, Sicherung, --restore, Altlasten + WirePlumber-Zustand, optional PipeWire-Neustart) + 4 Kleinigkeiten aus Nach-Review | backend-entwickler | S1-8 | läuft |
+| S1-9 | `airplayctl uninstall` (Probelauf, Sicherung, --restore, Altlasten + WirePlumber-Zustand, optional PipeWire-Neustart) + 4 Kleinigkeiten aus Nach-Review | backend-entwickler | S1-8 | fertig (Review: freigegeben, 7× sollte offen; live ausgeführt 18:08) |
+| S1-10 | Review-Befunde uninstall: WirePlumber nach Stop-Fehler wieder starten, Signale im kritischen Abschnitt sperren, Sicherungspfad bei Abbruch ausgeben, Root/unknown-Unit abbrechen, Hinweistexte, Manifest-Felder prüfen (mode, link_target), wpstate nur an \n trennen, Konzept 6/ADR-0002 §5 nachziehen | backend-entwickler + architekt | S1-9 | offen |
 | S1-6 | Live-Tests 1–4 (Dienst-Neustart bei laufendem Stream, PipeWire-Neustart, Hörtest reparierte Adressen, Trennen) | Koordinator + Julian | S1-1 | offen |
 | S1-7 | README-Gerüst für airplay-panel (was es kann, was nicht, AirPlay 1) | doku-ux | – | fertig (Fragen offen) |
 

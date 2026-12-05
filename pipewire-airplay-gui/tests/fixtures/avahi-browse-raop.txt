@@ -1,0 +1,36 @@
++;enx5c857e3ef31e;IPv6;E45F01642431\064K\195\188che;AirTunes Remote Audio;local
++;enx5c857e3ef31e;IPv6;0009B0E6C195\064Onkyo\032TX-NR575E\032E6C195;AirTunes Remote Audio;local
++;enx5c857e3ef31e;IPv4;4C201FF993D8\064K\195\188che\032\124\032Music\032Assistant;AirTunes Remote Audio;local
++;enx5c857e3ef31e;IPv4;FADBD4B21C91\064sony-wohnzimmer\032\124\032Music\032Assistant;AirTunes Remote Audio;local
++;enx5c857e3ef31e;IPv4;4737AF9D15ED\064Onkyo\032TX-NR575E\032E6C195\032\124\032Music\032Assistant;AirTunes Remote Audio;local
++;enx5c857e3ef31e;IPv4;3EAE1B4D661E\064Speaker\032Lars\032Boxen\032\124\032Music\032Assistant;AirTunes Remote Audio;local
++;enx5c857e3ef31e;IPv4;D8D43C4A473D\064sony-wohnzimmer;AirTunes Remote Audio;local
++;enx5c857e3ef31e;IPv4;E45F01642431\064K\195\188che;AirTunes Remote Audio;local
++;enx5c857e3ef31e;IPv4;0009B0E6C195\064Onkyo\032TX-NR575E\032E6C195;AirTunes Remote Audio;local
++;wlp147s0;IPv6;E45F01642431\064K\195\188che;AirTunes Remote Audio;local
++;wlp147s0;IPv6;0009B0E6C195\064Onkyo\032TX-NR575E\032E6C195;AirTunes Remote Audio;local
++;wlp147s0;IPv4;4C201FF993D8\064K\195\188che\032\124\032Music\032Assistant;AirTunes Remote Audio;local
++;wlp147s0;IPv4;FADBD4B21C91\064sony-wohnzimmer\032\124\032Music\032Assistant;AirTunes Remote Audio;local
++;wlp147s0;IPv4;4737AF9D15ED\064Onkyo\032TX-NR575E\032E6C195\032\124\032Music\032Assistant;AirTunes Remote Audio;local
++;wlp147s0;IPv4;3EAE1B4D661E\064Speaker\032Lars\032Boxen\032\124\032Music\032Assistant;AirTunes Remote Audio;local
++;wlp147s0;IPv4;0009B0E6C195\064Onkyo\032TX-NR575E\032E6C195;AirTunes Remote Audio;local
++;wlp147s0;IPv4;E45F01642431\064K\195\188che;AirTunes Remote Audio;local
++;wlp147s0;IPv4;D8D43C4A473D\064sony-wohnzimmer;AirTunes Remote Audio;local
+=;enx5c857e3ef31e;IPv4;4C201FF993D8\064K\195\188che\032\124\032Music\032Assistant;AirTunes Remote Audio;local;music.local;172.17.0.1;7779;"pw=false" "txtvers=1" "ch=2" "cn=0,1" "ek=1" "et=0,1" "sv=false" "da=true" "sr=44100" "ss=16" "md=0,1,2" "vn=65537" "tp=TCP,UDP" "vs=105.1" "am=ShairportSync" "fv=76400.10" "sf=0x4"
+=;enx5c857e3ef31e;IPv4;FADBD4B21C91\064sony-wohnzimmer\032\124\032Music\032Assistant;AirTunes Remote Audio;local;music.local;172.17.0.1;7607;"pw=false" "txtvers=1" "ch=2" "cn=0,1" "ek=1" "et=0,1" "sv=false" "da=true" "sr=44100" "ss=16" "md=0,1,2" "vn=65537" "tp=TCP,UDP" "vs=105.1" "am=ShairportSync" "fv=76400.10" "sf=0x4"
+=;enx5c857e3ef31e;IPv4;4737AF9D15ED\064Onkyo\032TX-NR575E\032E6C195\032\124\032Music\032Assistant;AirTunes Remote Audio;local;music.local;172.17.0.1;7331;"pw=false" "txtvers=1" "ch=2" "cn=0,1" "ek=1" "et=0,1" "sv=false" "da=true" "sr=44100" "ss=16" "md=0,1,2" "vn=65537" "tp=TCP,UDP" "vs=105.1" "am=ShairportSync" "fv=76400.10" "sf=0x4"
+=;enx5c857e3ef31e;IPv4;3EAE1B4D661E\064Speaker\032Lars\032Boxen\032\124\032Music\032Assistant;AirTunes Remote Audio;local;music.local;172.17.0.1;7269;"pw=false" "txtvers=1" "ch=2" "cn=0,1" "ek=1" "et=0,1" "sv=false" "da=true" "sr=44100" "ss=16" "md=0,1,2" "vn=65537" "tp=TCP,UDP" "vs=105.1" "am=ShairportSync" "fv=76400.10" "sf=0x4"
+=;enx5c857e3ef31e;IPv4;D8D43C4A473D\064sony-wohnzimmer;AirTunes Remote Audio;local;sony-wohnzimmer.local;192.168.188.70;1064;"fv=s9327.1108.0" "am=STR-DN840" "vs=141.9" "vn=65537" "tp=UDP" "ss=16" "sr=44100" "sv=false" "pw=false" "md=0,2" "ft=0x44F0A00" "et=0,4" "da=true" "cn=0,1" "ch=2" "txtvers=1"
+=;enx5c857e3ef31e;IPv4;E45F01642431\064K\195\188che;AirTunes Remote Audio;local;pi4remoteAudioSink.local;192.168.188.77;7000;"vs=366.0" "vn=65537" "tp=UDP" "pk=6ae47ea50b592f9d7718805b4a4f99626e3b98d8c44fcd3d74bb46e250085604" "am=ShairportSync" "sf=0x4" "fv=5.6.3" "ft=0x401C4A00,0x1C340" "et=0,1" "da=true" "cn=0,1"
+=;wlp147s0;IPv4;4C201FF993D8\064K\195\188che\032\124\032Music\032Assistant;AirTunes Remote Audio;local;music.local;192.168.188.197;7779;"pw=false" "txtvers=1" "ch=2" "cn=0,1" "ek=1" "et=0,1" "sv=false" "da=true" "sr=44100" "ss=16" "md=0,1,2" "vn=65537" "tp=TCP,UDP" "vs=105.1" "am=ShairportSync" "fv=76400.10" "sf=0x4"
+=;wlp147s0;IPv4;FADBD4B21C91\064sony-wohnzimmer\032\124\032Music\032Assistant;AirTunes Remote Audio;local;music.local;192.168.188.197;7607;"pw=false" "txtvers=1" "ch=2" "cn=0,1" "ek=1" "et=0,1" "sv=false" "da=true" "sr=44100" "ss=16" "md=0,1,2" "vn=65537" "tp=TCP,UDP" "vs=105.1" "am=ShairportSync" "fv=76400.10" "sf=0x4"
+=;wlp147s0;IPv4;4737AF9D15ED\064Onkyo\032TX-NR575E\032E6C195\032\124\032Music\032Assistant;AirTunes Remote Audio;local;music.local;192.168.188.197;7331;"pw=false" "txtvers=1" "ch=2" "cn=0,1" "ek=1" "et=0,1" "sv=false" "da=true" "sr=44100" "ss=16" "md=0,1,2" "vn=65537" "tp=TCP,UDP" "vs=105.1" "am=ShairportSync" "fv=76400.10" "sf=0x4"
+=;wlp147s0;IPv4;3EAE1B4D661E\064Speaker\032Lars\032Boxen\032\124\032Music\032Assistant;AirTunes Remote Audio;local;music.local;192.168.188.197;7269;"pw=false" "txtvers=1" "ch=2" "cn=0,1" "ek=1" "et=0,1" "sv=false" "da=true" "sr=44100" "ss=16" "md=0,1,2" "vn=65537" "tp=TCP,UDP" "vs=105.1" "am=ShairportSync" "fv=76400.10" "sf=0x4"
+=;wlp147s0;IPv4;E45F01642431\064K\195\188che;AirTunes Remote Audio;local;pi4remoteAudioSink.local;192.168.188.77;7000;"vs=366.0" "vn=65537" "tp=UDP" "pk=6ae47ea50b592f9d7718805b4a4f99626e3b98d8c44fcd3d74bb46e250085604" "am=ShairportSync" "sf=0x4" "fv=5.6.3" "ft=0x401C4A00,0x1C340" "et=0,1" "da=true" "cn=0,1"
+=;wlp147s0;IPv4;D8D43C4A473D\064sony-wohnzimmer;AirTunes Remote Audio;local;sony-wohnzimmer.local;192.168.188.70;1064;"fv=s9327.1108.0" "am=STR-DN840" "vs=141.9" "vn=65537" "tp=UDP" "ss=16" "sr=44100" "sv=false" "pw=false" "md=0,2" "ft=0x44F0A00" "et=0,4" "da=true" "cn=0,1" "ch=2" "txtvers=1"
+=;enx5c857e3ef31e;IPv4;0009B0E6C195\064Onkyo\032TX-NR575E\032E6C195;AirTunes Remote Audio;local;Onkyo-TX-NR575E-E6C195.local;192.168.188.173;5000;"vs=190.9.p7" "vn=65537" "tp=UDP" "am=AV Receiver" "md=0,1,2" "fv=p7.100.0" "ft=0x444F8A00" "et=0,4" "da=true" "cn=0,1"
+=;enx5c857e3ef31e;IPv6;0009B0E6C195\064Onkyo\032TX-NR575E\032E6C195;AirTunes Remote Audio;local;Onkyo-TX-NR575E-E6C195.local;192.168.188.173;5000;"vs=190.9.p7" "vn=65537" "tp=UDP" "am=AV Receiver" "md=0,1,2" "fv=p7.100.0" "ft=0x444F8A00" "et=0,4" "da=true" "cn=0,1"
+=;wlp147s0;IPv6;0009B0E6C195\064Onkyo\032TX-NR575E\032E6C195;AirTunes Remote Audio;local;Onkyo-TX-NR575E-E6C195.local;192.168.188.173;5000;"vs=190.9.p7" "vn=65537" "tp=UDP" "am=AV Receiver" "md=0,1,2" "fv=p7.100.0" "ft=0x444F8A00" "et=0,4" "da=true" "cn=0,1"
+=;enx5c857e3ef31e;IPv6;E45F01642431\064K\195\188che;AirTunes Remote Audio;local;pi4remoteAudioSink.local;192.168.188.77;7000;"vs=366.0" "vn=65537" "tp=UDP" "pk=6ae47ea50b592f9d7718805b4a4f99626e3b98d8c44fcd3d74bb46e250085604" "am=ShairportSync" "sf=0x4" "fv=5.6.3" "ft=0x401C4A00,0x1C340" "et=0,1" "da=true" "cn=0,1"
+=;wlp147s0;IPv4;0009B0E6C195\064Onkyo\032TX-NR575E\032E6C195;AirTunes Remote Audio;local;Onkyo-TX-NR575E-E6C195.local;192.168.188.173;5000;"vs=190.9.p7" "vn=65537" "tp=UDP" "am=AV Receiver" "md=0,1,2" "fv=p7.100.0" "ft=0x444F8A00" "et=0,4" "da=true" "cn=0,1"
+=;wlp147s0;IPv6;E45F01642431\064K\195\188che;AirTunes Remote Audio;local;pi4remoteAudioSink.local;fe80::2483:29ca:123c:88e4;7000;"vs=366.0" "vn=65537" "tp=UDP" "pk=6ae47ea50b592f9d7718805b4a4f99626e3b98d8c44fcd3d74bb46e250085604" "am=ShairportSync" "sf=0x4" "fv=5.6.3" "ft=0x401C4A00,0x1C340" "et=0,1" "da=true" "cn=0,1"

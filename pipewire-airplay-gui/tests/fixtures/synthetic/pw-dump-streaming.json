@@ -1,0 +1,315 @@
+[
+ {
+  "id": 0,
+  "type": "PipeWire:Interface:Core",
+  "info": {
+   "version": "1.0.5",
+   "name": "pipewire-0",
+   "props": {}
+  }
+ },
+ {
+  "id": 46,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "pipewire",
+    "application.process.binary": "pipewire",
+    "application.process.id": 733375,
+    "core.daemon": true,
+    "config.name": "pipewire.conf"
+   }
+  }
+ },
+ {
+  "id": 500,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "pipewire",
+    "application.process.binary": "pipewire",
+    "application.process.id": 951234,
+    "config.name": "/home/julian/.local/state/pipewire-airplay-gui/discover.conf"
+   }
+  }
+ },
+ {
+  "id": 510,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "Google Chrome",
+    "application.process.binary": "chrome",
+    "application.process.id": 740034,
+    "pipewire.sec.pid": 733382,
+    "client.api": "pipewire-pulse"
+   }
+  }
+ },
+ {
+  "id": 511,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "Firefox",
+    "application.process.binary": "firefox",
+    "application.process.id": 12345,
+    "pipewire.access.portal.app_id": "org.mozilla.firefox"
+   }
+  }
+ },
+ {
+  "id": 29,
+  "type": "PipeWire:Interface:Module",
+  "info": {
+   "name": "libpipewire-module-raop-discover",
+   "args": "{\n  #raop.latency.ms = 1000\n}",
+   "props": {}
+  }
+ },
+ {
+  "id": 205,
+  "type": "PipeWire:Interface:Module",
+  "info": {
+   "name": "libpipewire-module-raop-sink",
+   "args": "{\"raop.ip\": \"fe80::2483:29ca:123c:88e4\", \"raop.ip.version\": 6, \"raop.port\": 7000, \"raop.name\": \"E45F01642431@Küche\", \"raop.hostname\": \"pi4remoteAudioSink.local\"}",
+   "props": {}
+  }
+ },
+ {
+  "id": 412,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "running",
+   "error": null,
+   "props": {
+    "node.name": "airplay.onkyo-tx-nr575e-e6c195-music-assistant",
+    "node.description": "Onkyo TX-NR575E E6C195 | Music Assistant",
+    "media.class": "Audio/Sink",
+    "client.id": 500,
+    "object.id": 412,
+    "sess.media": "raop",
+    "airplay.target.id": "onkyo-tx-nr575e-e6c195-music-assistant",
+    "airplay.managed": true
+   },
+   "params": {
+    "Props": [
+     {
+      "volume": 1.0,
+      "mute": false,
+      "channelVolumes": [
+       0.027,
+       0.027
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 415,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "error": null,
+   "props": {
+    "node.name": "airplay.kueche",
+    "node.description": "Küche",
+    "media.class": "Audio/Sink",
+    "client.id": 500,
+    "object.id": 415,
+    "sess.media": "raop",
+    "airplay.target.id": "kueche",
+    "airplay.managed": true
+   },
+   "params": {
+    "Props": [
+     {
+      "volume": 1.0,
+      "mute": false,
+      "channelVolumes": [
+       0.027,
+       0.027
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 322,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "error": null,
+   "props": {
+    "node.name": "raop_sink.pi4remoteAudioSink.local.fe80::2483:29ca:123c:88e4.7000",
+    "node.description": "Küche",
+    "media.class": "Audio/Sink",
+    "client.id": 46,
+    "object.id": 322,
+    "sess.media": "raop"
+   },
+   "params": {
+    "Props": [
+     {
+      "volume": 1.0,
+      "mute": false,
+      "channelVolumes": [
+       1.0,
+       1.0
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 416,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "idle",
+   "error": null,
+   "props": {
+    "node.name": "airplay.sony-wohnzimmer",
+    "node.description": "sony-wohnzimmer",
+    "media.class": "Audio/Sink",
+    "client.id": 500,
+    "object.id": 416,
+    "sess.media": "raop",
+    "airplay.managed": true
+   },
+   "params": {
+    "Props": [
+     {
+      "volume": 1.0,
+      "mute": false,
+      "channelVolumes": [
+       0.216,
+       0.216
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 417,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "error",
+   "error": null,
+   "props": {
+    "node.name": "airplay.sony-wohnzimmer-music-assistant",
+    "node.description": "sony-wohnzimmer | Music Assistant",
+    "media.class": "Audio/Sink",
+    "client.id": 500,
+    "object.id": 417,
+    "sess.media": "raop",
+    "airplay.managed": true
+   },
+   "params": {}
+  }
+ },
+ {
+  "id": 999,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "error": null,
+   "props": {
+    "node.name": "raop_sink.unbekannt.local.192.168.188.250.7000",
+    "node.description": "Unbekannt",
+    "media.class": "Audio/Sink",
+    "client.id": 46,
+    "object.id": 999,
+    "sess.media": "raop"
+   },
+   "params": {}
+  }
+ },
+ {
+  "id": 501,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "running",
+   "error": null,
+   "props": {
+    "node.name": "Google Chrome",
+    "node.description": "",
+    "media.class": "Stream/Output/Audio",
+    "client.id": 510,
+    "object.id": 501,
+    "application.name": "Google Chrome",
+    "application.process.id": 740034,
+    "application.process.binary": "chrome",
+    "media.name": "Playback"
+   },
+   "params": {}
+  }
+ },
+ {
+  "id": 502,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "idle",
+   "error": null,
+   "props": {
+    "node.name": "Firefox",
+    "node.description": "",
+    "media.class": "Stream/Output/Audio",
+    "client.id": 511,
+    "object.id": 502,
+    "media.name": "AudioStream"
+   },
+   "params": {}
+  }
+ },
+ {
+  "id": 600,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 501,
+   "input-node-id": 412,
+   "state": "active",
+   "props": {}
+  }
+ },
+ {
+  "id": 601,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 501,
+   "input-node-id": 412,
+   "state": "active",
+   "props": {}
+  }
+ },
+ {
+  "id": 602,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 502,
+   "input-node-id": 416,
+   "state": "paused",
+   "props": {}
+  }
+ },
+ {
+  "id": 40,
+  "type": "PipeWire:Interface:Metadata",
+  "props": {
+   "metadata.name": "default"
+  },
+  "metadata": [
+   {
+    "subject": 0,
+    "key": "default.audio.sink",
+    "type": "Spa:String:JSON",
+    "value": {
+     "name": "airplay.onkyo-tx-nr575e-e6c195-music-assistant"
+    }
+   }
+  ]
+ }
+]

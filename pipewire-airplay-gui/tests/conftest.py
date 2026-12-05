@@ -1,0 +1,33 @@
+"""Gemeinsame pytest-Einstellungen für pwairplay."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC = ROOT / "src"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+# Läuft auch ohne Installation (z. B. `python3 -m pytest` direkt im Checkout).
+if importlib.util.find_spec("pwairplay") is None:
+    sys.path.insert(0, str(SRC))
+
+
+@pytest.fixture
+def fixture_dir() -> Path:
+    """Verzeichnis mit den echten Systemausgaben (S1-1)."""
+    return FIXTURES
+
+
+@pytest.fixture
+def src_env() -> dict[str, str]:
+    """Umgebung für Kindprozesse, die pwairplay auch ohne Installation finden."""
+    import os
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(SRC), env.get("PYTHONPATH", "")) if p)
+    return env

@@ -1,0 +1,9 @@
+### gdbus call --session --dest org.mpris.MediaPlayer2.chromium.instance60246 --object-path /org/mpris/MediaPlayer2 --method org.freedesktop.DBus.Properties.Get org.mpris.MediaPlayer2.Player PlaybackStatus
+(<'Paused'>,)
+# rc=0
+### gdbus call --session --dest org.mpris.MediaPlayer2.chromium.instance60246 --object-path /org/mpris/MediaPlayer2 --method org.freedesktop.DBus.Properties.Get org.mpris.MediaPlayer2.Player Metadata
+(<{'mpris:length': <int64 8633757780>, 'mpris:trackid': <objectpath '/org/chromium/MediaPlayer2/TrackList/TrackE462623F97C4C2D8202C96A69937E022'>, 'xesam:album': <''>, 'xesam:artist': <['']>, 'xesam:title': <'Stream LEIKA & VERO | B2B | Queens Gambit | @VollesBrett | @Kulturraum Fr von VeRo | Kostenlos online auf SoundCloud anhören'>}>,)
+# rc=0
+### Identity org.mpris.MediaPlayer2.chromium.instance60246
+(<'Chrome'>,)
+# rc=0

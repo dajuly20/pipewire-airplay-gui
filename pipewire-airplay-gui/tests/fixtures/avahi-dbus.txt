@@ -1,0 +1,276 @@
+### gdbus introspect --system --dest org.freedesktop.Avahi --object-path /
+node / {
+  interface org.freedesktop.DBus.Introspectable {
+    methods:
+      Introspect(out s data);
+    signals:
+    properties:
+  };
+  interface org.freedesktop.Avahi.Server {
+    methods:
+      GetVersionString(out s version);
+      GetAPIVersion(out u version);
+      GetHostName(out s name);
+      SetHostName(in  s name);
+      GetHostNameFqdn(out s name);
+      GetDomainName(out s name);
+      IsNSSSupportAvailable(out b yes);
+      GetState(out i state);
+      GetLocalServiceCookie(out u cookie);
+      GetAlternativeHostName(in  s name,
+                             out s name);
+      GetAlternativeServiceName(in  s name,
+                                out s name);
+      GetNetworkInterfaceNameByIndex(in  i index,
+                                     out s name);
+      GetNetworkInterfaceIndexByName(in  s name,
+                                     out i index);
+      ResolveHostName(in  i interface,
+                      in  i protocol,
+                      in  s name,
+                      in  i aprotocol,
+                      in  u flags,
+                      out i interface,
+                      out i protocol,
+                      out s name,
+                      out i aprotocol,
+                      out s address,
+                      out u flags);
+      ResolveAddress(in  i interface,
+                     in  i protocol,
+                     in  s address,
+                     in  u flags,
+                     out i interface,
+                     out i protocol,
+                     out i aprotocol,
+                     out s address,
+                     out s name,
+                     out u flags);
+      ResolveService(in  i interface,
+                     in  i protocol,
+                     in  s name,
+                     in  s type,
+                     in  s domain,
+                     in  i aprotocol,
+                     in  u flags,
+                     out i interface,
+                     out i protocol,
+                     out s name,
+                     out s type,
+                     out s domain,
+                     out s host,
+                     out i aprotocol,
+                     out s address,
+                     out q port,
+                     out aay txt,
+                     out u flags);
+      EntryGroupNew(out o path);
+      DomainBrowserNew(in  i interface,
+                       in  i protocol,
+                       in  s domain,
+                       in  i btype,
+                       in  u flags,
+                       out o path);
+      ServiceTypeBrowserNew(in  i interface,
+                            in  i protocol,
+                            in  s domain,
+                            in  u flags,
+                            out o path);
+      ServiceBrowserNew(in  i interface,
+                        in  i protocol,
+                        in  s type,
+                        in  s domain,
+                        in  u flags,
+                        out o path);
+      ServiceResolverNew(in  i interface,
+                         in  i protocol,
+                         in  s name,
+                         in  s type,
+                         in  s domain,
+                         in  i aprotocol,
+                         in  u flags,
+                         out o path);
+      HostNameResolverNew(in  i interface,
+                          in  i protocol,
+                          in  s name,
+                          in  i aprotocol,
+                          in  u flags,
+                          out o path);
+      AddressResolverNew(in  i interface,
+                         in  i protocol,
+                         in  s address,
+                         in  u flags,
+                         out o path);
+      RecordBrowserNew(in  i interface,
+                       in  i protocol,
+                       in  s name,
+                       in  q clazz,
+                       in  q type,
+                       in  u flags,
+                       out o path);
+    signals:
+      StateChanged(i state,
+                   s error);
+    properties:
+  };
+  interface org.freedesktop.Avahi.Server2 {
+    methods:
+      GetVersionString(out s version);
+      GetAPIVersion(out u version);
+      GetHostName(out s name);
+      SetHostName(in  s name);
+      GetHostNameFqdn(out s name);
+      GetDomainName(out s name);
+      IsNSSSupportAvailable(out b yes);
+      GetState(out i state);
+      GetLocalServiceCookie(out u cookie);
+      GetAlternativeHostName(in  s name,
+                             out s name);
+      GetAlternativeServiceName(in  s name,
+                                out s name);
+      GetNetworkInterfaceNameByIndex(in  i index,
+                                     out s name);
+      GetNetworkInterfaceIndexByName(in  s name,
+                                     out i index);
+      ResolveHostName(in  i interface,
+                      in  i protocol,
+                      in  s name,
+                      in  i aprotocol,
+                      in  u flags,
+                      out i interface,
+                      out i protocol,
+                      out s name,
+                      out i aprotocol,
+                      out s address,
+                      out u flags);
+      ResolveAddress(in  i interface,
+                     in  i protocol,
+                     in  s address,
+                     in  u flags,
+                     out i interface,
+                     out i protocol,
+                     out i aprotocol,
+                     out s address,
+                     out s name,
+                     out u flags);
+      ResolveService(in  i interface,
+                     in  i protocol,
+                     in  s name,
+                     in  s type,
+                     in  s domain,
+                     in  i aprotocol,
+                     in  u flags,
+                     out i interface,
+                     out i protocol,
+                     out s name,
+                     out s type,
+                     out s domain,
+                     out s host,
+                     out i aprotocol,
+                     out s address,
+                     out q port,
+                     out aay txt,
+                     out u flags);
+      EntryGroupNew(out o path);
+      DomainBrowserPrepare(in  i interface,
+                           in  i protocol,
+                           in  s domain,
+                           in  i btype,
+                           in  u flags,
+                           out o path);
+      ServiceTypeBrowserPrepare(in  i interface,
+                                in  i protocol,
+                                in  s domain,
+                                in  u flags,
+                                out o path);
+      ServiceBrowserPrepare(in  i interface,
+                            in  i protocol,
+                            in  s type,
+                            in  s domain,
+                            in  u flags,
+                            out o path);
+      ServiceResolverPrepare(in  i interface,
+                             in  i protocol,
+                             in  s name,
+                             in  s type,
+                             in  s domain,
+                             in  i aprotocol,
+                             in  u flags,
+                             out o path);
+      HostNameResolverPrepare(in  i interface,
+                              in  i protocol,
+                              in  s name,
+                              in  i aprotocol,
+                              in  u flags,
+                              out o path);
+      AddressResolverPrepare(in  i interface,
+                             in  i protocol,
+                             in  s address,
+                             in  u flags,
+                             out o path);
+      RecordBrowserPrepare(in  i interface,
+                           in  i protocol,
+                           in  s name,
+                           in  q clazz,
+                           in  q type,
+                           in  u flags,
+                           out o path);
+    signals:
+      StateChanged(i state,
+                   s error);
+    properties:
+  };
+};
+# rc=0
+
+### gdbus call --system --dest org.freedesktop.Avahi --object-path / --method org.freedesktop.Avahi.Server.GetAPIVersion
+(uint32 516,)
+# rc=0
+
+### gdbus call --system --dest org.freedesktop.Avahi --object-path / --method org.freedesktop.Avahi.Server.GetVersionString
+('avahi 0.8',)
+# rc=0
+
+### gdbus call --system --dest org.freedesktop.Avahi --object-path / --method org.freedesktop.Avahi.Server.GetState
+(2,)
+# rc=0
+
+### gdbus call --system --dest org.freedesktop.Avahi --object-path / --method org.freedesktop.Avahi.Server.GetHostName
+('julian-Precision-7560-3000',)
+# rc=0
+
+### gdbus call --system --dest org.freedesktop.Avahi --object-path / --method org.freedesktop.Avahi.Server.GetDomainName
+('local',)
+# rc=0
+
+### gdbus call --system --dest org.freedesktop.Avahi --object-path / --method org.freedesktop.Avahi.Server.GetHostNameFqdn
+('julian-Precision-7560-3000.local',)
+# rc=0
+
+### gdbus call --system --dest org.freedesktop.Avahi --object-path / --method org.freedesktop.Avahi.Server.GetNetworkInterfaceNameByIndex 2
+('enp0s31f6',)
+# rc=0
+
+### gdbus call --system --dest org.freedesktop.Avahi --object-path / --method org.freedesktop.Avahi.Server.ResolveHostName -- -1 0 music.local 0 0
+(29, 0, 'music.local', 0, '172.17.0.1', uint32 5)
+# rc=0
+
+### gdbus call --system --dest org.freedesktop.Avahi --object-path / --method org.freedesktop.Avahi.Server.ResolveHostName -- -1 0 d5369777-music-assistant.local 0 0
+# rc=124
+
+### gdbus call --system --dest org.freedesktop.Avahi --object-path / --method org.freedesktop.Avahi.Server.GetNetworkInterfaceNameByIndex 29
+('enx5c857e3ef31e',)
+# rc=0
+
+### gdbus call --system --dest org.freedesktop.Avahi --object-path / --method org.freedesktop.Avahi.Server.ResolveHostName -- -1 0 music.local 0 0
+(29, 0, 'music.local', 0, '172.17.0.1', uint32 5)
+# rc=0
+
+### gdbus call --system --dest org.freedesktop.Avahi --object-path / --method org.freedesktop.Avahi.Server.ResolveHostName -- -1 0 pi4remoteAudioSink.local 1 0
+(29, 0, 'pi4remoteAudioSink.local', 1, 'fe80::2483:29ca:123c:88e4', uint32 5)
+# rc=0
+
+### gdbus call --system --dest org.freedesktop.Avahi --object-path / --method org.freedesktop.Avahi.Server.ResolveHostName -- -1 0 pi4remoteAudioSink.local 0 0
+(29, 0, 'pi4remoteAudioSink.local', 0, '192.168.188.77', uint32 5)
+# rc=0
+

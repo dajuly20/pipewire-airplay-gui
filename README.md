@@ -80,13 +80,13 @@ make install
 1. **Prüfen** (`make check`, ruft auch `airplayctl check` auf): PipeWire läuft, AirPlay-Module, Avahi, `pactl`,
    `pw-dump`, `wpctl`, `pipx`, Python-Pakete, systemd-Benutzerinstanz, Firewall. Fehlt etwas, bricht es ab und
    zeigt den passenden `apt`-Befehl.
-2. **Altlasten entfernen:** eine alte Einrichtung aus `setup-airplay.sh` (`raop-discover.conf`, alter
-   Music-Assistant-Dienst) wird gesichert und entfernt. Nichts da → nichts passiert. PipeWire wird **nicht** neu
-   gestartet; die alten Ausgänge bleiben deshalb bis zum nächsten Neustart des Rechners (siehe „Übergang“ unten).
-3. **Installieren** mit pipx, nur für deinen Benutzer, verknüpft mit dem geklonten Ordner.
-4. **Einrichten und starten** (`airplayctl install --yes`): legt den eigenen Suchdienst
-   `pipewire-airplay-gui-discover.service` an (ein systemd-Dienst nur für deinen Benutzer), schaltet ihn ein und
-   startet ihn über `airplayctl apply`. Neue Ausgänge starten mit 30 % Lautstärke.
+2. **Installieren** mit pipx, nur für deinen Benutzer, verknüpft mit dem geklonten Ordner.
+3. **Altlasten entfernen, einrichten und starten** (`airplayctl install --yes`): eine alte Einrichtung aus
+   `setup-airplay.sh` (`raop-discover.conf`, alter Music-Assistant-Dienst) wird gesichert und entfernt; nichts da →
+   nichts passiert. Dann wird der eigene Suchdienst `pipewire-airplay-gui-discover.service` (nur für deinen
+   Benutzer) angelegt, eingeschaltet und über `airplayctl apply` gestartet. Neue Ausgänge starten mit 30 %.
+   PipeWire wird **nicht** neu gestartet; alte Ausgänge bleiben bis zum nächsten Rechnerstart (siehe „Übergang“ unten).
+   Ein erneutes `make install` ist harmlos: der laufende eigene Dienst bleibt, nur Änderungen werden übernommen.
 
 **Übergang bis zum nächsten Rechnerstart:** Läuft die alte Suche aus `setup-airplay.sh` noch im Haupt-PipeWire,
 legt der neue Suchdienst nur die Lautsprecher an, die dort fehlen, zum Beispiel die von Music Assistant. So gibt

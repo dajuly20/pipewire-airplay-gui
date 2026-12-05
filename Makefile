@@ -45,17 +45,17 @@ check:
 
 ## 1. prüfen  2. Altlasten entfernen (Sicherung, kein PipeWire-Neustart)  3. pipx-Installation
 ## 4. airplayctl install --yes: Suchdienst pipewire-airplay-gui-discover.service anlegen, enable, über apply starten
+# Altlasten (setup-airplay.sh) räumt `airplayctl install` selbst ab – nur die alte Einrichtung, der eigene,
+# schon laufende Suchdienst bleibt dabei unangetastet. Mehrfaches `make install` ist deshalb harmlos.
 install: check
-	@echo; echo "== Alte Einrichtung entfernen (falls vorhanden) =="
-	@$(SRC_CTL) uninstall --yes
 	@echo; echo "== Installieren (pipx, nur für $$USER) =="
 	@$(PIPX) install --force --editable --system-site-packages $(CURDIR)
-	@echo; echo "== Einrichten und starten =="
-	@if command -v airplayctl >/dev/null && airplayctl install --help >/dev/null 2>&1; then \
-	  airplayctl install --yes; \
+	@echo; echo "== Altlasten entfernen, einrichten und starten (airplayctl install) =="
+	@if $(SRC_CTL) install --help >/dev/null 2>&1; then \
+	  $(SRC_CTL) install --yes; \
 	else \
-	  echo "  airplayctl install nicht gefunden: Suchdienst NICHT eingerichtet."; \
-	  echo "  Nach 'pipx ensurepath' und neuem Terminal: airplayctl install --yes"; \
+	  echo "  airplayctl install fehlt in diesem Stand: nur Altlasten entfernen."; \
+	  $(SRC_CTL) uninstall --yes; \
 	fi
 	@command -v airplayctl >/dev/null || echo "Hinweis: ~/.local/bin fehlt im PATH -> einmal 'pipx ensurepath', dann neues Terminal."
 

@@ -20,6 +20,7 @@ from pwairplay.gui.popup import PopupWindow  # noqa: E402
 from pwairplay.gui.tray import TrayActions  # noqa: E402
 from pwairplay.gui.tray.menu import build_menu  # noqa: E402
 from pwairplay.monitor.tray import APP_ID, IconState, MenuModel  # noqa: E402
+from pwairplay.monitor.window import PopupModel  # noqa: E402
 
 
 class XAppTray:
@@ -52,10 +53,11 @@ class XAppTray:
         if state == XApp.StatusIconState.NO_SUPPORT:
             self._actions.tray_lost()
 
-    def update(self, model: MenuModel) -> None:
-        self.icon.set_icon_name(icons.icon_path_or_name(model.icon))
+    def update(self, model: MenuModel, popup: PopupModel | None = None) -> None:
+        self.icon.set_icon_name(icons.icon_path_or_name(model.icon))  # bleibt die rote Note (Julian)
         self.icon.set_tooltip_text(model.tooltip)
-        self.popup.update(model)
+        if popup is not None:
+            self.popup.update(popup)
         if model == self._model:
             return
         self._model = model

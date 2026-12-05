@@ -45,7 +45,7 @@ REASON_TEXTS: Mapping[str, str] = {
 }
 
 LABEL_TEXTS: Mapping[str, str] = {
-    "streaming": N_("spielt"),
+    "streaming": N_("streamt"),
     "paused": N_("Pause"),
     "ready": N_("bereit"),
     "busy": N_("belegt"),
@@ -59,7 +59,7 @@ OUTPUT_STATE_TEXTS: Mapping[str, str] = {
     "missing": N_("fehlt"),
     "ready": N_("bereit"),
     "idle": N_("Leerlauf"),
-    "streaming": N_("spielt"),
+    "streaming": N_("streamt"),
     "error": N_("Fehler"),
 }
 

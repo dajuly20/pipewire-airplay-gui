@@ -20,6 +20,7 @@ import math
 import os
 import shutil
 import unicodedata
+from collections import deque
 from collections.abc import Generator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -55,6 +56,7 @@ APPLY_TIMEOUT_S = 120.0
 STATUS_TIMEOUT_S = 45.0
 SHOW_TIMEOUT_S = 5.0
 LABEL_MAX = 60
+EVENTS_MAX = 200
 
 
 class IconState(StrEnum):
@@ -155,6 +157,11 @@ class TrayState:
     visibility: Mapping[str, TargetVisibility] = field(default_factory=dict)
     #: config.yaml/settings.yaml nicht lesbar → Häkchen gesperrt
     visibility_error: bool = False
+    #: Regeln (nur lesend fürs Fenster): rules.hide (Muster) und rules.hide_ids
+    hide_patterns: tuple[str, ...] = ()
+    hide_ids: tuple[str, ...] = ()
+    #: letzte Ereignisse (älteste zuerst), Zeilen „HH:MM:SS  art  text“
+    events: tuple[str, ...] = ()
     #: Ausgang (Node-ID) → Programme, die ihn mitlesen (Stream/Input am Monitor, z. B. pavucontrol, S2-7)
     readers: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
 
@@ -607,7 +614,7 @@ def build_menu(state: TrayState) -> MenuModel:
     problems = _problems(state)
     if act is not None:
         st = {
-            IconState.STREAMING: _("spielt"),
+            IconState.STREAMING: _("streamt"),
             IconState.PAUSED: _("Pause"),
             IconState.WARNING: problems[0] if problems else _("Warnung"),
             IconState.ERROR: problems[0] if problems else _("Fehler"),
@@ -704,6 +711,32 @@ def visibility_outcome(res: CommandResult) -> VisibilityOutcome:
     return VisibilityOutcome(True, written, False, None)
 
 
+# ---------------------------------------------------------------- pavucontrol
+
+MIXER_UNIT = "pipewire-airplay-gui-mixer"
+_MIXER_ENV = (
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "LANG",
+)
+
+
+def mixer_argv(path: str, env: Mapping[str, str]) -> list[str]:
+    """``systemd-run --user … -- /absoluter/pfad/pavucontrol`` (Basename geprüft), keine weiteren Argumente."""
+    if not os.path.isabs(path) or Path(path).name != "pavucontrol":
+        raise ValueError(f"kein absoluter pavucontrol-Pfad: {path!r}")
+    argv = ["systemd-run", "--user", "--quiet", "--collect", f"--unit={MIXER_UNIT}"]
+    argv += [f"--setenv={k}={env[k]}" for k in _MIXER_ENV if env.get(k)]
+    return [*argv, "--", path]
+
+
+def mixer_active_argv() -> list[str]:
+    return ["systemctl", "--user", "is-active", f"{MIXER_UNIT}.service"]
+
+
 # ---------------------------------------------------------------- airplayctl finden
 
 
@@ -745,6 +778,11 @@ class TrayMonitor:
         self._muted: set[tuple[int, int]] = set()
         self._full_wanted = False
         self._visible: dict[str, TargetVisibility] | None = None
+        #: Ringpuffer „Letzte Ereignisse“ (Diagnose)
+        self.events: deque[str] = deque(maxlen=EVENTS_MAX)
+        #: Stream-ID → AirPlay-Ausgang, für den „streamt“ geloggt ist
+        self._logged_streams: dict[int, int] = {}
+        self._good: TrayState | None = None  # letzter Zustand mit lesbarem PipeWire
         self._visible_error = False
 
     # -- Einlesen
@@ -807,7 +845,9 @@ class TrayMonitor:
             except PwairplayError:
                 # config.yaml/settings.yaml fehlerhaft: Häkchen werden im Fenster gesperrt (locked="invalid").
                 self._visible, self._visible_error = {}, True
-        self.state = TrayState(
+        new_state = TrayState(
+            hide_patterns=tuple(self.cfg.rules.hide),
+            hide_ids=tuple(self.cfg.rules.hide_ids),
             visibility=self._visible,
             visibility_error=self._visible_error,
             readers=readers_from(graph),
@@ -821,6 +861,8 @@ class TrayMonitor:
             pipewire_error=snap.pipewire_error,
             local_hint=self._local_hint,
         )
+        self._diff_events(self.state, new_state)
+        self.state = replace(new_state, events=tuple(self.events))
         return self.state
 
     def _with_pending(self, sinks: Sequence[SinkInfo], now: float) -> tuple[SinkInfo, ...]:
@@ -910,6 +952,85 @@ class TrayMonitor:
         return self.ctx.runner.run([self.airplayctl, *args, "--yes", "--json"], timeout=APPLY_TIMEOUT_S)
 
     # (Auswertung des Ergebnisses: :func:`visibility_outcome`)
+
+    # -- Ereignisse
+    def log_event(self, kind: str, text_: str) -> None:
+        """Ein Ereignis für „Letzte Ereignisse“ (Zeitstempel HH:MM:SS aus der Uhr des Kontexts)."""
+        line = f"{self.ctx.clock().strftime('%H:%M:%S')}  {kind:<10} {clean_text(text_, 160)}"
+        self.events.append(line)
+        self.state = replace(self.state, events=tuple(self.events))
+
+    def _diff_events(self, old: TrayState, new: TrayState) -> None:
+        """Ziel gefunden/verschwunden (mit Adress-Reparatur), Stream startet/endet – aus zwei Zuständen.
+
+        Ist PipeWire gerade nicht lesbar, wird nichts verglichen; danach gegen den letzten guten Zustand."""
+        if new.pipewire_error is not None:
+            return
+        old = self._good if self._good is not None else old
+        self._good = new
+        old_t = {t.id: t for t in (old.report.targets if old.report else ())}
+        new_t = {t.id: t for t in (new.report.targets if new.report else ())}
+        if new.report is not None:
+            for tid, t in new_t.items():
+                if tid in old_t:
+                    continue
+                a = t.address
+                if a.state.value == "repaired" and a.rejected:
+                    bad = next(iter(a.rejected))
+                    self.log_event(_("gefunden"), f"{t.name}  {bad} → {_('repariert')} {a.used}")
+                else:
+                    self.log_event(_("gefunden"), f"{t.name}  {a.used or '–'}")
+            if old.report is not None:
+                for tid, t in old_t.items():
+                    if tid not in new_t:
+                        self.log_event(_("weg"), t.name)
+        # Nur Streams auf AirPlay-Ausgängen; je Stream einmal „streamt“ (bzw. bei Wechsel des Ziels), Pause/Weiter
+        # wird nicht protokolliert (kein Pendeln), „beendet“ nur für vorher protokollierte.
+        new_s = {s.node_id: s for s in new.streams}
+        for sid, st in new_s.items():
+            sink = new.sink(st.sink_id)
+            if sink is None or not sink.airplay or not st.running:
+                continue
+            if self._logged_streams.get(sid) != sink.node_id:
+                self._logged_streams[sid] = sink.node_id
+                self.log_event(_("streamt"), f"{st.app_name} → {sink.display}")
+        for sid in list(self._logged_streams):
+            if sid not in new_s:
+                old_st = next((x for x in old.streams if x.node_id == sid), None)
+                del self._logged_streams[sid]
+                self.log_event(_("beendet"), old_st.app_name if old_st is not None else f"#{sid}")
+
+    # -- Erweiterter Mixer (pavucontrol)
+    def pavucontrol_path(self) -> str | None:
+        return shutil.which("pavucontrol", path=self.ctx.env.get("PATH"))
+
+    def open_mixer(self) -> Op[str | None]:
+        """pavucontrol losgelöst starten (systemd-run --user, eigene flüchtige Unit; sonst würde das Zeitlimit des
+        Runners pavucontrol mit beenden). Ergebnis: None = gestartet, sonst Hinweistext (läuft schon, Fehler).
+        Ereignisse landen im Protokoll."""
+        path = self.pavucontrol_path()
+        if not path:
+            return Op.failed(PwairplayError(_("pavucontrol ist nicht installiert (Paket pavucontrol).")))
+
+        def flow() -> Generator[Op[Any], Any, str | None]:
+            active: CommandResult = yield self.ctx.runner.run(mixer_active_argv(), timeout=SHOW_TIMEOUT_S)
+            if active.stdout.strip() in ("active", "activating"):
+                msg = _("pavucontrol läuft schon.")
+                self.log_event(_("mixer"), msg)
+                return msg
+            res: CommandResult = yield self.ctx.runner.run(
+                mixer_argv(path, self.ctx.env), timeout=SHOW_TIMEOUT_S
+            )
+            if not res.ok:
+                msg = _("pavucontrol nicht gestartet (Exit {rc}): {detail}").format(
+                    rc=res.returncode, detail=clean_text(res.stderr.strip(), 160) or "?"
+                )
+                self.log_event(_("fehler"), msg)
+                return msg
+            self.log_event(_("mixer"), _("pavucontrol geöffnet – liest alle Ausgänge mit"))
+            return None
+
+        return spawn(flow(), self.ctx.loop)
 
     def status_text(self) -> Op[str]:
         """Text von ``airplayctl status`` (nur lesend)."""

@@ -1,8 +1,11 @@
-"""Großes Fenster (S2-10, ADR-0004 §6, Mockup „Konzept 2.0“): Kopfzeile, Ziele, Diagnose je Ziel.
+"""Großes Fenster nach Mockup „Konzept 2.0“ (Canvas, V2-Ziele/-Programme/-Regeln/-Diagnose; S2-10).
 
-Zeigt nur das :class:`~pwairplay.monitor.window.WindowModel`; alle Aktionen gehen an ``TrayActions``. Zeilen
-werden je Ziel-ID wiederverwendet (aufgeklappte Diagnose und ein gerade gezogener Regler bleiben beim
-Aktualisieren erhalten). Fremde Texte nur über ``set_text``/``set_tooltip_text``, nie Markup.
+Aufbau wie im Mockup: dunkle Kopfleiste (Logo + Name), links Navigation (Ziele · Programme · Regeln · Diagnose,
+unten Mono-Infos), rechts die Seite. Zeigt nur das :class:`~pwairplay.monitor.window.WindowModel`; Aktionen
+gehen an ``TrayActions``. Zeilen werden je Ziel-ID wiederverwendet. Fremde Texte nur per ``set_text``.
+
+Bewusste Abweichungen (Julian): Adresse unter dem Namen statt eigener Spalte, Knopf „als Standard“ statt Radio,
+★ = „angezeigt“ (leer = ausgeblendet).
 """
 
 from __future__ import annotations
@@ -16,149 +19,165 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
+from pwairplay.gui import style  # noqa: E402
+from pwairplay.gui.style import add  # noqa: E402
 from pwairplay.gui.tray import TrayActions  # noqa: E402
 from pwairplay.i18n import _  # noqa: E402
-from pwairplay.monitor.tray import ICON_EJECT, ICON_REFRESH  # noqa: E402
-from pwairplay.monitor.window import LEVEL_MARK, Check, Level, TargetRow, WindowModel  # noqa: E402
+from pwairplay.monitor.tray import clean_text  # noqa: E402
+from pwairplay.monitor.window import (  # noqa: E402
+    STEP_ICON,
+    Check,
+    TargetRow,
+    WindowModel,
+    diagnosis_text,
+)
 
 VOLUME_DEBOUNCE_MS = 150
-
-#: Farben je Stufe, lesbar auf hellem und dunklem Theme; der Zustand steht immer auch als Text/Zeichen da.
-CSS = b"""
-.pa-ok { color: #2ec27e; }
-.pa-info { opacity: 0.75; }
-.pa-warn { color: #e5a50a; }
-.pa-bad { color: #e01b24; }
-.pa-dot { font-weight: bold; }
-.pa-name { font-weight: bold; }
-.pa-summary { font-weight: bold; font-size: larger; }
-.pa-hidden { opacity: 0.55; }
-.pa-row { padding: 8px 10px; }
-"""
-_CSS_DONE: list[bool] = []
+PAGES = ("ziele", "programme", "regeln", "diagnose", "einrichtung")
+NAV = (("ziele", "Ziele"), ("programme", "Programme"), ("regeln", "Regeln"), ("diagnose", "Diagnose"))
+#: Spaltenbreiten der Ziele-Tabelle (Mockup: 18 · Ziel · Wiedergabe 92 · Lautstärke 110 · Standard · ★ 32)
+COL_DOT, COL_PLAY, COL_VOL, COL_STD, COL_STAR = 20, 92, 120, 104, 34
 
 
-def _css_once() -> None:
-    screen = Gdk.Screen.get_default()
-    if screen is None or _CSS_DONE:
-        return
-    provider = Gtk.CssProvider()
-    provider.load_from_data(CSS)
-    Gtk.StyleContext.add_provider_for_screen(screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    _CSS_DONE.append(True)
-
-
-def _level(widget: Any, level: str) -> None:
-    ctx = widget.get_style_context()
-    for lv in ("ok", "info", "warn", "bad"):
-        ctx.remove_class(f"pa-{lv}")
-    ctx.add_class(f"pa-{level}")
-
-
-def _label(text: str = "", *, xalign: float = 0.0, wrap: bool = False, cls: str | None = None) -> Any:
+def _label(
+    text: str = "", *cls: str, xalign: float = 0.0, wrap: bool = False, ellipsize: bool = False
+) -> Any:
     lab = Gtk.Label(xalign=xalign)
     lab.set_text(text)
     if wrap:
         lab.set_line_wrap(True)
         lab.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
-    if cls:
-        lab.get_style_context().add_class(cls)
-    return lab
+    if ellipsize:
+        lab.set_ellipsize(Pango.EllipsizeMode.END)
+    return add(lab, *cls) if cls else lab
 
 
-def _icon_button(label: str, icon: str) -> Any:
-    b = Gtk.Button(label=label)
-    b.set_image(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON))
-    b.set_always_show_image(True)
-    return b
+def _button(text: str, *cls: str) -> Any:
+    b = Gtk.Button(label=text)
+    return add(b, *cls)
 
 
-def _mark(level: Level) -> str:
-    return LEVEL_MARK[level]
+def _hbox(spacing: int = 0) -> Any:
+    return Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=spacing)
 
 
-def _check_line(c: Check) -> Any:
-    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-    mark = _label(_mark(c.level), cls="pa-dot")
-    _level(mark, c.level)
-    box.pack_start(mark, False, False, 0)
-    box.pack_start(_label(c.text, wrap=True), True, True, 0)
-    return box
+def _vbox(spacing: int = 0) -> Any:
+    return Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing)
 
 
-class TargetRowWidget(Gtk.ListBoxRow):  # type: ignore[misc]
-    """Eine Zeile „Ziel“: Punkt + Etikett, Name, Weg, Adresse, Standard, Lautstärke, Knöpfe, Häkchen, Diagnose."""
+def _clear(box: Any) -> None:
+    for child in box.get_children():
+        box.remove(child)
+
+
+def _page_head(title: str, sub: str) -> tuple[Any, Any, Any]:
+    """Kopf einer Seite: groß der Titel, darunter grau der Untertitel; rechts Platz für Knöpfe."""
+    head = _hbox(12)
+    left = _vbox(2)
+    left.pack_start(_label(title, "pa-h1"), False, False, 0)
+    sub_label = _label(sub, "pa-sub", wrap=True)
+    left.pack_start(sub_label, False, False, 0)
+    head.pack_start(left, True, True, 0)
+    return head, sub_label, left
+
+
+def _sized(widget: Any, width: int) -> Any:
+    widget.set_size_request(width, -1)
+    return widget
+
+
+# ---------------------------------------------------------------- Ziele: eine Zeile
+
+
+class TargetRowWidget(Gtk.Box):  # type: ignore[misc]
+    """Zeile der Ziele-Tabelle: Punkt · Ziel (Name, Zustand + Programm, Adresse) · Wiedergabe · Lautstärke ·
+    Standard · ★."""
 
     def __init__(self, actions: TrayActions, row: TargetRow) -> None:
-        super().__init__()
-        self.set_activatable(False)
-        self.set_selectable(False)
+        super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        add(self, "pa-row")
         self._actions = actions
         self._row = row
         self._play_bus: str | None = None
         self._updating = False
         self._volume_source = 0
-        self._diag_key: tuple[object, ...] | None = None
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        box.get_style_context().add_class("pa-row")
+        self._icons: tuple[object, ...] | None = None
 
-        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.dot = _label(cls="pa-dot")
-        self.state = _label()
-        self.name = _label(cls="pa-name")
-        self.name.set_ellipsize(Pango.EllipsizeMode.END)
-        self.default = _label()
-        self.shown = Gtk.CheckButton(label=_("anzeigen"))
-        self.shown.connect("toggled", self._on_shown)
-        self.spinner = Gtk.Spinner()
-        self.spinner.set_no_show_all(True)
-        top.pack_start(self.dot, False, False, 0)
-        top.pack_start(self.state, False, False, 0)
-        top.pack_start(self.name, True, True, 0)
-        top.pack_start(self.default, False, False, 0)
-        top.pack_end(self.shown, False, False, 0)
-        top.pack_end(self.spinner, False, False, 0)
-        box.pack_start(top, False, False, 0)
+        self.dot = style.Dot(12)
+        self.dot.set_size_request(COL_DOT, 22)
+        self.pack_start(self.dot, False, False, 0)
 
-        self.detail = _label(wrap=True)
-        self.detail.get_style_context().add_class("dim-label")
-        box.pack_start(self.detail, False, False, 0)
+        name_col = _vbox(1)
+        name_col.set_valign(Gtk.Align.CENTER)
+        self.name = _label("", "pa-name", ellipsize=True)
+        self.state = _label("", "pa-state", ellipsize=True)
+        self.addr = _label("", "pa-addr", ellipsize=True)
+        self.repaired = _label("", "pa-repaired", ellipsize=True)
+        self.repaired.set_no_show_all(True)
+        for w in (self.name, self.state, self.addr, self.repaired):
+            name_col.pack_start(w, False, False, 0)
+        self.pack_start(name_col, True, True, 0)
 
-        ctl = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.make_default = Gtk.Button(label=_("als Standard"))
-        self.make_default.connect("clicked", self._on_default)
-        self.play = _icon_button(_("Pause"), "media-playback-pause-symbolic")
+        play_col = _sized(_hbox(6), COL_PLAY)
+        play_col.set_valign(Gtk.Align.CENTER)
+        self.play = add(Gtk.Button(), "pa-round", "pa-round-primary")
         self.play.connect("clicked", self._on_play)
-        self.disc = _icon_button(_("Trennen"), ICON_EJECT)
+        self.disc = add(Gtk.Button(), "pa-round", "pa-round-outline")
+        self.disc.set_image(style.svg_image(style.SVG_DISCONNECT.replace("{c}", style.text_color()), 14))
+        self.disc.set_tooltip_text(_("Trennen: Stream von diesem Ziel lösen"))
         self.disc.connect("clicked", lambda _b: actions.disconnect())
+        self.dash = _label("–", "pa-dash")
+        for w in (self.play, self.disc, self.dash):
+            w.set_no_show_all(True)
+            play_col.pack_start(w, False, False, 0)
+        self.pack_start(play_col, False, False, 0)
+
         self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 5)
-        self.scale.set_digits(0)
-        self.scale.set_value_pos(Gtk.PositionType.RIGHT)
-        self.scale.set_size_request(180, -1)
-        self.scale.connect("format-value", lambda _s, v: f"{round(v)} %")
+        self.scale.set_draw_value(False)
+        self.scale.set_valign(Gtk.Align.CENTER)
         self.scale.connect("value-changed", self._on_volume)
         self.scale.get_accessible().set_name(_("Lautstärke"))
-        ctl.pack_start(self.make_default, False, False, 0)
-        ctl.pack_start(self.play, False, False, 0)
-        ctl.pack_start(self.disc, False, False, 0)
-        ctl.pack_end(self.scale, False, False, 0)
-        box.pack_start(ctl, False, False, 0)
+        self.no_vol = _label("–", "pa-dash")
+        vol_col = _sized(_hbox(0), COL_VOL)
+        vol_col.pack_start(self.scale, True, True, 0)
+        vol_col.pack_start(self.no_vol, False, False, 0)
+        self.scale.set_no_show_all(True)
+        self.no_vol.set_no_show_all(True)
+        self.pack_start(vol_col, False, False, 0)
 
-        self.expander = Gtk.Expander(label=_("Diagnose"))
-        self.checks = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        self.checks.set_margin_start(12)
-        self.expander.add(self.checks)
-        box.pack_start(self.expander, False, False, 0)
-        self.add(box)
+        std_col = _sized(_hbox(0), COL_STD)
+        std_col.set_valign(Gtk.Align.CENTER)
+        self.std_label = _label(_("Standard"), "pa-std", xalign=0.5)
+        self.make_default = _button(_("als Standard"), "pa-btn")
+        self.make_default.connect("clicked", self._on_default)
+        for w in (self.std_label, self.make_default):
+            w.set_no_show_all(True)
+            std_col.pack_start(w, True, True, 0)
+        self.pack_start(std_col, False, False, 0)
+
+        star_col = _sized(_hbox(0), COL_STAR)
+        star_col.set_valign(Gtk.Align.CENTER)
+        self.star = add(Gtk.Button(), "pa-star")
+        self.star.connect("clicked", self._on_star)
+        self.spinner = Gtk.Spinner()
+        self.spinner.set_no_show_all(True)
+        star_col.pack_start(self.star, False, False, 0)
+        star_col.pack_start(self.spinner, False, False, 0)
+        self.pack_start(star_col, False, False, 0)
         self.update(row)
 
     @property
     def row(self) -> TargetRow:
         return self._row
 
-    def _on_shown(self, button: Any) -> None:
-        if not self._updating:
-            self._actions.set_target_shown(self._row.id, bool(button.get_active()))
+    # Kompatibilität (Tests/ältere Aufrufer): „angezeigt“ als Zustand des Sterns
+    @property
+    def shown_active(self) -> bool:
+        return self._row.shown
+
+    def _on_star(self, _b: Any) -> None:
+        if not self._updating and self._row.locked is None and not self._row.pending:
+            self._actions.set_target_shown(self._row.id, not self._row.shown)
 
     def _on_default(self, _b: Any) -> None:
         if self._row.sink_key:
@@ -182,135 +201,530 @@ class TargetRowWidget(Gtk.ListBoxRow):  # type: ignore[misc]
 
         self._volume_source = GLib.timeout_add(VOLUME_DEBOUNCE_MS, fire)
 
-    def update(
-        self, row: TargetRow, *, play_label: str = "", play_icon: str = "", play_bus: str | None = None
-    ) -> None:
+    def update(self, row: TargetRow, *, play_bus: str | None = None, playing: bool = False) -> None:
         self._row = row
         self._play_bus = play_bus
         self._updating = True
         try:
-            self.dot.set_text(_mark(row.level))
-            _level(self.dot, row.level)
-            self.state.set_text(row.label_text)
-            _level(self.state, row.level)
+            self.dot.set_kind(row.dot)
             self.name.set_text(row.name)
-            self.name.set_tooltip_text(row.name)
-            self.default.set_text(_("Standard") if row.is_default else "")
-            self.detail.set_text(f"{row.route} · {row.address}")
-            self.shown.set_active(row.shown)
-            self.shown.set_sensitive(row.locked is None and not row.pending)
+            self.name.set_tooltip_text(f"{row.name} · {row.route}")
+            self.state.set_text(row.state_line or row.label_text)
+            self.addr.set_text(row.addr)
+            self.repaired.set_text(_("repariert · statt {was}").format(was=row.was) if row.was else "")
+            self.repaired.set_visible(bool(row.was))
+            ctx = self.get_style_context()
+            for cls, on in (("pa-row-live", row.dot == "live"), ("pa-row-hidden", not row.shown)):
+                (ctx.add_class if on else ctx.remove_class)(cls)
+            self.play.set_visible(row.has_stream)
+            self.disc.set_visible(row.has_stream)
+            self.dash.set_visible(not row.has_stream)
+            icons = (row.has_stream, playing, row.shown)
+            if icons != self._icons:  # Bilder nur bei Änderung neu erzeugen
+                self._icons = icons
+                self.play.set_image(style.svg_image(style.SVG_PAUSE if playing else style.SVG_PLAY, 14))
+                fill = "#e0a526" if row.shown else "none"
+                self.star.set_image(style.svg_image(style.SVG_STAR.replace("{fill}", fill), 16))
+            self.play.set_tooltip_text(_("Pause") if playing else _("Abspielen"))
+            self.play.set_sensitive(play_bus is not None)
+            self.scale.set_visible(row.volume is not None)
+            self.no_vol.set_visible(row.volume is None)
+            if row.volume is not None and not self._volume_source:
+                self.scale.set_value(round(row.volume * 100))
+                self.scale.set_tooltip_text(f"{round(row.volume * 100)} %")
+            self.std_label.set_visible(row.is_default)
+            self.make_default.set_visible(row.sink_key is not None and not row.is_default)
+            self.star.set_sensitive(row.locked is None and not row.pending)
             if row.pending:
-                self.shown.set_tooltip_text(_("Wird gespeichert und neu eingelesen …"))
+                self.star.set_tooltip_text(_("Wird gespeichert und neu eingelesen …"))
                 self.spinner.show()
                 self.spinner.start()
             else:
-                self.shown.set_tooltip_text(row.lock_tooltip or _("Abwählen: kein Ausgang für dieses Ziel"))
+                tip = row.lock_tooltip or (
+                    _("Angezeigt – antippen zum Ausblenden (kein Ausgang)")
+                    if row.shown
+                    else _("Ausgeblendet – antippen zum Anzeigen")
+                )
+                self.star.set_tooltip_text(tip)
                 self.spinner.stop()
                 self.spinner.hide()
-            self.make_default.set_visible(row.sink_key is not None and not row.is_default)
-            self.play.set_visible(row.active)
-            self.disc.set_visible(row.active)
-            if row.active:
-                self.play.set_label(play_label or _("Pause"))
-                icon = play_icon or "media-playback-pause-symbolic"
-                self.play.set_image(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON))
-                self.play.set_sensitive(play_bus is not None)
-            self.scale.set_visible(row.volume is not None)
-            if row.volume is not None and not self._volume_source:
-                self.scale.set_value(round(row.volume * 100))
-            style = self.get_style_context()
-            if row.shown:
-                style.remove_class("pa-hidden")
-            else:
-                style.add_class("pa-hidden")
-            key = (row.checks, row.guess, row.guess_level)
-            if key != self._diag_key:  # Diagnose nur bei Änderung neu aufbauen
-                self._diag_key = key
-                for child in self.checks.get_children():
-                    self.checks.remove(child)
-                for c in row.checks:
-                    self.checks.pack_start(_check_line(c), False, False, 0)
-                guess = Check(row.guess_level, _("Vermutung: {text}").format(text=row.guess))
-                self.checks.pack_start(_check_line(guess), False, False, 4)
-                self.checks.show_all()
-            bad = row.guess_level in ("warn", "bad")
-            self.expander.set_label(_("Diagnose – {text}").format(text=row.guess) if bad else _("Diagnose"))
         finally:
             self._updating = False
 
 
+# ---------------------------------------------------------------- Fenster
+
+
 class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
     def __init__(self, app: Any, actions: TrayActions, *, no_tray: bool) -> None:
-        super().__init__(application=app, title=_("PipeWire AirPlay"))
-        _css_once()
-        self.set_default_size(760, 620)
+        super().__init__(application=app, title=_("PipeWire AirPlay GUI"))
+        style.install_css()
+        add(self, "pa-window")
+        self.set_default_size(980, 720)
         self._actions = actions
         self._rows: dict[str, TargetRowWidget] = {}
-        self._hints_key: tuple[Check, ...] | None = None
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        outer.set_border_width(10)
+        self._model: WindowModel | None = None
+        self._diag_sel: str | None = None
+        self._hints_key: object = None
+        self._diag_key: object = None
+        self._loader: Any = None
 
+        # Kopfleiste (dunkel, Logo + Programmname, Fensterknöpfe)
+        bar = add(Gtk.HeaderBar(), "pa-headerbar")
+        bar.set_show_close_button(True)
+        title = _hbox(10)
+        title.pack_start(style.logo_image(16, "#7fd6cf"), False, False, 0)
+        title.pack_start(_label(_("PipeWire AirPlay GUI")), False, False, 0)
+        bar.set_custom_title(title)
+        bar.set_decoration_layout("menu:minimize,maximize,close")
+        self.set_titlebar(bar)
+
+        body = _hbox(0)
+        # Navigation links
+        nav = add(_sized(_vbox(4), 176), "pa-nav")
+        self._nav_buttons: dict[str, Any] = {}
+        for key, text in NAV:
+            b = _button(_(text), "pa-nav-btn")
+            b.get_child().set_xalign(0)
+            b.connect("clicked", lambda _b, k=key: self.show_page(k))
+            nav.pack_start(b, False, False, 0)
+            self._nav_buttons[key] = b
+        nav.pack_start(Gtk.Box(), True, True, 0)
+        setup = _button(_("Einrichtung …"), "pa-link")
+        setup.connect("clicked", lambda _b: self.show_page("einrichtung"))
+        nav.pack_start(setup, False, False, 0)
+        self.nav_info = _label("", "pa-nav-info")
+        nav.pack_start(self.nav_info, False, False, 0)
+        body.pack_start(nav, False, False, 0)
+
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        self.stack.add_named(self._page_ziele(no_tray), "ziele")
+        self.stack.add_named(self._page_programme(), "programme")
+        self.stack.add_named(self._page_regeln(), "regeln")
+        self.stack.add_named(self._page_diagnose(), "diagnose")
+        self.stack.add_named(self._page_einrichtung(), "einrichtung")
+        body.pack_start(self.stack, True, True, 0)
+        self.add(body)
+        body.show_all()  # Stack wählt nur sichtbare Seiten; no_show_all-Widgets bleiben aus
+        self.show_page("ziele")
+
+    # ---------------------------------------------------------------- Navigation
+    def show_page(self, key: str) -> None:
+        if key not in PAGES:
+            return
+        self.stack.set_visible_child_name(key)
+        for k, b in self._nav_buttons.items():
+            ctx = b.get_style_context()
+            (ctx.add_class if k == key else ctx.remove_class)("pa-nav-active")
+
+    @property
+    def page(self) -> str:
+        return str(self.stack.get_visible_child_name())
+
+    def _page(self) -> Any:
+        box = add(_vbox(10), "pa-page")
+        box.set_border_width(0)
+        box.set_margin_start(22)
+        box.set_margin_end(22)
+        box.set_margin_top(18)
+        box.set_margin_bottom(18)
+        return box
+
+    # ---------------------------------------------------------------- Ziele
+    def _page_ziele(self, no_tray: bool) -> Any:
+        page = self._page()
         if no_tray:
-            hint = _label(
-                _(
-                    "Kein Tray-Bereich gefunden, deshalb dieses Fenster. "
-                    "Für GNOME die Erweiterung „AppIndicator“ installieren."
+            page.pack_start(
+                _label(
+                    _(
+                        "Kein Tray-Bereich gefunden, deshalb dieses Fenster. "
+                        "Für GNOME die Erweiterung „AppIndicator“ installieren."
+                    ),
+                    "pa-small",
+                    wrap=True,
                 ),
-                wrap=True,
+                False,
+                False,
+                0,
             )
-            hint.get_style_context().add_class("dim-label")
-            outer.pack_start(hint, False, False, 0)
+        head, self.summary, _left = _page_head(_("Ziele"), "")
+        again = _button(_("Neu einlesen"), "pa-btn")
+        again.set_valign(Gtk.Align.END)
+        again.connect("clicked", lambda _b: self._actions.reapply())
+        manual = _button(_("+ Ziel von Hand"), "pa-btn-primary")
+        manual.set_valign(Gtk.Align.END)
+        manual.set_tooltip_text(_("Eigene Ziele kommen im Bereich „Regeln“"))
+        manual.connect("clicked", lambda _b: self.show_page("regeln"))
+        head.pack_start(again, False, False, 0)
+        head.pack_start(manual, False, False, 0)
+        page.pack_start(head, False, False, 0)
 
-        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.summary = _label(cls="pa-summary")
-        self.service = _label()
-        head.pack_start(self.summary, True, True, 0)
-        head.pack_end(self.service, False, False, 0)
-        outer.pack_start(head, False, False, 0)
-        self.now = _label(wrap=True)
-        self.now.get_style_context().add_class("dim-label")
-        outer.pack_start(self.now, False, False, 0)
+        self.infobox = add(_hbox(12), "pa-infobox")
+        self.infobox.pack_start(style.svg_image(style.SVG_WRENCH, 18), False, False, 0)
+        self.infobox_text = _label("", wrap=True)
+        self.infobox.pack_start(self.infobox_text, True, True, 0)
+        link = _button(_("Adressen ansehen"), "pa-link")
+        link.connect("clicked", lambda _b: self.show_page("regeln"))
+        self.infobox.pack_start(link, False, False, 0)
+        page.pack_start(self.infobox, False, False, 0)
+        self.hints = _vbox(4)
+        page.pack_start(self.hints, False, False, 0)
 
-        self.hints = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        outer.pack_start(self.hints, False, False, 0)
-
-        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.only_ma = Gtk.Button(label=_("Nur über Music Assistant"))
+        card = add(_vbox(0), "pa-card")
+        cols = add(_hbox(12), "pa-colhead-row")
+        for text, width, expand in (
+            ("", COL_DOT, False),
+            (_("ZIEL"), -1, True),
+            (_("WIEDERGABE"), COL_PLAY, False),
+            (_("LAUTSTÄRKE"), COL_VOL, False),
+            (_("STANDARD"), COL_STD, False),
+            ("★", COL_STAR, False),
+        ):
+            lab = _label(text, "pa-colhead")
+            if width > 0:
+                lab.set_size_request(width, -1)
+            cols.pack_start(lab, expand, expand, 0)
+        card.pack_start(cols, False, False, 0)
+        self.table = _vbox(0)
+        self.placeholder = _label(_("Noch keine AirPlay-Ziele gefunden."), "pa-small", xalign=0.5)
+        self.placeholder.set_margin_top(20)
+        self.placeholder.set_margin_bottom(20)
+        self.table.pack_start(self.placeholder, False, False, 0)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_vexpand(True)
+        scroll.add(self.table)
+        card.pack_start(scroll, True, True, 0)
+        foot = add(_hbox(8), "pa-cardfoot")
+        self.footer = _label("", "pa-small")
+        foot.pack_start(self.footer, True, True, 0)
+        self.only_ma = _button(_("Nur über Music Assistant"), "pa-link")
         self.only_ma.set_tooltip_text(
             _("Alle Direktwege ausblenden, nur Ziele über Music Assistant anzeigen")
         )
-        self.only_ma.connect("clicked", lambda _b: actions.only_music_assistant())
-        show_all = Gtk.Button(label=_("Alle anzeigen"))
-        show_all.connect("clicked", lambda _b: actions.show_all_targets())
-        again = _icon_button(_("Neu einlesen"), ICON_REFRESH)
-        again.connect("clicked", lambda _b: actions.reapply())
-        bar.pack_start(self.only_ma, False, False, 0)
-        bar.pack_start(show_all, False, False, 0)
-        bar.pack_end(again, False, False, 0)
-        outer.pack_start(bar, False, False, 0)
+        self.only_ma.connect("clicked", lambda _b: self._actions.only_music_assistant())
+        show_all = _button(_("Alle anzeigen"), "pa-link")
+        show_all.connect("clicked", lambda _b: self._actions.show_all_targets())
+        foot.pack_end(show_all, False, False, 0)
+        foot.pack_end(self.only_ma, False, False, 0)
+        card.pack_start(foot, False, False, 0)
+        page.pack_start(card, True, True, 0)
 
-        self.list = Gtk.ListBox()
-        self.list.set_selection_mode(Gtk.SelectionMode.NONE)
-        self.list.set_placeholder(_label(_("Noch keine AirPlay-Ziele gefunden."), xalign=0.5))
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_vexpand(True)
-        scroll.add(self.list)
-        outer.pack_start(scroll, True, True, 0)
+        self.now = _label("", "pa-small", ellipsize=True)
+        page.pack_start(self.now, False, False, 0)
+        return page
 
-        self.report = Gtk.Expander(label=_("Bericht als Text (airplayctl status)"))
+    # ---------------------------------------------------------------- Programme
+    def _page_programme(self) -> Any:
+        page = self._page()
+        head, _sub, _l = _page_head(
+            _("Programme"), _("Welches Programm spielt wohin. Umstellen wirkt sofort, ohne Neustart.")
+        )
+        page.pack_start(head, False, False, 0)
+        card = add(_vbox(8), "pa-card")
+        add(card, "pa-pad")
+        cols = _hbox(12)
+        for text in (_("PROGRAMM"), _("SPIELT AUF"), _("STEUERUNG"), ""):
+            cols.pack_start(_label(text, "pa-colhead"), True, True, 0)
+        card.pack_start(cols, False, False, 0)
+        card.pack_start(
+            _label(
+                _("Kommt: Programme einzeln umstellen („nur jetzt“ / „immer so“) und per MPRIS steuern."),
+                "pa-small",
+                wrap=True,
+            ),
+            False,
+            False,
+            0,
+        )
+        page.pack_start(card, False, False, 0)
+        mixer = add(_vbox(8), "pa-tool")
+        mixer.pack_start(_label(_("Erweiterter Mixer"), "pa-tool-title"), False, False, 0)
+        mixer.pack_start(
+            _label(
+                _("Bis die Programme-Seite fertig ist, stellt pavucontrol Programme einzeln um."),
+                "pa-small",
+                wrap=True,
+            ),
+            False,
+            False,
+            0,
+        )
+        row = _hbox(10)
+        self.mixer_btn = _button(_("Erweiterten Mixer öffnen (pavucontrol)"), "pa-btn")
+        self.mixer_btn.connect("clicked", lambda _b: self._actions.open_mixer())
+        row.pack_start(self.mixer_btn, False, False, 0)
+        self.mixer_hint = _label("", "pa-small", wrap=True)
+        row.pack_start(self.mixer_hint, True, True, 0)
+        mixer.pack_start(row, False, False, 0)
+        warn = add(_hbox(10), "pa-warnbox")
+        warn.pack_start(style.svg_image(style.SVG_WARN, 18), False, False, 0)
+        warn.pack_start(
+            _label(
+                _(
+                    "pavucontrol liest alle Ausgänge mit und hält dabei alle AirPlay-Lautsprecher verbunden – "
+                    "nach Gebrauch schließen."
+                ),
+                wrap=True,
+            ),
+            True,
+            True,
+            0,
+        )
+        mixer.pack_start(warn, False, False, 0)
+        page.pack_start(mixer, False, False, 0)
+        loss = add(_vbox(6), "pa-tool")
+        loss.pack_start(
+            _label(_("Wenn ein Ziel während der Wiedergabe verschwindet"), "pa-tool-title"), False, False, 0
+        )
+        loss.pack_start(
+            _label(
+                _(
+                    "Zum Beispiel Lautsprecher ausgeschaltet oder WLAN weg. Sonst kommt der Ton plötzlich aus dem Laptop."
+                ),
+                "pa-small",
+                wrap=True,
+            ),
+            False,
+            False,
+            0,
+        )
+        radios = _hbox(16)
+        group: Any = None
+        for text in (_("Alle Player pausieren"), _("Auf den Laptop umschalten"), _("Nichts tun")):
+            rb = Gtk.RadioButton.new_with_label_from_widget(group, text)
+            group = group or rb
+            rb.set_sensitive(False)
+            rb.set_tooltip_text(_("kommt in Sprint 3"))
+            radios.pack_start(rb, False, False, 0)
+        loss.pack_start(radios, False, False, 0)
+        page.pack_start(loss, False, False, 0)
+        page.pack_start(
+            _label(
+                _(
+                    "Steuerung über MPRIS. „Eindeutig“ heißt: genau ein Player gehört zu diesem Audio-Stream "
+                    "(Zuordnung über den Prozessbaum). Bei mehreren Tabs mit Ton bleibt Pause gesperrt, Umstellen und "
+                    "Trennen gehen immer."
+                ),
+                "pa-small",
+                wrap=True,
+            ),
+            False,
+            False,
+            0,
+        )
+        return page
+
+    def set_mixer_available(self, path: str | None) -> None:
+        self.mixer_btn.set_sensitive(path is not None)
+        self.mixer_hint.set_text(
+            "" if path else _("pavucontrol ist nicht installiert – Paket „pavucontrol“ installieren.")
+        )
+
+    # ---------------------------------------------------------------- Regeln
+    def _page_regeln(self) -> Any:
+        page = self._page()
+        head, _sub, _l = _page_head(
+            _("Regeln"),
+            _(
+                "Nur was du hier festlegst, wird gespeichert. Gefundene Geräte kommen jedes Mal frisch aus dem Netz."
+            ),
+        )
+        page.pack_start(head, False, False, 0)
+        addr = add(_vbox(6), "pa-card")
+        add(addr, "pa-pad")
+        h = _hbox(10)
+        h.pack_start(_label(_("Adressen"), "pa-h2"), False, False, 0)
+        h.pack_start(_label(_("Reparatur:"), "pa-small"), False, False, 0)
+        for text, on in ((_("automatisch"), True), (_("nachfragen"), False), (_("aus"), False)):
+            seg = _button(text, "pa-seg")
+            if on:
+                add(seg, "pa-seg-on")
+            else:
+                seg.set_sensitive(False)
+                seg.set_tooltip_text(_("kommt in Sprint 3"))
+            h.pack_start(seg, False, False, 0)
+        addr.pack_start(h, False, False, 0)
+        self.addr_grid = Gtk.Grid(column_spacing=16, row_spacing=6)
+        addr.pack_start(self.addr_grid, False, False, 0)
+        page.pack_start(addr, False, False, 0)
+
+        two = _hbox(10)
+        hide = add(_vbox(6), "pa-card")
+        add(hide, "pa-pad")
+        hide.pack_start(_label(_("Ausblenden"), "pa-h2"), False, False, 0)
+        self.hide_list = _vbox(2)
+        hide.pack_start(self.hide_list, False, False, 0)
+        hide.pack_start(
+            _label(_("Neue Muster: kommt (heute in config.yaml, rules.hide)."), "pa-small"), False, False, 0
+        )
+        two.pack_start(hide, True, True, 0)
+        ren = add(_vbox(6), "pa-card")
+        add(ren, "pa-pad")
+        ren.pack_start(_label(_("Umbenennen"), "pa-h2"), False, False, 0)
+        ren.pack_start(
+            _label(_("Kommt (heute in config.yaml, rules.rename)."), "pa-small", wrap=True), False, False, 0
+        )
+        two.pack_start(ren, True, True, 0)
+        page.pack_start(two, False, False, 0)
+
+        own = add(_vbox(6), "pa-card")
+        add(own, "pa-pad")
+        oh = _hbox(10)
+        oh.pack_start(_label(_("Eigene Ziele"), "pa-h2"), False, False, 0)
+        oh.pack_start(_label(_("für Geräte, die sich nicht von selbst melden"), "pa-small"), False, False, 0)
+        own.pack_start(oh, False, False, 0)
+        own.pack_start(_label(_("Kommt (heute in config.yaml, targets)."), "pa-small"), False, False, 0)
+        page.pack_start(own, False, False, 0)
+        page.pack_start(Gtk.Box(), True, True, 0)
+        foot = _hbox(12)
+        foot.pack_start(
+            _label(
+                _(
+                    "Gespeichert in ~/.config/pipewire-airplay-gui/config.yaml (von Hand) und settings.yaml (Programm). "
+                    "Anwenden prüft die Regeln, startet nur den AirPlay-Dienst neu und geht bei einem Fehler auf den "
+                    "letzten Stand zurück."
+                ),
+                "pa-small",
+                wrap=True,
+            ),
+            True,
+            True,
+            0,
+        )
+        apply_btn = _button(_("Anwenden"), "pa-btn-primary")
+        apply_btn.set_sensitive(False)
+        apply_btn.set_tooltip_text(_("kommt mit dem Bearbeiten der Regeln (Sprint 3)"))
+        foot.pack_start(apply_btn, False, False, 0)
+        page.pack_start(foot, False, False, 0)
+        return page
+
+    # ---------------------------------------------------------------- Diagnose
+    def _page_diagnose(self) -> Any:
+        page = self._page()
+        head, _sub, _l = _page_head(
+            _("Diagnose"), _("Prüft ein Ziel Schritt für Schritt und sagt, woran es liegt.")
+        )
+        copy = _button(_("Diagnose kopieren"), "pa-btn")
+        copy.set_valign(Gtk.Align.END)
+        copy.connect("clicked", self._on_copy)
+        head.pack_start(copy, False, False, 0)
+        page.pack_start(head, False, False, 0)
+
+        mid = _hbox(12)
+        self.diag_list = _vbox(4)
+        ls = Gtk.ScrolledWindow()
+        ls.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        ls.set_size_request(230, 220)
+        ls.add(self.diag_list)
+        mid.pack_start(ls, False, False, 0)
+        self.diag_card = add(_vbox(0), "pa-card")
+        self.diag_steps = _vbox(0)
+        self.diag_card.pack_start(self.diag_steps, False, False, 0)
+        self.verdict = add(_vbox(4), "pa-verdict", "pa-verdict-idle")
+        self.verdict_title = _label("", "pa-verdict-title", wrap=True)
+        self.verdict_text = _label("", "pa-verdict-text", wrap=True)
+        self.verdict.pack_start(self.verdict_title, False, False, 0)
+        self.verdict.pack_start(self.verdict_text, False, False, 0)
+        self.diag_card.pack_end(self.verdict, False, False, 0)
+        mid.pack_start(self.diag_card, True, True, 0)
+        page.pack_start(mid, False, False, 0)
+
+        tools = _hbox(10)
+        tools.set_homogeneous(True)
+        for title, text, label, cb in (
+            (
+                _("Ton einer App zurückholen"),
+                _(
+                    "Startet nur den Audio-Hilfsprozess der gewählten App neu, bestimmt über Prozessnummer und Elternprozess."
+                ),
+                _("App wählen …"),
+                None,
+            ),
+            (
+                _("Stummes Gerät wiederbeleben"),
+                _(
+                    "Schaltet ein USB-Mikro oder eine Soundkarte einmal aus und an und misst danach den Pegel."
+                ),
+                _("Gerät wählen …"),
+                None,
+            ),
+            (
+                _("AirPlay neu einlesen"),
+                _("Startet nur den AirPlay-Dienst neu. Anderer Ton läuft weiter."),
+                _("Neu einlesen"),
+                self._actions.reapply,
+            ),
+        ):
+            card = add(_vbox(6), "pa-tool")
+            card.pack_start(_label(title, "pa-tool-title", wrap=True), False, False, 0)
+            card.pack_start(_label(text, "pa-small", wrap=True), True, True, 0)
+            b = _button(label, "pa-btn-primary" if cb else "pa-btn")
+            b.set_halign(Gtk.Align.START)
+            if cb is None:
+                b.set_sensitive(False)
+                b.set_tooltip_text(_("kommt in Sprint 3"))
+                card.pack_start(_label(_("kommt in Sprint 3"), "pa-small"), False, False, 0)
+            else:
+                b.connect("clicked", lambda _b, f=cb: f())
+            card.pack_start(b, False, False, 0)
+            tools.pack_start(card, True, True, 0)
+        page.pack_start(tools, False, False, 0)
+
+        eh = _hbox(10)
+        eh.pack_start(_label(_("LETZTE EREIGNISSE"), "pa-colhead"), False, False, 0)
+        eh.pack_start(_label(_("neueste oben, seit dem Start des Programms"), "pa-small"), False, False, 0)
+        page.pack_start(eh, False, False, 0)
+        self.events = add(Gtk.TextView(), "pa-events")
+        self.events.set_editable(False)
+        self.events.set_cursor_visible(False)
+        self.events.set_monospace(True)
+        self.events.set_left_margin(14)
+        self.events.set_top_margin(10)
+        es = add(Gtk.ScrolledWindow(), "pa-events-frame")
+        es.set_vexpand(True)
+        es.set_min_content_height(110)
+        es.add(self.events)
+        page.pack_start(es, True, True, 0)
+
+        rep = Gtk.Expander(label=_("Bericht als Text (airplayctl status)"))
         self.view = Gtk.TextView()
         self.view.set_editable(False)
         self.view.set_monospace(True)
         rs = Gtk.ScrolledWindow()
-        rs.set_min_content_height(200)
+        rs.set_min_content_height(160)
         rs.add(self.view)
-        self.report.add(rs)
-        self.report.connect("notify::expanded", self._on_report)
-        outer.pack_start(self.report, False, False, 0)
-        self.add(outer)
-        self._loader: Any = None
+        rep.add(rs)
+        rep.connect("notify::expanded", self._on_report)
+        self.report = rep
+        page.pack_start(rep, False, False, 0)
+        return page
 
-    # -- Bericht als Text (nur auf Wunsch, läuft als Prozess über den Runner)
+    # ---------------------------------------------------------------- Einrichtung (Platzhalter)
+    def _page_einrichtung(self) -> Any:
+        page = self._page()
+        head, _sub, _l = _page_head(_("Voraussetzungen prüfen"), _("Einrichtung beim ersten Start."))
+        page.pack_start(head, False, False, 0)
+        card = add(_vbox(8), "pa-card")
+        add(card, "pa-pad")
+        card.pack_start(
+            _label(
+                _(
+                    "Kommt: Prüfliste (PipeWire, RAOP-Module, Avahi, Firewall …), fehlende Pakete mit Befehl zum "
+                    "Kopieren, frühere Einrichtung abschalten. Heute im Terminal: airplayctl check bzw. "
+                    "airplayctl install --yes. Kein Neustart von PipeWire nötig."
+                ),
+                wrap=True,
+            ),
+            False,
+            False,
+            0,
+        )
+        page.pack_start(card, False, False, 0)
+        return page
+
+    # ---------------------------------------------------------------- Bericht / Kopieren
     def set_loader(self, loader: Any) -> None:
         self._loader = loader
 
@@ -320,41 +734,159 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
             self._loader(self.view.get_buffer().set_text)
 
     def load(self) -> None:
-        """Bericht neu laden, wenn er aufgeklappt ist."""
         self._on_report(self.report, None)
 
+    def _selected_row(self) -> TargetRow | None:
+        if self._model is None or not self._model.rows:
+            return None
+        return next((r for r in self._model.rows if r.id == self._diag_sel), self._model.rows[0])
+
+    def copy_text(self) -> str:
+        row = self._selected_row()
+        return diagnosis_text(row) if row is not None else ""
+
+    def _on_copy(self, _b: Any) -> None:
+        text = self.copy_text()
+        if text:
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(text, -1)
+
+    # ---------------------------------------------------------------- Aktualisieren
     @property
     def rows(self) -> dict[str, TargetRowWidget]:
         return self._rows
 
     def invalidate(self) -> None:
         for w in self._rows.values():
-            self.list.remove(w)
+            self.table.remove(w)
         self._rows.clear()
 
     def update(self, model: WindowModel) -> None:
+        self._model = model
+        self.nav_info.set_text("\n".join(model.nav_info))
         self.summary.set_text(model.summary)
-        self.service.set_text(model.service)
-        _level(self.service, model.service_level)
         self.now.set_text(model.menu.header)
+        self.infobox_text.set_text(model.infobox or "")
+        self.infobox.set_visible(bool(model.infobox))
         if model.hints != self._hints_key:
             self._hints_key = model.hints
-            for child in self.hints.get_children():
-                self.hints.remove(child)
+            _clear(self.hints)
             for h in model.hints:
-                self.hints.pack_start(_check_line(h), False, False, 0)
+                self.hints.pack_start(self._hint(h), False, False, 0)
             self.hints.show_all()
         self.only_ma.set_sensitive(model.can_quick_ma)
+        self.footer.set_text(model.footer or "")
         ids = [r.id for r in model.rows]
-        if list(self._rows) != ids:  # Ziele dazu/weg: Liste neu, aufgeklappte Diagnosen behalten
-            expanded = {i for i, w in self._rows.items() if w.expander.get_expanded()}
+        if list(self._rows) != ids:
             self.invalidate()
             for r in model.rows:
                 w = TargetRowWidget(self._actions, r)
-                w.expander.set_expanded(r.id in expanded)
                 self._rows[r.id] = w
-                self.list.add(w)
-            self.list.show_all()
+                self.table.pack_start(w, False, False, 0)
+            self.table.show_all()
+        self.placeholder.set_visible(not model.rows)
         m = model.menu
-        for r in model.rows:  # nach show_all: Sichtbarkeit der Knöpfe aus dem Modell
-            self._rows[r.id].update(r, play_label=m.play_label, play_icon=m.play_icon, play_bus=m.play_bus)
+        for r in model.rows:
+            self._rows[r.id].update(r, play_bus=m.play_bus, playing=m.play_icon.endswith("pause-symbolic"))
+        self._update_regeln(model)
+        self._update_diagnose(model)
+
+    def _hint(self, c: Check) -> Any:
+        box = add(_hbox(10), "pa-warnbox" if c.level in ("warn", "bad") else "pa-infobox")
+        box.pack_start(style.svg_image(style.SVG_WARN, 16), False, False, 0)
+        box.pack_start(_label(c.text, wrap=True), True, True, 0)
+        link = _button(_("Diagnose …"), "pa-link")
+        link.connect("clicked", lambda _b: self.show_page("diagnose"))
+        box.pack_start(link, False, False, 0)
+        return box
+
+    def _update_regeln(self, model: WindowModel) -> None:
+        key = (model.addresses, model.hide_ids, model.hide_patterns, tuple(r.name for r in model.rows))
+        if key == getattr(self, "_regeln_key", None):
+            return
+        self._regeln_key = key
+        _clear(self.addr_grid)
+        for col, text in enumerate((_("RECHNERNAME"), _("GEMELDET"), _("VERWENDET"), _("QUELLE"))):
+            self.addr_grid.attach(_label(text, "pa-colhead"), col, 0, 1, 1)
+        for i, a in enumerate(model.addresses, start=1):
+            self.addr_grid.attach(_label(clean_text(a.host, 60), "pa-mono"), 0, i, 1, 1)
+            rep = _vbox(0)
+            for ip, why in a.reported or (("–", ""),):
+                rep.pack_start(_label(clean_text(ip, 60), "pa-mono"), False, False, 0)
+                if why:
+                    rep.pack_start(_label(clean_text(why, 80), "pa-small"), False, False, 0)
+            self.addr_grid.attach(rep, 1, i, 1, 1)
+            self.addr_grid.attach(_label(clean_text(a.used, 60), "pa-mono"), 2, i, 1, 1)
+            self.addr_grid.attach(_label(clean_text(a.source, 60), "pa-small"), 3, i, 1, 1)
+        self.addr_grid.show_all()
+        _clear(self.hide_list)
+        names = {r.id: r.name for r in model.rows}
+        chips: list[tuple[str, str | None]] = [(clean_text(p, 60), None) for p in model.hide_patterns]
+        chips += [(clean_text(names.get(i, i), 60), i) for i in model.hide_ids]
+        for text, target_id in chips:
+            tag = add(_hbox(4), "pa-tag")
+            tag.pack_start(_label(text, ellipsize=True), True, True, 0)
+            x = _button("×", "pa-star")
+            if target_id is None:
+                x.set_sensitive(False)
+                x.set_tooltip_text(_("Muster in config.yaml – dort entfernen"))
+            else:
+                x.set_tooltip_text(_("Wieder anzeigen"))
+                x.connect("clicked", lambda _b, i=target_id: self._actions.set_target_shown(i, True))
+            tag.pack_start(x, False, False, 0)
+            line = _hbox(0)
+            line.pack_start(tag, False, False, 0)
+            self.hide_list.pack_start(line, False, False, 0)
+        if not chips:
+            self.hide_list.pack_start(_label(_("Nichts ausgeblendet."), "pa-small"), False, False, 0)
+        self.hide_list.show_all()
+
+    def _update_diagnose(self, model: WindowModel) -> None:
+        if self._diag_sel not in {r.id for r in model.rows}:
+            self._diag_sel = model.rows[0].id if model.rows else None
+        key = (tuple((r.id, r.name, r.dot) for r in model.rows), self._diag_sel)
+        if key != self._diag_key:
+            self._diag_key = key
+            _clear(self.diag_list)
+            for r in model.rows:
+                b = add(Gtk.Button(), "pa-diag-target")
+                inner = _hbox(10)
+                dot = style.Dot(10)
+                dot.set_kind(r.dot)
+                inner.pack_start(dot, False, False, 0)
+                inner.pack_start(_label(r.name, ellipsize=True), True, True, 0)
+                b.add(inner)
+                b.set_tooltip_text(r.name)
+                if r.id == self._diag_sel:
+                    add(b, "pa-diag-sel")
+                b.connect("clicked", lambda _b, i=r.id: self.select_diag(i))
+                self.diag_list.pack_start(b, False, False, 0)
+            self.diag_list.show_all()
+        row = self._selected_row()
+        steps_key = (row.steps, row.verdict) if row is not None else None
+        if steps_key != getattr(self, "_steps_key", 0):
+            self._steps_key = steps_key
+            _clear(self.diag_steps)
+            for st in row.steps if row is not None else ():
+                line = add(_hbox(10), "pa-step")
+                ic = add(_label(STEP_ICON[st.kind], xalign=0.5), "pa-ic", f"pa-ic-{st.kind}")
+                ic.set_size_request(24, 22)
+                ic.set_valign(Gtk.Align.CENTER)
+                line.pack_start(ic, False, False, 0)
+                line.pack_start(_sized(_label(st.label, "pa-step-label"), 140), False, False, 0)
+                line.pack_start(_label(st.detail, "pa-mono", ellipsize=True), True, True, 0)
+                self.diag_steps.pack_start(line, False, False, 0)
+            self.diag_steps.show_all()
+            v = row.verdict if row is not None else None
+            self.verdict_title.set_text(v.title if v else _("Kein Ziel gewählt"))
+            self.verdict_text.set_text(v.text if v else "")
+            style.set_classes(self.verdict, "pa-verdict-", v.level if v else "idle")
+        buf = self.events.get_buffer()
+        text = "\n".join(reversed(model.events)) if model.events else _("Noch keine Ereignisse.")
+        if buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False) != text:
+            buf.set_text(text)
+
+    def select_diag(self, target_id: str) -> None:
+        self._diag_sel = target_id
+        self._diag_key = None
+        if self._model is not None:
+            self._update_diagnose(self._model)

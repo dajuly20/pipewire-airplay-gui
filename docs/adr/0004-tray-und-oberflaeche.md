@@ -136,10 +136,20 @@ Abschnitt 2, `check` meldet es (ADR-0002 Abschnitt 4).
 - **Fenster (S2-10, Stand 05.12.):** eine Liste statt `Gtk.Stack`/`StackSidebar`: Kopfzeile (Zusammenfassung,
   Suchdienst, „Jetzt läuft“, allgemeine Hinweise), Schnellwahl „Nur über Music Assistant“/„Alle anzeigen“, je Ziel
   eine Zeile (Zustand mit Zeichen + Text, Weg, Adresse „repariert statt …“, Standard/„als Standard“, Lautstärke nur
-  AirPlay, Pause/Trennen beim aktiven Ziel, Häkchen „anzeigen“ = `airplayctl hide|show <id> --yes` als Prozess)
+  AirPlay, Pause/Trennen beim aktiven Ziel, ★ = angezeigt (`airplayctl hide|show <id> --yes` als Prozess))
   mit aufklappbarer Diagnose (Prüfschritte + Vermutung) und unten „Bericht als Text“. Modell rein in
   `monitor/window.py` (getestet), Anzeige `gui/window.py`. Bereiche „Programme“ und „Regeln“ folgen.
   Tray-Menüpunkt „Status anzeigen …“ heißt jetzt „Fenster öffnen …“; zweiter Start öffnet das Fenster.
+- **Fenster v2 (Julian: „wie das Mockup“):** Navigation statt einer Liste – `Gtk.Stack` mit eigener linker Leiste
+  (176 px, aktive Seite weiß/teal), Seiten Ziele · Programme · Regeln · Diagnose (+ Platzhalter „Einrichtung“),
+  dunkle `GtkHeaderBar` mit Logo. Farben aus dem Mockup in `gui/style.py` (hell + dunkle Entsprechung), Zustand immer
+  auch als Text/Zeichen. Abweichungen vom Mockup: Adresse unter dem Namen statt eigener Spalte, „als Standard“ statt
+  Radio, ★ = angezeigt.
+- **pavucontrol einbetten:** nicht möglich/sinnvoll – GTK3 kann fremde Programme nur über `GtkSocket`/`GtkPlug`
+  (XEmbed, nur X11, pavucontrol bietet keinen Plug) einbetten; unter Wayland gar nicht. Deshalb nur „Erweiterten
+  Mixer öffnen“ (losgelöst über `systemd-run --user`) mit Warnung, dass pavucontrol alle Ausgänge mitliest.
+- **Popup A v2 (S2-13):** nach Mockup „V2-Tray“; Logo nur im Popup-Kopf und in der Kopfleiste, das Tray-Symbol
+  bleibt die rote Note.
 - Noch offen: „Kein Ton? Reparieren“, Host-Erkennung zur Laufzeit, `pw-dump --monitor` (BACKLOG S2-12).
 
 ## Alternativen

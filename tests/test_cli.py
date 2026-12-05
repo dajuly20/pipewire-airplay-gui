@@ -63,7 +63,7 @@ def test_status_text_german() -> None:
 def test_status_text_streaming_program_and_volume() -> None:
     rc, out, _ = run_status(ctx=fixture_ctx(pw_dump=SYNTHETIC / "pw-dump-streaming.json"))
     assert rc == 0
-    assert "[spielt]" in out and "Programm: Google Chrome – Playback (running)" in out
+    assert "[streamt]" in out and "Programm: Google Chrome – Playback (running)" in out
     assert "Lautstärke 30 % (roh 0.03, 0.03)" in out and "Standardausgang" in out
     assert "[Pause]" in out and "[Fehler]" in out
 

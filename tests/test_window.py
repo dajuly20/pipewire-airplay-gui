@@ -27,11 +27,11 @@ def test_window_model_summary_rows_and_routes(tmp_path: Path) -> None:
     report = st.report
     assert report is not None
     n = len(report.targets)
-    assert wm.summary.startswith(f"{n} Ziele · 1 streamt")
+    assert wm.summary.startswith(f"{n} sichtbar · 1 streamt")
     assert "Adresse" in wm.summary
     assert wm.service == "Suchdienst läuft" and wm.service_level == "ok"
     onkyo = next(r for r in wm.rows if r.sink_key == ONKYO)
-    assert onkyo.label == "streaming" and onkyo.level == "ok" and onkyo.label_text == "spielt"
+    assert onkyo.label == "streaming" and onkyo.level == "ok" and onkyo.label_text == "streamt"
     assert onkyo.via_ma and onkyo.route == "über Music Assistant"
     assert onkyo.is_default and onkyo.active and onkyo.shown and onkyo.locked is None
     assert onkyo.volume is not None and onkyo.volume <= 1.0 and onkyo.volume_node == 412
@@ -66,7 +66,7 @@ def test_window_repaired_address_hidden_locked_and_readers(tmp_path: Path) -> No
     row = next(r for r in wm2.rows if r.id == onkyo.id)
     assert not row.shown and row.locked == "config" and "config.yaml" in row.lock_tooltip
     assert row.label_text == "ausgeblendet"
-    assert "1 ausgeblendet" in wm2.summary
+    assert "6 sichtbar · 1 ausgeblendet" in wm2.summary
     assert any(
         "pavucontrol liest den Ausgang mit – hält den Lautsprecher verbunden" in c.text for c in row.checks
     )
@@ -146,25 +146,38 @@ def test_gtk_main_window_build(tmp_path: Path) -> None:
     w0 = win.rows[evil.id]
     assert w0.name.get_text() == "<b>Böse</b> & Co"  # kein Markup
     assert acts.calls == []  # Aufbau löst nichts aus
-    w0.expander.set_expanded(True)
-    win.update(wm)  # Aktualisieren behält Zeilen und aufgeklappte Diagnose
-    assert win.rows[evil.id] is w0 and w0.expander.get_expanded()
-    w0.shown.set_active(not evil.shown)
+    win.update(wm)  # Aktualisieren behält die Zeilen
+    assert win.rows[evil.id] is w0
+    w0.star.clicked()  # ★ = anzeigen umschalten
     assert acts.calls == [("set_target_shown", (evil.id, not evil.shown))]
     from pwairplay.monitor.window import with_pending
 
     busy = with_pending(wm, {evil.id: not evil.shown})
-    win.update(busy)  # Speichern läuft: gewünschter Wert, ausgegraut, Spinner
-    assert w0.shown.get_active() is (not evil.shown) and not w0.shown.get_sensitive()
+    win.update(busy)  # Speichern läuft: gewünschter Wert, Stern gesperrt, Spinner
+    assert w0.row.shown is (not evil.shown) and not w0.star.get_sensitive()
     assert w0.spinner.get_visible()
-    diag = w0.checks.get_children()
-    win.update(busy)  # unverändert: Diagnose nicht neu aufgebaut
-    assert w0.checks.get_children() == diag
-    win.update(wm)  # fertig (z. B. Fehler): echter Stand zurück, Zeile bleibt dieselbe
-    assert win.rows[evil.id] is w0 and w0.shown.get_active() is evil.shown and not w0.spinner.get_visible()
-    assert len(acts.calls) == 1  # Zurücksetzen löst keine Aktion aus
-    active = next(w for w in win.rows.values() if w.row.active)
-    assert active.play.get_visible() and active.disc.get_visible()
+    w0.star.clicked()  # gesperrt: keine zweite Aktion
+    win.update(wm)  # fertig: echter Stand zurück, Zeile bleibt dieselbe
+    assert win.rows[evil.id] is w0 and w0.row.shown is evil.shown and not w0.spinner.get_visible()
+    assert len(acts.calls) == 1
+    active = next(w for w in win.rows.values() if w.row.has_stream)
+    assert active.play.get_visible() and active.disc.get_visible() and not active.dash.get_visible()
+    assert "pa-row-live" in active.get_style_context().list_classes()
+    # Navigation wie im Mockup, Seiten vorhanden
+    assert [b.get_label() for b in win._nav_buttons.values()] == ["Ziele", "Programme", "Regeln", "Diagnose"]
+    for page in ("programme", "regeln", "diagnose", "einrichtung", "ziele"):
+        win.show_page(page)
+        assert win.page == page
+    assert win.nav_info.get_text().startswith("PipeWire ")
+    # Diagnose: Prüfschritte + Urteil des gewählten Ziels, Kopieren als Text
+    win.select_diag(active.row.id)
+    assert len(win.diag_steps.get_children()) == len(active.row.steps)
+    assert win.verdict_title.get_text() == active.row.verdict.title  # type: ignore[union-attr]
+    assert active.row.name in win.copy_text() and "Gefunden" in win.copy_text()
+    win.set_mixer_available(None)
+    assert (
+        not win.mixer_btn.get_sensitive() and "Paket „pavucontrol“ installieren" in win.mixer_hint.get_text()
+    )
     win.destroy()
 
 
@@ -236,3 +249,198 @@ def test_visibility_only_on_full_refresh(tmp_path: Path, monkeypatch: pytest.Mon
     assert len(calls) == 1 and mon.state.visibility
     run_sync(mon.refresh(full=True), ctx.loop, timeout=60)
     assert len(calls) == 2
+
+
+# ---------------------------------------------------------------- Mockup-Modell (S2-10 v2, S2-13)
+
+
+def test_mockup_fields_rows_steps_verdict(tmp_path: Path) -> None:
+    from pwairplay.monitor.window import STEP_ICON, diagnosis_text
+
+    wm = build_window(_state(tmp_path))
+    onkyo = next(r for r in wm.rows if r.sink_key == ONKYO)
+    assert onkyo.dot == "live" and onkyo.state_line == "streamt · Google Chrome"
+    assert onkyo.has_stream and onkyo.playing
+    assert onkyo.addr.startswith("192.168.188.197") and onkyo.was == "172.17.0.1"
+    assert [s.label for s in onkyo.steps][:4] == ["Gefunden", "Adresse", "Ausgang", "Programme"]
+    assert onkyo.steps[1].kind == "fix" and "→ 192.168.188.197" in onkyo.steps[1].detail
+    assert onkyo.verdict is not None and onkyo.verdict.title == "Alles in Ordnung"
+    assert onkyo.verdict.level == "ok"
+    err = next(r for r in wm.rows if r.label == "error")
+    assert err.dot == "bad" and err.verdict is not None and err.verdict.level == "bad"
+    assert wm.infobox is not None and "über ihren rechnernamen" in wm.infobox.casefold()
+    assert wm.nav_info[1] == "AirPlay 1 (RAOP)" and wm.nav_info[2] == "Dienst: läuft"
+    assert any(a.used == "192.168.188.197" and a.reported for a in wm.addresses)
+    text = diagnosis_text(onkyo)
+    assert STEP_ICON["fix"] in text and "Alles in Ordnung" in text
+    hidden = replace(onkyo, shown=False)
+    assert hidden.shown is False
+
+
+def _dump_variant(
+    tmp: Path, *, state_501: str | None = None, sink_501: int | None = None, drop_501: bool = False
+) -> str:
+    """Synthetisches pw-dump (wie tray_ctx) mit geändertem Chrome-Stream 501."""
+    import json
+
+    from test_tray import streaming_dump
+
+    objs = json.loads(streaming_dump(tmp).read_text(encoding="utf-8"))
+    out = []
+    for o in objs:
+        info = o.get("info")
+        if o.get("id") == 501 and drop_501:
+            continue
+        if isinstance(info, dict) and o.get("id") == 501 and state_501:
+            info["state"] = state_501
+        is_link = o.get("type") == "PipeWire:Interface:Link" and isinstance(info, dict)
+        if is_link and info.get("output-node-id") == 501:
+            if drop_501:
+                continue
+            if sink_501 is not None:
+                info["input-node-id"] = sink_501
+        out.append(o)
+    return json.dumps(out)
+
+
+def test_events_ring_buffer(tmp_path: Path) -> None:
+    from pwairplay.errors import CommandMissing
+
+    ctx = tray_ctx(tmp_path)
+    mon = T.TrayMonitor(ctx, airplayctl=None)
+    run_sync(mon.refresh(full=True), ctx.loop, timeout=60)
+    ev = mon.state.events
+    assert any("gefunden" in e and "repariert" in e for e in ev)
+    assert sum("streamt" in e and "Google Chrome →" in e for e in ev) == 1
+    assert all(e[2] == ":" and e[5] == ":" for e in ev)  # HH:MM:SS
+    n = len(ev)
+    run_sync(mon.refresh(), ctx.loop, timeout=60)
+    assert len(mon.state.events) == n  # nichts geändert, keine neuen Zeilen
+    r: Any = ctx.runner
+    for st in ("idle", "running", "idle", "running"):  # Pause/Weiter pendelt: kein neues „streamt“
+        r.add(("pw-dump",), _dump_variant(tmp_path, state_501=st))
+        run_sync(mon.refresh(), ctx.loop, timeout=60)
+    assert len(mon.state.events) == n
+    r.add_error(("pw-dump",), CommandMissing("weg", command="pw-dump"))
+    run_sync(mon.refresh(), ctx.loop, timeout=60)  # PipeWire kurz weg: nichts „beendet“
+    assert not any("beendet" in e for e in mon.state.events)
+    r.add(("pw-dump",), _dump_variant(tmp_path, drop_501=True))
+    run_sync(mon.refresh(), ctx.loop, timeout=60)  # Stream wirklich weg
+    assert sum("beendet" in e for e in mon.state.events) == 1
+    mon.log_event("aktion", "Trennen – ok\n<b>x</b>")
+    assert mon.state.events[-1].endswith("Trennen – ok <b>x</b>")  # Umbruch maskiert, Text bleibt Text
+    for i in range(300):
+        mon.log_event("x", str(i))
+    assert len(mon.state.events) == T.EVENTS_MAX
+
+
+def test_events_only_for_airplay_streams_and_popup_local(tmp_path: Path) -> None:
+    from pwairplay.monitor.window import build_popup
+    from test_tray import LOCAL
+
+    ctx = tray_ctx(tmp_path, default=LOCAL)
+    r: Any = ctx.runner
+    r.add(("pw-dump",), _dump_variant(tmp_path, sink_501=89))  # Chrome spielt auf dem Laptop
+    mon = T.TrayMonitor(ctx, airplayctl=None)
+    run_sync(mon.refresh(full=True), ctx.loop, timeout=60)
+    assert not any("streamt" in e for e in mon.state.events)
+    pm = build_popup(mon.state)
+    assert pm.np_kind == "local" and pm.np_label == "lokal" and pm.np_target == "→ Laptop (lokal)"
+    assert pm.np_title != "Nichts verbunden"
+    onkyo = next(i for i in pm.items if i.key == ONKYO)
+    assert onkyo.chip_kind == "idle" and onkyo.chip == "bereit"  # gleiche Quelle wie die Karte
+
+
+def test_mixer_argv_only_pavucontrol() -> None:
+    from pwairplay.system.command import guard_argv
+
+    argv = T.mixer_argv("/usr/bin/pavucontrol", {"DISPLAY": ":0", "PATH": "/x"})
+    assert argv[:2] == ["systemd-run", "--user"] and argv[-2:] == ["--", "/usr/bin/pavucontrol"]
+    assert "--unit=pipewire-airplay-gui-mixer" in argv and "--setenv=DISPLAY=:0" in argv
+    guard_argv(argv)
+    for bad in ("/usr/bin/bash", "pavucontrol", "bin/pavucontrol"):
+        with pytest.raises(ValueError):
+            T.mixer_argv(bad, {})
+
+
+def test_open_mixer_paths(tmp_path: Path) -> None:
+    ctx = tray_ctx(tmp_path)
+    ctx.env = {**ctx.env, "PATH": str(tmp_path / "leer")}
+    mon = T.TrayMonitor(ctx, airplayctl=None)
+    with pytest.raises(Exception, match="nicht installiert"):
+        run_sync(mon.open_mixer(), ctx.loop, timeout=5)
+    exe = tmp_path / "bin" / "pavucontrol"
+    exe.parent.mkdir()
+    exe.write_text("#!/bin/sh\n", encoding="utf-8")
+    exe.chmod(0o755)
+    ctx.env = {**ctx.env, "PATH": str(exe.parent)}
+    r: Any = ctx.runner
+    r.add(T.mixer_active_argv(), "active\n")
+    assert run_sync(mon.open_mixer(), ctx.loop, timeout=5) == "pavucontrol läuft schon."
+    r.add(T.mixer_active_argv(), "inactive\n", returncode=3)
+    start = T.mixer_argv(str(exe), ctx.env)
+    r.add(start, "", returncode=1, stderr="Failed to start transient service unit")
+    msg = run_sync(mon.open_mixer(), ctx.loop, timeout=5)
+    assert msg is not None and msg.startswith("pavucontrol nicht gestartet (Exit 1)")
+    assert "fehler" in mon.state.events[-1]
+    r.add(start, "")
+    assert run_sync(mon.open_mixer(), ctx.loop, timeout=5) is None
+    assert "pavucontrol geöffnet" in mon.state.events[-1]
+
+
+def test_popup_pause_and_warn_states(tmp_path: Path) -> None:
+    from pwairplay.control.mpris import MprisPlayer
+    from pwairplay.monitor.window import build_popup
+
+    st = _state(tmp_path)
+    streams = tuple(replace(x, pw_state="idle") for x in st.streams)
+    bus = "org.mpris.MediaPlayer2.chromium.instance60246"
+    paused = replace(st, streams=streams, players=(MprisPlayer(bus, 60246, "chrome", "Paused", "Lied"),))
+    pm = build_popup(paused)
+    assert pm.np_kind == "pause" and pm.np_label == "Pause · verbunden" and not pm.play_pause_icon
+    warn = build_popup(replace(st, service_loaded=True, service_running=False))
+    assert warn.np_kind == "warn" and "Suchdienst" in warn.np_label
+    old = next(i for i in pm.items if i.key.startswith("raop_sink.unbekannt"))
+    assert old.chip_kind == "warn" and not old.star  # alter Ausgang ohne Ziel: kein ★
+
+
+def test_theme_detection_and_dark_css() -> None:
+    pytest.importorskip("gi")
+    try:
+        from pwairplay.gui import style
+    except (ImportError, ValueError) as exc:
+        pytest.skip(f"GTK fehlt: {exc}")
+    for name, dark in (
+        ("Mint-Y-Dark", True), ("Adwaita:dark", True), ("Yaru-dark", True), ("Mint-Y", False),
+        ("Darkroom-light", False), ("Mint-Y-Darker", True),
+    ):  # fmt: skip
+        assert style.is_dark_name(name) is dark, name
+    light, dark_css = style.css(False), style.css(True)
+    assert "#f4f6f8" in light and style.DARK["bg"] in dark_css
+    outline = dark_css.split(".pa-round-outline")[1].split("}")[0]
+    assert style.DARK["outline"] in outline
+
+
+def test_general_hints_combined_with_display_names(tmp_path: Path) -> None:
+    wm = build_window(_state(tmp_path))
+    assert len(wm.hints) == 1
+    assert "airplay.sony-wohnzimmer-music-assistant" not in wm.hints[0].text
+    shown = [r.shown for r in wm.rows]
+    assert shown == sorted(shown, reverse=True)  # angezeigte (★) zuerst
+
+
+def test_popup_model_states(tmp_path: Path) -> None:
+    from pwairplay.monitor.window import build_popup
+
+    st = _state(tmp_path)
+    pm = build_popup(st)
+    assert pm.np_kind == "live" and pm.np_label == "streamt" and pm.np_target.startswith("→ Onkyo")
+    assert pm.play_pause_icon and pm.play_bus is not None and pm.disconnect_sensitive
+    active = [i for i in pm.items if i.active]
+    assert len(active) == 1 and active[0].key == ONKYO and active[0].chip_kind == "live"
+    assert pm.items[-1].sub == "kein AirPlay, zum Zurückschalten" and not pm.items[-1].star
+    assert any("repariert" in i.sub for i in pm.items)
+    off = build_popup(T.TrayState())
+    assert off.np_kind == "off" and off.np_title == "Nichts verbunden" and not off.items
+    bad = build_popup(T.TrayState(pipewire_error="weg"))
+    assert bad.np_kind == "bad"

@@ -33,7 +33,7 @@ from pwairplay.monitor.tray import (  # noqa: E402
     live_context,
     visibility_outcome,
 )
-from pwairplay.monitor.window import Check, build_window, with_pending  # noqa: E402
+from pwairplay.monitor.window import Check, build_popup, build_window, with_pending  # noqa: E402
 
 REFRESH_S = 5
 AFTER_ACTION_MS = 500
@@ -150,9 +150,9 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
         model = self._model()
         if model is None:
             return
-        if self.frontend is not None:
-            self.frontend.update(model)
-        if self.window is not None and self.monitor is not None:
+        if self.frontend is not None and self.monitor is not None:
+            self.frontend.update(model, build_popup(self.monitor.state, model))
+        if self.window is not None and self.monitor is not None and self.window.get_visible():
             wm = with_pending(build_window(self.monitor.state), self._vis_pending, all_rows=self._vis_all)
             extra = tuple(Check("warn", t) for t in (self._busy_text, self._error) if t)
             self.window.update(replace(wm, menu=model, hints=extra + wm.hints))
@@ -167,6 +167,8 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
                 self._error = _("{what}: {detail}").format(what=what, detail="; ".join(errors))
             else:
                 self._error = None
+            if self.monitor is not None and what != _("Lautstärke"):
+                self.monitor.log_event(_("aktion"), what + (f" – {self._error}" if self._error else " – ok"))
             if self._error:
                 _log(self._error)
                 self._invalidate()
@@ -222,18 +224,23 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
                 self._error = _("Neu einlesen fehlgeschlagen: {detail}").format(detail=" / ".join(tail))
             else:
                 self._error = None
+            mon.log_event("apply", self._error or _("Neu eingelesen – ok"))
             if self._error:
                 _log(self._error)
             self.refresh(full=True)
 
         op.add_done(done)
 
-    def open_window(self) -> None:
+    def open_window(self, page: str | None = None) -> None:
         if self.window is None:
             self.window = MainWindow(self, self, no_tray=self.frontend is None)
             self.window.set_loader(self._load_status)
             self.window.connect("delete-event", self._on_window_delete)
         self.window.show_all()
+        if self.monitor is not None:
+            self.window.set_mixer_available(self.monitor.pavucontrol_path())
+        if page:
+            self.window.show_page(page)
         self.window.present()
         self.window.load()
         self._render()  # nach show_all: Knöpfe je Zeile wieder nach Modell
@@ -243,7 +250,7 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
     def _visibility(self, args: list[str], *, target: str | None = None, shown: bool | None = None) -> None:
         mon = self.monitor
         if mon is None or self._busy_text or self._vis_running:
-            self._render()  # Häkchen zurück auf den echten Stand (es läuft schon etwas)
+            self._render()  # ★ zurück auf den echten Stand (es läuft schon etwas)
             return
         self._vis_running = True
         if target is not None and shown is not None:
@@ -260,6 +267,10 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
                 self._error = _("Anzeigen/Ausblenden fehlgeschlagen: {detail}").format(detail=exc)
             else:
                 self._error = visibility_outcome(o.result()).message
+            mon.log_event(
+                " ".join(args[:1]) or "hide/show",
+                " ".join(args[1:]) + (f" – {self._error}" if self._error else " – ok"),
+            )
             if self._error:
                 _log(self._error)
                 if self.frontend is not None:
@@ -274,6 +285,20 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
             self.monitor.refresh(full=True).add_done(finished)
 
         mon.change_visibility(args).add_done(done)
+
+    def open_mixer(self) -> None:
+        mon = self.monitor
+        if mon is None:
+            return
+
+        def done(o: Any) -> None:
+            exc = o.exception()
+            self._error = str(exc) if exc is not None else o.result()
+            if exc is not None:
+                mon.log_event(_("fehler"), str(exc))
+            self._render()
+
+        mon.open_mixer().add_done(done)
 
     def set_target_shown(self, target_id: str, shown: bool) -> None:
         self._visibility(["show" if shown else "hide", target_id], target=target_id, shown=shown)

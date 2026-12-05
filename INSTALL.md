@@ -22,7 +22,7 @@ Der heutige Stand richtet den eigenen **Suchdienst** ein und startet ihn sofort:
 als Ausgänge (Namen `airplay.<id>`, kaputte Adressen repariert, Start mit 30 % Lautstärke). Er startet danach bei
 jeder Anmeldung von selbst. Dazu gibt es `airplayctl check`, `status`, `apply`, `install`, `uninstall`, `hide` und `show`.
 Dazu kommt ein erster **Tray** (`pipewire-airplay-gui`, Probestand): Menü mit „Jetzt läuft“, Pause/Abspielen,
-Trennen, Ausgang wählen, Neu einlesen, Fenster öffnen (alle Ziele mit Diagnose, Häkchen „anzeigen“); auf Cinnamon Linksklick = kleines Popup mit Lautstärke, Mausrad =
+Trennen, Ausgang wählen, Neu einlesen, Fenster öffnen (alle Ziele mit Diagnose, ★ = angezeigt); auf Cinnamon Linksklick = kleines Popup mit Lautstärke, Mausrad =
 Lautstärke (höchstens 100 %). `airplayctl install --yes` legt den Autostart an und startet den Tray sofort, wenn eine
 grafische Sitzung da ist. PipeWire wird bei keinem dieser Schritte neu gestartet, Ton
 und Mikro laufen weiter.

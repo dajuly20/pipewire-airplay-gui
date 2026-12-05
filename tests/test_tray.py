@@ -129,7 +129,7 @@ def test_menu_model_streaming(tmp_path: Path) -> None:
     assert any(k.startswith("raop_sink.unbekannt") for k in keys)
     # Lautstärke des aktiven Ziels, Deckel 100 %
     assert m.volume is not None and 0 <= m.volume <= 1.0 and m.volume_node == 412
-    assert ": spielt" in m.tooltip
+    assert ": streamt" in m.tooltip
     assert "Ein AirPlay-Ausgang hängt" in m.problems  # Sony-MA im Fehlerzustand, nicht aktiv
 
 
@@ -429,7 +429,6 @@ class _Actions:
 
 def test_gtk_menu_and_panel_build(tmp_path: Path) -> None:
     Gtk = _gtk()
-    from pwairplay.gui.popup import ControlPanel
     from pwairplay.gui.tray.menu import build_menu
 
     model = T.build_menu(refreshed(tray_ctx(tmp_path)).state)
@@ -443,10 +442,18 @@ def test_gtk_menu_and_panel_build(tmp_path: Path) -> None:
     assert acts.calls == []  # Aufbau löst keine Aktion aus
     radios[-1].set_active(True)
     assert acts.calls == [("select_output", (LOCAL,))]
-    panel = ControlPanel(acts)  # type: ignore[arg-type]
-    panel.update(model)
-    assert panel.header.get_text() == model.header
-    assert panel.scale.get_value() == round((model.volume or 0) * 100)
+    from pwairplay.gui.popup import PopupPanel
+    from pwairplay.monitor.window import build_popup
+
+    st = refreshed(tray_ctx(tmp_path)).state
+    pm = build_popup(st, model)
+    panel = PopupPanel(acts)  # type: ignore[arg-type]
+    panel.update(pm)
+    assert panel.np_label.get_text() == "STREAMT" and panel.np_target.get_text().startswith("→ ")
+    assert panel.subtitle.get_text().endswith("Ziele · AirPlay 1")
+    assert panel.scale.get_value() == round((pm.volume or 0) * 100)
+    assert len(panel.items_box.get_children()) == len(pm.items)
+    assert "pa-np-live" in panel.np.get_style_context().list_classes()
     assert acts.calls == [("select_output", (LOCAL,))]
 
 

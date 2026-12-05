@@ -168,9 +168,19 @@ MATE, Budgie direkt, in GNOME mit der AppIndicator-Erweiterung)
 - „Jetzt läuft“: Ziel, Titel, Programm, Play/Pause, **Trennen**, Lautstärke.
 - Liste der Ziele (Favoriten zuerst), „Fenster öffnen“, „Kein Ton? Reparieren“.
 - Mittelklick = Trennen, Mausrad = Lautstärke des aktiven Ziels (wo der Desktop das unterstützt).
+- **Stand 05.12. (S2-13, Julian):** Tray-Symbol = **rote Note** (Zustand über Zeichen: Wellen, Balken, ×, !);
+  Mittelklick trennt **nicht** (Cinnamon: stumm). Popup Variante A nach Mockup „V2-Tray“: Kopf mit Logo (teal
+  Bildschirm + Dreieck, `data/icons/pipewire-airplay-gui-logo.svg`), „AirPlay · n Ziele · AirPlay 1“, Karte
+  „Jetzt läuft“ (grün = streamt, orange = Pause, grau = nichts aktiv, farbig bei Fehler/nicht erreichbar) mit
+  runder Pause-Taste, „Trennen“-Pille und Regler mit %, darunter „Ausgang wählen“ (● ★ Name, Adresse, Zustands-Chip,
+  aktive Zeile hervorgehoben), unten „Alle Ziele …“ / „Kein Ton? Diagnose …“. ★ = angezeigt (S2-9). Variante B
+  bleibt Textmenü.
 
 **Fenster** mit vier Bereichen: **Ziele** · **Programme** (welche App spielt wohin, umstellen) · **Regeln**
 (Adressen, Ausblenden, Umbenennen, eigene Ziele) · **Diagnose** (Prüfungen, Reparieren, Ereignisse).
+Umsetzung S2-10 nach Mockup „V2-Ziele/-Programme/-Regeln/-Diagnose“: dunkle Kopfleiste mit Logo, Navigation links
+(unten PipeWire-Version, AirPlay 1 (RAOP), Dienst), Ziele-Tabelle (Punkt · Ziel · Wiedergabe · Lautstärke ·
+Standard · ★); Abweichungen: Adresse unter dem Namen, Knopf „als Standard“ statt Radio, ★ = angezeigt.
 
 **Wiedergabe-Knöpfe**
 - **Play/Pause:** MPRIS `PlayPause` an das Programm, das auf dieses Ziel spielt. Zuordnung über den Prozessbaum:

@@ -1,8 +1,10 @@
-"""Steuerfeld (Popup von Variante A und oberer Teil des Statusfensters), ADR-0004 Abschnitt 3.
+"""Popup von Variante A (Cinnamon/XApp) nach Mockup „V2-Tray“ / „V2-Tray-Vergleich“, linke Spalte (S2-13).
 
-Inhalt: „Jetzt läuft“, Knöpfe Play/Pause und Trennen nebeneinander, Lautstärkeregler bis 100 % (Deckel),
-Ziele als Auswahl (gewählt = System-Standardausgang), unten „Neu einlesen“ und „Fenster öffnen …“.
-Fremde Texte nur über ``set_text`` (nie Markup).
+Aufbau wie im Mockup (340 px): Kopf mit Logo, „AirPlay“ und „n Ziele · AirPlay 1“; Karte „Jetzt läuft“
+(Punkt + Mono-Etikett „STREAMT → Ziel“, Titel fett, Programm, runde Pause/Play-Taste, „Trennen“-Pille, Regler
+mit %); „Ausgang wählen“ mit Zielliste (Punkt, ★ = angezeigt, Name, Adresse, Zustands-Chip; aktive Zeile
+hervorgehoben); unten „Alle Ziele …“ und „Kein Ton? Diagnose …“ (öffnen das Fenster). Das Tray-Symbol bleibt die
+rote Note. Fremde Texte nur über ``set_text`` (nie Markup).
 """
 
 from __future__ import annotations
@@ -16,81 +18,129 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
+from pwairplay.gui import style  # noqa: E402
+from pwairplay.gui.style import add  # noqa: E402
 from pwairplay.gui.tray import TrayActions  # noqa: E402
 from pwairplay.i18n import _  # noqa: E402
-from pwairplay.monitor.tray import ICON_EJECT, ICON_REFRESH, MenuModel, OutputEntry  # noqa: E402
+from pwairplay.monitor.window import PopupItem, PopupModel  # noqa: E402
 
 VOLUME_DEBOUNCE_MS = 150
+POPUP_WIDTH = 340
 #: Klick aufs Symbol kurz nach dem Schließen durch Fokusverlust soll das Popup nicht gleich wieder öffnen.
 REOPEN_GUARD_US = 300_000
+NP_DOT = {"live": "live", "pause": "pause", "off": "ok", "warn": "warn", "bad": "bad"}
 
 
-def _button(label: str, icon: str) -> Any:
-    b = Gtk.Button(label=label)
-    b.set_image(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON))
-    b.set_always_show_image(True)
-    return b
+def _label(text: str = "", *cls: str, xalign: float = 0.0, ellipsize: bool = False) -> Any:
+    lab = Gtk.Label(xalign=xalign)
+    lab.set_text(text)
+    if ellipsize:
+        lab.set_ellipsize(Pango.EllipsizeMode.END)
+    return add(lab, *cls) if cls else lab
 
 
-class ControlPanel(Gtk.Box):  # type: ignore[misc]
-    def __init__(self, actions: TrayActions, *, with_footer: bool = True) -> None:
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        self.set_border_width(12)
+class PopupPanel(Gtk.Box):  # type: ignore[misc]
+    def __init__(self, actions: TrayActions) -> None:
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        style.install_css()
+        add(self, "pa-popup")
+        self.set_size_request(POPUP_WIDTH, -1)
         self._actions = actions
-        self._model: MenuModel | None = None
-        self._outputs: tuple[OutputEntry, ...] | None = None
+        self._model: PopupModel | None = None
+        self._items: tuple[PopupItem, ...] | None = None
         self._updating = False
         self._volume_source = 0
+        self._play_icon: bool | None = None
 
-        self.header = Gtk.Label(xalign=0)
-        self.header.set_line_wrap(True)
-        self.header.set_max_width_chars(44)
-        self.header.get_style_context().add_class("dim-label")
-        self.pack_start(self.header, False, False, 0)
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        head.set_margin_start(16)
+        head.set_margin_end(16)
+        head.set_margin_top(12)
+        head.set_margin_bottom(8)
+        head.pack_start(style.logo_image(20), False, False, 0)
+        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        titles.pack_start(_label(_("AirPlay"), "pa-popup-title"), False, False, 0)
+        self.subtitle = _label("", "pa-small")
+        titles.pack_start(self.subtitle, False, False, 0)
+        head.pack_start(titles, True, True, 0)
+        self.pack_start(head, False, False, 0)
 
-        self.problems = Gtk.Label(xalign=0)
-        self.problems.set_line_wrap(True)
-        self.problems.set_max_width_chars(44)
-        self.pack_start(self.problems, False, False, 0)
-
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, homogeneous=True)
-        self.play = _button(_("Pause"), "media-playback-pause-symbolic")
+        # Jetzt läuft
+        self.np = add(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "pa-np")
+        self.np.set_margin_start(12)
+        self.np.set_margin_end(12)
+        self.np.set_margin_bottom(8)
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.np_dot = style.Dot(10)
+        self.np_label = _label("", "pa-np-label")
+        self.np_target = _label("", "pa-small", xalign=1.0, ellipsize=True)
+        self.np_target.set_max_width_chars(24)
+        top.pack_start(self.np_dot, False, False, 0)
+        top.pack_start(self.np_label, False, False, 0)
+        top.pack_start(self.np_target, True, True, 0)
+        self.np.pack_start(top, False, False, 0)
+        self.np_title = _label("", "pa-np-title", ellipsize=True)
+        self.np_app = _label("", "pa-small", ellipsize=True)
+        self.np.pack_start(self.np_title, False, False, 0)
+        self.np.pack_start(self.np_app, False, False, 0)
+        ctl = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.play = add(Gtk.Button(), "pa-round", "pa-round-primary")
+        self.play.set_size_request(40, 40)
         self.play.connect("clicked", self._on_play)
-        self.disc = _button(_("Trennen"), ICON_EJECT)
+        self.disc = add(Gtk.Button(), "pa-pill")
+        disc_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        disc_box.pack_start(
+            style.svg_image(style.SVG_DISCONNECT.replace("{c}", style.text_color()), 15), False, False, 0
+        )
+        disc_box.pack_start(_label(_("Trennen")), False, False, 0)
+        self.disc.add(disc_box)
         self.disc.connect("clicked", lambda _b: actions.disconnect())
-        row.pack_start(self.play, True, True, 0)
-        row.pack_start(self.disc, True, True, 0)
-        self.pack_start(row, False, False, 0)
-
-        vol = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        vol_icon = Gtk.Image.new_from_icon_name("audio-volume-medium-symbolic", Gtk.IconSize.BUTTON)
-        vol.pack_start(vol_icon, False, False, 0)
         self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 5)
-        self.scale.set_draw_value(True)
-        self.scale.set_value_pos(Gtk.PositionType.RIGHT)
-        self.scale.set_digits(0)
+        self.scale.set_draw_value(False)
         self.scale.set_hexpand(True)
-        self.scale.connect("format-value", lambda _s, v: f"{round(v)} %")
         self.scale.connect("value-changed", self._on_volume)
         self.scale.get_accessible().set_name(_("Lautstärke"))
-        vol.pack_start(self.scale, True, True, 0)
-        self.pack_start(vol, False, False, 0)
+        self.vol_text = _label("", "pa-mono", xalign=1.0)
+        self.vol_text.set_size_request(40, -1)
+        for w in (self.play, self.disc):
+            ctl.pack_start(w, False, False, 0)
+        ctl.pack_start(self.scale, True, True, 0)
+        ctl.pack_start(self.vol_text, False, False, 0)
+        self.np.pack_start(ctl, False, False, 0)
+        self.pack_start(self.np, False, False, 0)
 
-        out_label = Gtk.Label(label=_("Ausgang"), xalign=0)
-        out_label.get_style_context().add_class("dim-label")
-        self.pack_start(out_label, False, False, 0)
-        self.out_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        self.pack_start(self.out_box, False, False, 0)
+        self.problems = _label("", "pa-small")
+        self.problems.set_line_wrap(True)
+        self.problems.set_margin_start(16)
+        self.problems.set_margin_end(16)
+        self.problems.set_no_show_all(True)
+        self.pack_start(self.problems, False, False, 0)
 
-        if with_footer:
-            foot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, homogeneous=True)
-            again = _button(_("Neu einlesen"), ICON_REFRESH)
-            again.connect("clicked", lambda _b: actions.reapply())
-            status = _button(_("Fenster öffnen …"), "window-new-symbolic")
-            status.connect("clicked", lambda _b: actions.open_window())
-            foot.pack_start(again, True, True, 0)
-            foot.pack_start(status, True, True, 0)
-            self.pack_start(foot, False, False, 0)
+        pick = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        pick.set_margin_start(16)
+        pick.set_margin_end(16)
+        pick.set_margin_bottom(4)
+        pick.pack_start(_label(_("Ausgang wählen"), "pa-small"), True, True, 0)
+        pick.pack_start(_label(_("★ angezeigt"), "pa-small"), False, False, 0)
+        self.pack_start(pick, False, False, 0)
+        self.items_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.items_box.set_margin_start(8)
+        self.items_box.set_margin_end(8)
+        self.pack_start(self.items_box, False, False, 0)
+
+        foot = add(Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0), "pa-popup-foot")
+        foot.set_margin_top(4)
+        all_targets = add(Gtk.Button(label=_("Alle Ziele …")), "pa-link")
+        all_targets.connect("clicked", lambda _b: actions.open_window("ziele"))
+        diag = add(Gtk.Button(label=_("Kein Ton? Diagnose …")), "pa-link")
+        diag.connect("clicked", lambda _b: actions.open_window("diagnose"))
+        foot.pack_start(all_targets, False, False, 0)
+        foot.pack_end(diag, False, False, 0)
+        self.pack_start(foot, False, False, 0)
+
+    def invalidate(self) -> None:
+        """Zielliste beim nächsten ``update`` neu aufbauen (z. B. nach einem Fehler)."""
+        self._items = None
 
     def _on_play(self, _b: Any) -> None:
         if self._model is not None and self._model.play_bus is not None:
@@ -103,6 +153,7 @@ class ControlPanel(Gtk.Box):  # type: ignore[misc]
             GLib.source_remove(self._volume_source)
         node = self._model.volume_node
         value = scale.get_value() / 100.0
+        self.vol_text.set_text(f"{round(value * 100)} %")
 
         def fire() -> bool:
             self._volume_source = 0
@@ -111,53 +162,68 @@ class ControlPanel(Gtk.Box):  # type: ignore[misc]
 
         self._volume_source = GLib.timeout_add(VOLUME_DEBOUNCE_MS, fire)
 
-    def invalidate(self) -> None:
-        """Auswahl beim nächsten ``update`` neu aufbauen (nach einem Fehler steht sonst das falsche Radio)."""
-        self._outputs = None
-
-    def update(self, model: MenuModel) -> None:
+    def update(self, model: PopupModel) -> None:
         self._model = model
         self._updating = True
         try:
-            self.header.set_text(model.header)
-            self.problems.set_text("\n".join("⚠ " + p for p in model.problems))
-            self.problems.set_visible(bool(model.problems))
-            self.play.set_label(model.play_label)
-            self.play.set_image(Gtk.Image.new_from_icon_name(model.play_icon, Gtk.IconSize.BUTTON))
-            self.play.set_sensitive(model.play_sensitive)
+            self.subtitle.set_text(model.subtitle)
+            style.set_classes(self.np, "pa-np-", model.np_kind)
+            self.np_dot.set_kind(NP_DOT.get(model.np_kind, "ok"))
+            self.np_label.set_text(model.np_label.upper())
+            style.set_classes(self.np_label, "pa-np-label-", model.np_kind)
+            self.np_target.set_text(model.np_target)
+            self.np_title.set_text(model.np_title)
+            self.np_app.set_text(model.np_app)
+            if model.play_pause_icon != self._play_icon:
+                self._play_icon = model.play_pause_icon
+                self.play.set_image(
+                    style.svg_image(style.SVG_PAUSE if model.play_pause_icon else style.SVG_PLAY, 16)
+                )
+            self.play.set_tooltip_text(model.play_label)
+            self.play.set_sensitive(model.play_bus is not None)
             self.disc.set_sensitive(model.disconnect_sensitive)
             self.scale.set_sensitive(model.volume is not None)
             if model.volume is not None and not self._volume_source:
                 self.scale.set_value(round(model.volume * 100))
-            if model.outputs != self._outputs:
-                self._outputs = model.outputs
-                self._rebuild_outputs(model.outputs)
+                self.vol_text.set_text(f"{round(model.volume * 100)} %")
+            elif model.volume is None:
+                self.vol_text.set_text("–")
+            self.problems.set_text("\n".join(model.problems))
+            self.problems.set_visible(bool(model.problems))
+            if model.items != self._items:
+                self._items = model.items
+                self._rebuild(model.items)
         finally:
             self._updating = False
 
-    def _rebuild_outputs(self, outputs: tuple[OutputEntry, ...]) -> None:
-        for child in self.out_box.get_children():
-            self.out_box.remove(child)
-        group: Any = None
-        if outputs and not any(e.active for e in outputs):
-            group = Gtk.RadioButton()  # unsichtbarer Platzhalter: kein Ziel ist Standardausgang
-            self._placeholder = group
-        for entry in outputs:
-            rb = Gtk.RadioButton.new_with_label_from_widget(group, entry.label)
-            if group is None:
-                group = rb
-            rb.set_active(entry.active)
-            rb.set_sensitive(entry.sensitive)
-            rb.get_child().set_ellipsize(Pango.EllipsizeMode.END)
-            key = entry.key
-
-            def toggled(w: Any, key: str = key) -> None:
-                if w.get_active() and not self._updating:
-                    self._actions.select_output(key)
-
-            rb.connect("toggled", toggled)
-            self.out_box.pack_start(rb, False, False, 0)
-        self.out_box.show_all()
+    def _rebuild(self, items: tuple[PopupItem, ...]) -> None:
+        for child in self.items_box.get_children():
+            self.items_box.remove(child)
+        for it in items:
+            b = add(Gtk.Button(), "pa-item")
+            if it.active:
+                add(b, "pa-item-active")
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            dot = style.Dot(10)
+            dot.set_kind(
+                {"live": "live", "pause": "pause", "warn": "warn", "bad": "bad"}.get(it.chip_kind, "ok")
+            )
+            row.pack_start(dot, False, False, 0)
+            texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            name = ("★ " if it.star else "") + it.name
+            texts.pack_start(_label(name, "pa-name", ellipsize=True), False, False, 0)
+            texts.pack_start(_label(it.sub, "pa-small", ellipsize=True), False, False, 0)
+            row.pack_start(texts, True, True, 0)
+            chip = _label(it.chip, "pa-chip", f"pa-chip-{it.chip_kind}")
+            chip.set_valign(Gtk.Align.CENTER)
+            row.pack_start(chip, False, False, 0)
+            b.add(row)
+            b.set_sensitive(it.sensitive)
+            b.set_tooltip_text(_("Standardausgang") if it.active else _("Als Standardausgang wählen"))
+            if not it.active:
+                b.connect("clicked", lambda _b, k=it.key: self._actions.select_output(k))
+            self.items_box.pack_start(b, False, False, 0)
+        self.items_box.show_all()
 
 
 class PopupWindow(Gtk.Window):  # type: ignore[misc]
@@ -171,11 +237,9 @@ class PopupWindow(Gtk.Window):  # type: ignore[misc]
         self.set_skip_pager_hint(True)
         self.set_keep_above(True)
         self.set_type_hint(Gdk.WindowTypeHint.POPUP_MENU)
-        self.set_title(_("PipeWire AirPlay"))
-        self.panel = ControlPanel(actions)
-        frame = Gtk.Frame()
-        frame.add(self.panel)
-        self.add(frame)
+        self.set_title(_("PipeWire AirPlay GUI"))
+        self.panel = PopupPanel(actions)
+        self.add(self.panel)
         self._hidden_at = 0
         self.connect("focus-out-event", self._on_focus_out)
         self.connect("key-press-event", self._on_key)
@@ -193,7 +257,7 @@ class PopupWindow(Gtk.Window):  # type: ignore[misc]
             return True
         return False
 
-    def update(self, model: MenuModel) -> None:
+    def update(self, model: PopupModel) -> None:
         self.panel.update(model)
 
     def invalidate(self) -> None:

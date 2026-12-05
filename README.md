@@ -401,19 +401,27 @@ Klick das Menü. Ohne Tray-Bereich öffnet sich ein Fenster.
 
 ### Fenster
 <!-- Bildschirmfoto folgt: docs/img/fenster.png -->
-- **Kopfzeile:** Zusammenfassung („6 Ziele · 1 streamt · 3 Adressen repariert“), Zustand des Suchdienstes, was
-  gerade läuft, allgemeine Hinweise (farbig, mit Zeichen ● ○ ▲ ✖, nicht nur Farbe).
-- **Ziele:** je Lautsprecher Zustand (spielt/Pause/bereit/nicht erreichbar/ausgeblendet), Name, Weg (direkt / über
-  Music Assistant), Adresse (z. B. „192.168.188.197 (repariert statt 172.17.0.1)“), „Standard“ bzw. Knopf
-  „als Standard“, Lautstärke (höchstens 100 %), beim aktiven Ziel Pause/Abspielen und Trennen.
-- **Häkchen „anzeigen“:** abgewählt = das Ziel bekommt keinen Ausgang (verschwindet auch aus dem Sound-Menü),
-  bleibt aber grau in der Liste. Gespeichert in `settings.yaml`, danach wird nur der eigene Suchdienst neu
+Aufbau wie im Mockup: dunkle Kopfleiste mit Logo, links die Bereiche **Ziele · Programme · Regeln · Diagnose**
+(unten PipeWire-Version, „AirPlay 1 (RAOP)“, Dienst läuft/aus).
+- **Ziele:** Kopf mit Zusammenfassung („5 Ziele · 1 streamt · 3 Adressen repariert“), „Neu einlesen“ und
+  „+ Ziel von Hand“ (führt vorerst zu „Regeln“), Hinweisbox zur Adress-Reparatur („Adressen ansehen“), Tabelle
+  **Punkt · Ziel · Wiedergabe · Lautstärke · Standard · ★**. Unter dem Namen: Zustand + Programm
+  („spielt · Google Chrome“) und die Adresse („192.168.188.197:7331“, darunter „repariert · statt 172.17.0.1“).
+  Wiedergabe: runde Pause/Play-Taste und Trennen beim aktiven Ziel, sonst „–“. Standard: Knopf „als Standard“.
+- **★ = angezeigt:** leerer Stern = ausgeblendet; das Ziel bekommt dann keinen Ausgang (verschwindet auch aus dem
+  Sound-Menü), bleibt aber grau („verborgen“) in der Liste. Gespeichert in `settings.yaml`, danach wird nur der eigene Suchdienst neu
   eingelesen (wie `airplayctl hide|show <id> --yes`). Was `config.yaml` ausblendet, ist ausgegraut (Tooltip sagt
   warum). Spielt gerade etwas, wird es gespeichert und später angewendet.
 - **Schnellwahl:** „Nur über Music Assistant“ (alle Direktwege aus, `airplayctl hide --direct`) und „Alle anzeigen“.
-- **Diagnose** je Ziel (aufklappbar): gefunden per mDNS, Adresse brauchbar/repariert, Ausgang angelegt, Stream
-  verbunden, Hinweise (z. B. „pavucontrol liest den Ausgang mit und hält den Lautsprecher belegt“) und eine Vermutung.
-- **Bericht als Text:** aufklappbar, zeigt `airplayctl status`.
+- **Diagnose:** links die Ziele, rechts Prüfschritte (✓ ↻ ! –: Gefunden, Adresse, Ausgang, Programme, Mitleser,
+  Hinweise) und ein Urteil; „Diagnose kopieren“ legt den Text in die Zwischenablage. Darunter „AirPlay neu
+  einlesen“ (geht) sowie „Ton einer App zurückholen“ und „Stummes Gerät wiederbeleben“ (kommen in Sprint 3) und
+  **Letzte Ereignisse** (gefunden/weg, Adresse repariert, Stream startet/endet, Aktionen, Fehler; seit dem Start).
+  Aufklappbar: „Bericht als Text“ (`airplayctl status`).
+- **Programme:** kommt; bis dahin „Erweiterten Mixer öffnen (pavucontrol)“ – Achtung: pavucontrol liest alle
+  Ausgänge mit und hält dabei alle AirPlay-Lautsprecher verbunden, nach Gebrauch schließen.
+- **Regeln:** Adressen (Rechnername, gemeldet, verwendet, Quelle) und Ausblenden (Muster, Ziel-IDs) lesend;
+  Umbenennen und eigene Ziele kommen. **Einrichtung …** (links unten): Platzhalter für den Erststart-Assistenten.
 
 Verschwindet ein Lautsprecher, während er spielt, pausiert pipewire-airplay-gui die Wiedergabe. Der Ton kommt dann
 nicht plötzlich aus dem Laptop.

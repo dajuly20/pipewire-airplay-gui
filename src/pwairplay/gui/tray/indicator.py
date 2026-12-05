@@ -46,7 +46,7 @@ class IndicatorTray:
         elif direction == Gdk.ScrollDirection.DOWN:
             self._actions.scroll_volume(-max(1, abs(int(delta)) or 1))
 
-    def update(self, model: MenuModel) -> None:
+    def update(self, model: MenuModel, popup: object = None) -> None:
         self.ind.set_icon_full(icons.icon_name(model.icon), model.tooltip)
         self.ind.set_title(model.tooltip)
         if model == self._model:

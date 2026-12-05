@@ -1,0 +1,54 @@
+# CLAUDE.md – PipeWire AirPlay GUI (RAOP) · pipewire-airplay-gui (claudeProjects/musicAssistantStreamToByAirPLay)
+
+Projekt: AirPlay-Lautsprecher (AirPlay 1/RAOP) unter Linux zuverlässig als PipeWire-Ausgänge nutzbar machen,
+mit Tray + Fenster (`pipewire-airplay-gui`) und CLI (`airplayctl`). Läuft auf jeder Distribution mit PipeWire,
+zu Hause auf Cinnamon. Music Assistant ist nur ein Ziel, keine Integration.
+
+## Wichtige Dateien
+| Datei | Inhalt |
+|---|---|
+| `KONZEPT-GUI.md` | **Konzept 2.1**, verbindlich. Abschnitt 0 = Julians Entscheidungen, 0a = Review-Änderungen |
+| `KONZEPT-GUI-v1.md`, `REVIEW-2026-12-05.md` | Vorgeschichte, Review von setup-airplay.sh |
+| `BACKLOG.md` | Product Backlog + aktueller Sprint |
+| `README.md`, `setup-airplay.sh`, `raop-*.conf/.service` | heutige Lösung (Vorlage, kommt nach Phase 1 nach `legacy/`) |
+| `linux-audio-stapel.html` | Erklärseite Linux-Audio (Artifact) |
+| `pipewire-airplay-gui/` | Code (Python-Paket, Tests, packaging) |
+| `docs/adr/` | Architektur-Entscheidungen |
+
+Mockups: Design-Canvas https://claude.ai/artifact/S1kncVRcULN2PaS4nbGMHT (Seite „Konzept 2.0“).
+
+## Arbeitsweise: Koordinator + Team (Scrum-artig)
+- **Product Owner:** Julian. Entscheidet Umfang, Reihenfolge und alles in Konzept Abschnitt 0.
+- **Koordinator (Scrum Master + Tech Lead):** die Hauptsitzung. Plant Sprints in `BACKLOG.md`, verteilt Aufgaben an
+  die Subagents, prüft Ergebnisse, führt Live-Schritte am Laptop mit Julian durch, committet.
+- **Team** (`.claude/agents/`): `architekt`, `backend-entwickler`, `gui-entwickler`, `qa-tester`,
+  `code-reviewer`, `release-paketierer`, `doku-ux`.
+- Unabhängige Aufgaben parallel an Subagents geben; jedem Auftrag Ziel, Dateien, Grenzen und „fertig heißt“ mitgeben.
+
+**Definition of Done (je Aufgabe)**
+1. Umgesetzt wie im Konzept/ADR; Abweichungen begründet.
+2. `pytest -q` grün, neue Logik hat Tests (offline, mit Fixtures).
+3. `code-reviewer` hat den Diff geprüft, blockierende Befunde sind behoben.
+4. Texte von `doku-ux` geprüft, wenn Nutzer sie sehen.
+5. Koordinator hat das Ergebnis selbst angesehen; erst dann Commit.
+
+## Harte Regeln (für alle, auch Subagents)
+- **Nie** Haupt-PipeWire, WirePlumber oder pipewire-pulse neu starten (trennt Chrome/Claude vom Ton, ReSpeaker hängt
+  danach). Ist es doch nötig: Julian vorher fragen und hinterher Chrome/Claude neu starten lassen.
+- **Nie** Prozesse per Namensmuster beenden. Ein breites `pgrep -f` traf hier schon den Audio-Dienst der Claude-App.
+- Kein sudo direkt; dafür die tmux-Pane-Bridge (siehe `~/BashScripts/CLAUDE.md`).
+- Live-Tests mit Ton (Hörtest, Trennen, Dienst-Neustart während Wiedergabe) nur mit Julian; vorher fragen, ob gerade
+  Musik läuft.
+- Subagents committen nicht; Commits macht der Koordinator, nur die eigenen Dateien
+  (`done/2026-12-03.md` und LibreOffice-Dateien gehören nicht dazu).
+
+## Laptop-Fakten (Stand 2026-12-05)
+Mint 22.3, PipeWire 1.0.5, WirePlumber 0.4.17, Cinnamon mit `xapp-sn-watcher` (zeigt AppIndicator-Symbole).
+Music Assistant ist am 2026-12-05 umgezogen: Rechnername jetzt `music.local` → 192.168.188.197 (vorher
+d5369777-music-assistant.local → .178). Gemeldet wird 172.17.0.1, das ist die **eigene** docker0-Adresse des Laptops
+(`ip route get` → `local … dev lo`). Küche (pi4) meldet fe80::…, richtig 192.168.188.77. Jedes Ziel kommt doppelt
+(Kabel .3 + WLAN .121). UFW ist aktiv. Eigene Docker-Netze 172.17–172.24. `pactl -f json` zerstört Umlaute → pw-dump lesen.
+Der alte Extra-Dienst `raop-music-assistant` wurde auf .197 umgestellt (Beweis, dass feste Adressen veralten).
+Seit 05.12.2026 abends: `raop-discover.conf` hat `stream.rules` (nur 192.168.x, fe80 nur pi4remoteAudioSink); damit
+kommen die MA-Eingänge mit .197 an (Hörtest Onkyo über MA ok). Extra-Dienst `raop-music-assistant` deaktiviert,
+`setup-airplay.sh` richtet ihn nur noch mit `--with-ma` ein. Standard-Ausgang: `raop_sink.music.local.192.168.188.197.7331`.

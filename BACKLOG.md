@@ -1,0 +1,37 @@
+# Backlog airplay-panel
+
+Product Owner: Julian · Koordinator: Hauptsitzung · Grundlage: `KONZEPT-GUI.md` (Konzept 2.0)
+Status: `offen` · `läuft` · `Review` · `fertig` · `blockiert`
+
+## Sprint 1 – Fundament (geplant 2026-12-05)
+**Ziel:** Am Ende zeigt `airplayctl status --json` alle AirPlay-Ziele mit reparierter Adresse und Zustand, rein
+lesend, getestet mit echten Fixtures. Die riskanten Annahmen aus Konzept Abschnitt 10 sind live geklärt.
+
+| # | Aufgabe | Rolle | hängt ab von | Status |
+|---|---|---|---|---|
+| S1-1 | Fixtures vom Laptop aufzeichnen (pw-dump, pactl json, avahi-browse/-resolve, ip route) + Anleitungen für Live-Tests 1–7 | qa-tester | – | fertig |
+| S1-2 | ADR-0001 Paketstruktur und Bibliotheks-Schnittstellen · ADR-0002 Discover-Prozess als Dienst **und** Kindprozess (Store-Variante) · ADR-0003 Config-Schema `config.yaml` | architekt | – | fertig (Review offen) |
+| S1-2b | ADRs auf Konzept 2.1 + Namen (pwairplay, pipewire-airplay-gui) + Entscheidungen von Julian anpassen | architekt | – | fertig |
+| S1-2c | ADR-Nachträge: Avahi Server2/ServiceBrowserPrepare ist vorhanden (API 516); Journal-Fehlerschwelle neu (1 Zeile/s je hängendem Ausgang, Zeilen ohne Gerätebezug); pw-dump-monitor-Format (entfernt = info:null) | architekt | – | fertig |
+| S1-3 | Projektgerüst `pipewire-airplay-gui/`: pyproject, Paketlayout nach ADR-0001, pytest, Lint | release-paketierer | S1-2 | fertig |
+| S1-4 | Bibliothek lesend: avahi-Parser, Adress-Prüfung (Route, fe80::, eigene Docker-Netze) + Auflösung, Zustand aus pw-dump, `airplayctl status [--json]` | backend-entwickler | S1-1, S1-3 | fertig |
+| S1-5 | Review von S1-3 und S1-4 | code-reviewer | S1-3, S1-4 | fertig: nichts Blockierendes, 8× „sollte“ |
+| S1-8 | Review-Befunde beheben (Avahi-Freigabe, Rückfall, Identität, macvlan, Steuerzeichen, Exit-Codes, Import-Test, Kleinigkeiten) | backend-entwickler | S1-5 | fertig (Nach-Review: commitbar) |
+| S1-9 | `airplayctl uninstall` (Probelauf, Sicherung, --restore, Altlasten + WirePlumber-Zustand, optional PipeWire-Neustart) + 4 Kleinigkeiten aus Nach-Review | backend-entwickler | S1-8 | läuft |
+| S1-6 | Live-Tests 1–4 (Dienst-Neustart bei laufendem Stream, PipeWire-Neustart, Hörtest reparierte Adressen, Trennen) | Koordinator + Julian | S1-1 | offen |
+| S1-7 | README-Gerüst für airplay-panel (was es kann, was nicht, AirPlay 1) | doku-ux | – | fertig (Fragen offen) |
+
+Parallel startbar: S1-1, S1-2, S1-7. Danach S1-3 → S1-4 → S1-5. S1-6 wenn Julian Zeit hat und gerade keine Musik läuft.
+
+## Product Backlog (spätere Sprints)
+| Thema | Inhalt | Phase |
+|---|---|---|
+| apply mit Rückfall | Config → stream.rules → Discover-Dienst neu → Ausgänge prüfen → sonst zurück | 1 |
+| Discover-Dienst | systemd-User-Unit + Kindprozess-Modus | 1 |
+| install/uninstall | Distro-Erkennung, Fähigkeitsprüfung, pkexec-Installation, alte Einrichtung abschalten | 1 |
+| Trennen + Schutz bei Verlust | Streams verschieben, MPRIS-Pause bei eindeutiger Zuordnung, Ereignisse aus pw-mon | 1–2 |
+| Tray + Fenster | Ziele, Programme, Regeln, Diagnose, Einrichtungsdialog (Mockups) | 2 |
+| Distro-Tests | Container Debian/Fedora/Arch/openSUSE, Tray auf GNOME/KDE/XFCE | 3 |
+| Pakete | GitHub + pipx + .deb, AUR, PPA, COPR, Flathub, Snap (Konzept Abschnitt 8) | 3–4 |
+| Name / Marke | endgültiger Name vor Store-Veröffentlichung („AirPlay“ ist eine Apple-Marke) | vor 4 |
+| legacy | setup-airplay.sh + raop-*.conf/.service nach `legacy/`, alte Einrichtung abschalten | nach Phase 1 |

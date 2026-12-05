@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# setup-airplay.sh – AirPlay-Ausgabe (PipeWire RAOP) + festen Music-Assistant-Ausgang einrichten.
+# setup-airplay.sh – AirPlay-Ausgabe (PipeWire RAOP) einrichten, Docker-Adressen herausgefiltert.
 #
 #   ./setup-airplay.sh            einrichten (fragt vor dem PipeWire-Neustart)
 #   ./setup-airplay.sh --check    nur prüfen, nichts ändern
 #   ./setup-airplay.sh --yes      ohne Rückfragen
 #   ./setup-airplay.sh --no-restart        Dateien installieren, PipeWire nicht neu starten
-#   ./setup-airplay.sh --ma-host IP --ma-port PORT   Music-Assistant-Eingang von Hand vorgeben
-#   ./setup-airplay.sh --no-ma    nur AirPlay-Discovery, ohne festen Music-Assistant-Ausgang
+#   ./setup-airplay.sh --with-ma  zusätzlich festen Ausgang „Music Assistant (Onkyo, via LAN)“ (Notlösung,
+#                                 seit 05.12.2026 nicht mehr nötig: raop-discover filtert Docker-Adressen)
+#   ./setup-airplay.sh --with-ma --ma-host IP --ma-port PORT   dabei den Eingang von Hand vorgeben
 #
 # Wiederholbar: mehrfach ausführen schadet nicht. Kein sudo nötig (alles im User-Kontext),
 # außer es fehlen Pakete – dann wird nur der passende apt-Befehl angezeigt.
@@ -25,13 +26,14 @@ MA_CONF_NAME=raop-music-assistant.conf
 MA_HOST_DEFAULT="$(sed -n 's/.*raop.ip *= *"\(.*\)".*/\1/p' "$DIR/$MA_CONF_NAME")"
 MA_PORT_DEFAULT="$(sed -n 's/.*raop.port *= *\([0-9]*\).*/\1/p' "$DIR/$MA_CONF_NAME")"
 
-CHECK=0; YES=0; RESTART=1; WITH_MA=1; MA_HOST=""; MA_PORT=""
+CHECK=0; YES=0; RESTART=1; WITH_MA=0; MA_HOST=""; MA_PORT=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --check) CHECK=1 ;;
         --yes|-y) YES=1 ;;
         --no-restart) RESTART=0 ;;
-        --no-ma) WITH_MA=0 ;;
+        --with-ma) WITH_MA=1 ;;
+        --no-ma) WITH_MA=0 ;;   # alter Schalter, ist jetzt Standard
         --ma-host) MA_HOST="$2"; shift ;;
         --ma-port) MA_PORT="$2"; shift ;;
         -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
@@ -47,6 +49,7 @@ bad()  { echo -e "  ${RED}✘${NC} $*"; }
 step() { echo -e "\n${BLU}== $* ==${NC}"; }
 run()  { echo -e "  ${YEL}\$ $*${NC}"; "$@"; }
 confirm() {
+    
     [ "$YES" = 1 ] && return 0
     local a; read -r -p "  $1 [j/N] " a; [[ "$a" =~ ^[jJyY]$ ]]
 }
@@ -118,6 +121,8 @@ if [ "$WITH_MA" = 1 ]; then
     else warn "$SERVICE fehlt oder weicht ab"; SVC_CHANGED=1; fi
     systemctl --user is-enabled -q "$SERVICE" 2>/dev/null && ok "$SERVICE aktiviert" || warn "$SERVICE nicht aktiviert"
     systemctl --user is-active -q "$SERVICE" 2>/dev/null && ok "$SERVICE läuft" || warn "$SERVICE läuft nicht"
+elif systemctl --user is-enabled -q "$SERVICE" 2>/dev/null; then
+    warn "$SERVICE (alte Notlösung) ist noch aktiv – wird abgeschaltet"; OLD_SVC=1
 fi
 echo "  AirPlay-Ausgänge gerade:"
 pactl list short sinks | awk '/raop_sink/{print "    "$2"  ("$NF")"}'
@@ -129,6 +134,9 @@ step "Installieren"
 mkdir -p "$PW_CONF_D" "$SD_DIR"
 if [ "$NEED_RESTART" = 1 ]; then
     run cp "$DIR/raop-discover.conf" "$PW_CONF_D/"
+fi
+if [ "${OLD_SVC:-0}" = 1 ]; then
+    run systemctl --user disable --now "$SERVICE"
 fi
 if [ "$WITH_MA" = 1 ]; then
     if [ "$MA_CONF_CHANGED" = 1 ]; then
@@ -174,7 +182,7 @@ if [ "$WITH_MA" = 1 ]; then
 fi
 cat <<'EOF'
 
-  Ausgang wählen: Sound-Menü oder pavucontrol. Einträge „… | Music Assistant“ (ohne „via LAN“)
-  funktionieren vom Rechner aus nicht (Docker-Adresse), siehe README.md.
+  Ausgang wählen: Sound-Menü oder pavucontrol. „… | Music Assistant“ = über Music Assistant,
+  ohne Zusatz = Lautsprecher direkt. Docker-Adressen werden nicht angelegt, siehe README.md.
   Kein Ton nach Neustart?  Chrome/Claude-App neu starten.  Mikro tot?  README.md → Stolpersteine.
 EOF

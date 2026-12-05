@@ -4,53 +4,52 @@ Host: julian-Precision-7560-3000 (Linux Mint 22.3, PipeWire 1.0.5) · Stand: 202
 
 ## Kurzfassung
 - Laptop-Ton geht per AirPlay auf alle WG-Lautsprecher, Auswahl im Sound-Menü oder in `pavucontrol`.
-- **Standard-Ausgang:** „Music Assistant (Onkyo, via LAN)“ → Stream läuft über Music Assistant zum Onkyo.
-- Alternativ direkt: „Onkyo TX-NR575E“ (ohne Music Assistant).
-- Seit 05.12.2026 abends filtert `raop-discover.conf` Docker-Adressen weg (`stream.rules`). Die
-  „… | Music Assistant“-Einträge erscheinen deshalb nur noch mit der LAN-Adresse 192.168.188.197 und sind
-  erreichbar (Port-Test ok, Hörtest steht aus). „Onkyo … | Music Assistant“ ist damit dasselbe Ziel wie
-  „Music Assistant (Onkyo, via LAN)“.
+- **„… | Music Assistant“** = über Music Assistant (verteilt weiter), **ohne Zusatz** = Lautsprecher direkt.
+- **Standard-Ausgang:** „Onkyo TX-NR575E E6C195 | Music Assistant“ (Hörtest 05.12.2026 ok).
+- `raop-discover.conf` filtert Docker-Adressen weg (`stream.rules`). Früher tauchten die
+  Music-Assistant-Einträge mit 172.x auf und gingen nicht; jetzt kommen sie mit 192.168.188.197.
+- Der feste Extra-Ausgang „Music Assistant (Onkyo, via LAN)“ ist seitdem überflüssig und abgeschaltet
+  (Dienst `raop-music-assistant` deaktiviert, mit `setup-airplay.sh --with-ma` wieder einschaltbar).
 
 ## Bestandteile
 | Datei (hier im Ordner) | Liegt aktiv unter | Zweck |
 |---|---|---|
 | `setup-airplay.sh` | – | richtet alles ein / prüft den Stand (siehe unten) |
-| `raop-discover.conf` | `~/.config/pipewire/pipewire.conf.d/` (Kopie) | AirPlay-Geräte im LAN automatisch als Ausgänge |
-| `raop-music-assistant.conf` | `~/.config/pipewire/` (vom Skript erzeugt, mit erkannter IP/Port) | Vorlage für festen Ausgang zum Music-Assistant-Eingang über LAN-IP |
-| `raop-music-assistant.service` | `~/.config/systemd/user/` (Kopie) | startet den festen Ausgang automatisch mit PipeWire |
+| `raop-discover.conf` | `~/.config/pipewire/pipewire.conf.d/` (Kopie) | AirPlay-Geräte im LAN als Ausgänge, nur 192.168.x (+ fe80 für Küche) |
+| `raop-music-assistant.conf` | (nur mit `--with-ma`) `~/.config/pipewire/` | Notlösung: fester Ausgang zum Music-Assistant-Eingang über LAN-IP |
+| `raop-music-assistant.service` | (nur mit `--with-ma`) `~/.config/systemd/user/` | startet die Notlösung mit PipeWire |
 
 ## Einrichtung (neuer Rechner / neu aufsetzen)
     ~/BashScripts/claudeProjects/musicAssistantStreamToByAirPLay/setup-airplay.sh
 
-Das Skript prüft die Voraussetzungen (zeigt bei fehlenden Paketen den `apt`-Befehl), sucht Port und
-LAN-Adresse von Music Assistant selbst im Netz, kopiert die Dateien, richtet den Dienst ein und fragt
-vor dem PipeWire-Neustart. Kein sudo nötig. Mehrfach ausführen schadet nicht.
+Das Skript prüft die Voraussetzungen (zeigt bei fehlenden Paketen den `apt`-Befehl), kopiert
+`raop-discover.conf` und fragt vor dem PipeWire-Neustart. Ist die alte Notlösung noch aktiv, schaltet es
+sie ab. Kein sudo nötig. Mehrfach ausführen schadet nicht.
 
 | Option | Wirkung |
 |---|---|
 | `--check` | nur prüfen, nichts ändern |
 | `--yes` | ohne Rückfragen |
 | `--no-restart` | PipeWire nicht neu starten |
-| `--ma-host IP --ma-port PORT` | Music-Assistant-Eingang von Hand vorgeben |
-| `--no-ma` | nur AirPlay-Geräte, ohne festen Music-Assistant-Ausgang |
+| `--with-ma` | zusätzlich die Notlösung „Music Assistant (Onkyo, via LAN)“ einrichten |
+| `--with-ma --ma-host IP --ma-port PORT` | dabei den Music-Assistant-Eingang von Hand vorgeben |
 
 **Achtung:** Ein PipeWire-Neustart trennt laufende Programme vom Sound (siehe Stolpersteine) – danach
 Chrome und Claude-Desktop neu starten. Das Skript startet PipeWire nur neu, wenn `raop-discover.conf`
 neu ist.
 
-## Ausgänge
+## Ausgänge (Stand 05.12.2026)
 | Ausgang (Anzeige) | Sink | Ziel | Geht? |
 |---|---|---|---|
-| Music Assistant (Onkyo, via LAN) | `raop_sink.music-assistant.lan` | MA-Eingang 192.168.188.197:7331 (music.mrz.ip) → Onkyo | ✅ Standard |
-| Onkyo TX-NR575E | `raop_sink.Onkyo-TX-NR575E…192.168.188.173.5000` | Onkyo direkt | ✅ getestet |
-| pi4remoteAudioSink / Küche | `raop_sink.pi4remoteAudioSink…192.168.188.77.7000` | Küche (pi4, shairport) | technisch ok, kein Hörtest |
-| sony-wohnzimmer | `raop_sink.sony-wohnzimmer…192.168.188.70.1064` | Sony Wohnzimmer direkt | nicht getestet |
-| Onkyo … \| Music Assistant | `raop_sink.music.local.192.168.188.197.7331` | MA → Onkyo (gleich wie oben) | Port ok, kein Hörtest |
+| Onkyo TX-NR575E E6C195 \| Music Assistant | `raop_sink.music.local.192.168.188.197.7331` | MA → Onkyo | ✅ Standard, Hörtest ok |
 | sony-wohnzimmer \| Music Assistant | `raop_sink.music.local.192.168.188.197.7607` | MA → Sony | Port ok, kein Hörtest |
 | Speaker Lars Boxen \| Music Assistant | `raop_sink.music.local.192.168.188.197.7269` | MA → Lars' Boxen | Port ok, kein Hörtest |
+| Onkyo TX-NR575E E6C195 | `raop_sink.Onkyo-TX-NR575E…192.168.188.173.5000` | Onkyo direkt | ✅ getestet |
+| sony-wohnzimmer | `raop_sink.sony-wohnzimmer…192.168.188.70.1064` | Sony direkt | nicht getestet |
+| Küche | `raop_sink.pi4remoteAudioSink…192.168.188.77.7000` | Küche (pi4, shairport) | technisch ok, kein Hörtest |
 
-Einträge mit Docker-Adresse (172.x) oder fremder fe80-Adresse legt `raop-discover.conf` gar nicht mehr an.
-Erlaubt sind nur 192.168.x und fe80 für die Küche (pi4). Ändern heißt PipeWire neu starten (siehe Stolpersteine).
+Einträge mit Docker-Adresse (172.x) oder fremder fe80-Adresse legt `raop-discover.conf` gar nicht an.
+Erlaubt sind 192.168.x und fe80 nur für die Küche (pi4). Ändern heißt PipeWire neu starten.
 
 ## Benutzen
 - **Sound-Menü** (Cinnamon): Ausgang wählen.
@@ -59,34 +58,27 @@ Erlaubt sind nur 192.168.x und fe80 für die Küche (pi4). Ändern heißt PipeWi
 - **`qpwgraph`** (Flatpak): alle Verbindungen als Kabel-Diagramm, gut zur Fehlersuche.
 - Terminal:
 
-      pactl set-default-sink raop_sink.music-assistant.lan
+      pactl set-default-sink raop_sink.music.local.192.168.188.197.7331
 
 Latenz ca. 2 s (AirPlay-typisch) – für Musik ok, für Videos nicht lippensynchron.
 
-## Warum „… | Music Assistant“ eine Docker-IP hat
-> **Stand 05.12.2026:** Music Assistant läuft nicht mehr als HA-Add-on auf 192.168.188.178, sondern als
-> eigene Instanz auf **192.168.188.197** (`music.mrz.ip`, Pi-hole). AirPlay-Eingänge dort: 7331 (Onkyo),
-> 7607 (Sony). Vorlage und `setup-airplay.sh` (löst `music.mrz.ip` auf) sind umgestellt. Der Abschnitt
-> unten beschreibt, warum es den festen Ausgang überhaupt gibt (alte Add-on-Situation).
-
+## Warum „… | Music Assistant“ eine Docker-IP hatte
 „Onkyo | Music Assistant“ ist nicht der Onkyo, sondern ein AirPlay-Eingang von Music Assistant, der
-alles an den Onkyo weitergibt. Music Assistant läuft als Add-on in Home Assistant OS, also in Docker.
-Der HA-Rechner hat dadurch zwei Adressen: 192.168.188.178 (WG-LAN) und 172.30.32.1 (internes
-Docker-Netz `hassio`). Music Assistant meldet seinen Eingang per mDNS mit **beiden** Adressen. Der Laptop
-hängt doppelt im LAN (Dock-Kabel + WLAN); über das Kabel kam die Meldung mit der Docker-Adresse zuerst,
-und PipeWire hat diese genommen. Die ist von außen nicht erreichbar → es kommt nichts an.
+alles an den Onkyo weitergibt. Music Assistant läuft in Docker und meldet seine Eingänge per mDNS mit
+allen Adressen, die es sieht: der LAN-Adresse und einer Docker-internen (früher als HA-Add-on 172.30.32.1,
+seit dem Umzug auf 192.168.188.197 / `music.mrz.ip` dann 172.17.0.1 und fe80-IPv6). Der Laptop hängt
+doppelt im LAN (Dock-Kabel + WLAN); PipeWire nahm die erste Meldung, oft die Docker-Adresse. Die ist von
+außen nicht erreichbar → es kam nichts an.
 
-Lösung: `raop-music-assistant.conf` trägt die LAN-IP fest ein und läuft als eigener kleiner
-PipeWire-Prozess (Dienst `raop-music-assistant.service`, hängt an `pipewire.service`):
+Erste Lösung (05.12. mittags): fester Ausgang mit LAN-IP als eigener PipeWire-Prozess
+(`raop-music-assistant.conf` + `.service`). Nachteil: Adresse/Port fest, musste beim Umzug schon
+nachgezogen werden.
 
-    systemctl --user status raop-music-assistant
-
-Vergibt Music Assistant einen anderen Port oder zieht um: `setup-airplay.sh` erneut laufen lassen (Port per mDNS, Adresse über `music.mrz.ip`). Von Hand nachschauen:
+Jetzige Lösung (05.12. abends): `stream.rules` in `raop-discover.conf` legen nur Ziele mit 192.168.x an.
+Damit gewinnt automatisch die richtige Adresse, Port und Adresse kommen immer aktuell per mDNS.
+Von Hand nachschauen:
 
     avahi-browse -rt _raop._tcp | grep -A4 'Music Assistant'
-
-Für „sony-wohnzimmer | Music Assistant“ (Port 7607) bei Bedarf genauso einen zweiten Block anlegen.
-Offen: ob man in Music Assistant / HA abschalten kann, dass die Docker-Adresse gemeldet wird.
 
 ## Bekannte Stolpersteine
 - **Nach jedem PipeWire-Neustart haben Chrome und die Claude-Desktop-App keinen Ton / kein Mikro mehr**

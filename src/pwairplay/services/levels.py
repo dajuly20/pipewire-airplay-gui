@@ -145,7 +145,7 @@ def measure(
 ) -> dict[str, LevelResult]:
     """Alle ``jobs`` parallel messen (siehe Moduldoku). Früher Abbruch, sobald ≥ ``need_bytes`` Daten da sind und
     der Spitzenpegel ≥ ``stop_peak`` ist (eindeutig „ok“/„hörbar“); sonst bis ``max_s``. Abbrechen beendet nur den
-    eigenen Kindprozess (Op.cancel, im GioRunner force_exit)."""
+    eigenen Kindprozess samt seiner Prozessgruppe (Op.cancel, im GioRunner kill_own_child: timeout und parec)."""
     runs = [_Run(j) for j in jobs]
     all_done: Op[None] = Op()
 

@@ -1,10 +1,17 @@
 """GioRunner: externe Befehle über Gio.Subprocess, asynchron im GLib-Loop (ADR-0001 Abschnitt 3).
 
-Nie Shell, nie String-Befehle, immer ``LC_ALL=C``. Zeitlimit beendet **nur das eigene** Gio.Subprocess-Objekt.
+Nie Shell, nie String-Befehle, immer ``LC_ALL=C``. Zeitlimit und Abbruch beenden **nur den eigenen** Kindprozess,
+und zwar samt seiner eigenen Prozessgruppe, falls er eine anlegt.
+
+Live 06.12. (Julian-Bug): ``timeout -s INT 5 parec …`` legt per ``setpgid`` eine eigene Prozessgruppe an. Ein
+``force_exit`` (SIGKILL) traf nur ``timeout``. ``parec`` lief verwaist weiter (Eltern-PID 1) und blieb als Aufnahme
+am Mikro hängen, 15 Stück nach fünf ``repair``-Läufen. Deshalb geht das Signal an die ganze Gruppe, aber nur, wenn
+der eigene Kindprozess ihr Anführer ist (pgid == pid) und es nicht die Gruppe dieses Programms ist.
 """
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -17,6 +24,7 @@ from gi.repository import Gio, GLib  # noqa: E402
 from pwairplay.errors import CommandFailed, CommandMissing, CommandTimeout  # noqa: E402
 from pwairplay.system.command import BASE_ENV, CommandResult, Grant, validate_argv  # noqa: E402
 from pwairplay.system.ops import Loop, Op  # noqa: E402
+from pwairplay.system.signals import kill_own_child_group  # noqa: E402
 
 
 def _decode(data: Any) -> str:
@@ -24,6 +32,19 @@ def _decode(data: Any) -> str:
         return ""
     raw = data.get_data() if hasattr(data, "get_data") else data
     return bytes(raw or b"").decode("utf-8", errors="replace")
+
+
+def kill_own_child(proc: Any) -> None:
+    """Eigenen Kindprozess sofort beenden, samt der Prozessgruppe, die er selbst angelegt hat.
+
+    Solange Gio den Prozess nicht geerntet hat, liefert ``get_identifier`` seine PID (danach None), und die Nummer
+    ist nicht neu vergeben. Gio erntet im eigenen Worker-Thread; das Restfenster zwischen Abfrage und Signal
+    bräuchte eine PID-Wiederverwendung in Mikrosekunden durch einen neuen Gruppenanführer und ist vernachlässigbar."""
+    ident = proc.get_identifier() if hasattr(proc, "get_identifier") else None
+    if ident:
+        with contextlib.suppress(ValueError):
+            kill_own_child_group(int(ident))
+    proc.force_exit()
 
 
 class GioRunner:
@@ -57,7 +78,7 @@ class GioRunner:
 
         def on_timeout() -> None:
             timed_out[0] = True
-            proc.force_exit()  # nur dieser eigene Kindprozess
+            kill_own_child(proc)  # nur dieser eigene Kindprozess (samt eigener Gruppe, z. B. timeout → parec)
             cancellable.cancel()
 
         handle = self._loop.call_later(timeout, on_timeout)
@@ -87,7 +108,7 @@ class GioRunner:
 
         def cancel() -> None:
             handle.cancel()
-            proc.force_exit()
+            kill_own_child(proc)
             cancellable.cancel()
 
         op.set_cancel_handler(cancel)

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
+import os
 import shutil
+import signal
 from pathlib import Path
 
 import pytest
@@ -19,7 +22,7 @@ from pwairplay.errors import (
 from pwairplay.system import net, pipewire
 from pwairplay.system.command import CommandResult, validate_argv
 from pwairplay.system.fake import FakeRunner
-from pwairplay.system.ops import run_sync
+from pwairplay.system.ops import OpCancelled, run_sync
 from pwairplay.system.paths import Paths
 from pwairplay.system.proc import LiveProc, unit_from_cgroup
 from support.fixture_ctx import fixture_ctx
@@ -232,3 +235,62 @@ def test_gio_runner_glib_error_without_timeout_is_command_failed(monkeypatch: py
     with pytest.raises(CommandFailed) as exc:
         run_sync(op, loop, timeout=10)
     assert "Broken pipe" in str(exc.value)
+
+
+def _procs_with_arg(marker: str) -> list[int]:
+    """PIDs aller Prozesse, deren Kommandozeile ``marker`` als eigenes Argument enthält (nur lesen)."""
+    found = []
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            args = (d / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if marker.encode() in args:
+            found.append(int(d.name))
+    return found
+
+
+def _wait_gone(marker: str, seconds: float = 3.0) -> list[int]:
+    import time
+
+    end = time.monotonic() + seconds
+    left = _procs_with_arg(marker)
+    while left and time.monotonic() < end:
+        time.sleep(0.05)
+        left = _procs_with_arg(marker)
+    return left
+
+
+@gi_only
+@pytest.mark.skipif(shutil.which("timeout") is None, reason="timeout fehlt")
+@pytest.mark.parametrize("how", ["timeout", "cancel"])
+def test_gio_runner_kills_grandchild_of_timeout(how: str) -> None:
+    """Julian-Bug 06.12.: Abbruch einer Messung ``timeout … parec`` ließ parec verwaist am Mikro hängen.
+    Zeitlimit und Op.cancel müssen auch den Enkel in der Prozessgruppe von ``timeout`` beenden."""
+    from pwairplay.system.gloop import GLibLoop
+    from pwairplay.system.runner import GioRunner
+
+    marker = f"{300 + os.getpid() % 1000}.{len(how)}7"  # eindeutige Dauer als Erkennungszeichen
+    loop = GLibLoop.private()
+    try:
+        runner = GioRunner(loop)
+        if how == "timeout":
+            with pytest.raises(CommandTimeout):
+                run_sync(
+                    runner.run(["timeout", "-s", "INT", "60", "sleep", marker], timeout=0.5), loop, timeout=5
+                )
+        else:
+            op = runner.run(["timeout", "-s", "INT", "60", "sleep", marker], timeout=30)
+            loop.call_later(0.5, op.cancel)
+            with pytest.raises(OpCancelled):
+                run_sync(op, loop, timeout=5)
+        assert _wait_gone(marker) == []
+    finally:
+        for pid in _procs_with_arg(
+            marker
+        ):  # Aufräumen, falls der Test rot ist (nur die eigenen Testprozesse)
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+        loop.close()

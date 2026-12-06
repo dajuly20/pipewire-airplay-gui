@@ -1017,3 +1017,14 @@ def test_legacy_node_grant_created_only_in_hide_now() -> None:
         if re.search(r"\bLegacyNodeDestroyGrant\s*\(", p.read_text(encoding="utf-8")):
             found.append(rel(p))
     assert found == []
+
+
+def test_kill_own_child_group_only_in_runner() -> None:
+    """SIGKILL an eine Prozessgruppe (signals.kill_own_child_group) nur für eigene Kindprozesse des GioRunners."""
+    found = [
+        rel(p)
+        for p in sorted(PKG.rglob("*.py"))
+        if p not in (RUNNER, SIGNALS) and "kill_own_child_group" in p.read_text(encoding="utf-8")
+    ]
+    assert found == []
+    assert "kill_own_child_group" in RUNNER.read_text(encoding="utf-8")

@@ -6,6 +6,10 @@ nie ``SIGKILL``, nie über eine Shell oder ein Kommandozeilenprogramm. Welche Pr
 kommen, entscheidet allein ``pwairplay.services.repair`` (statischer Test: nur dort wird :func:`terminate`
 aufgerufen).
 
+Zweiter, getrennter Fall: :func:`kill_own_child_group` beendet die Prozessgruppe, die ein **eigener, noch nicht
+geernteter** Kindprozess des GioRunners selbst angelegt hat (``timeout … parec``). Das sind keine fremden Prozesse.
+Aufgerufen wird es nur aus ``pwairplay.system.runner`` (Julian-Bug 06.12.: verwaiste parec am Mikro).
+
 Lesen aus ``/proc`` ist hier gekapselt, damit Tests mit einem Fake-/proc (Ordner in ``tmp_path``) laufen.
 """
 
@@ -166,3 +170,19 @@ def terminate(
         (send or os.kill)(ident.pid, signal.SIGTERM)
     except ProcessLookupError:
         return
+
+
+def kill_own_child_group(pid: int) -> bool:
+    """SIGKILL an die Prozessgruppe ``pid``, aber nur, wenn ``pid`` ihr Anführer ist (pgid == pid) und es nicht die
+    eigene Gruppe ist. Nur für den eigenen Kindprozess des GioRunners, solange er noch nicht geerntet ist: Dann ist
+    die Nummer nicht neu vergeben. Fall: ``timeout`` legt per ``setpgid`` eine eigene Gruppe an, ein SIGKILL nur an
+    ``timeout`` ließ ``parec`` verwaist weiterlaufen. True, wenn das Signal gesendet wurde."""
+    if pid <= 1:
+        return False
+    try:
+        if os.getpgid(pid) != pid or pid == os.getpgrp():
+            return False
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        return False
+    return True

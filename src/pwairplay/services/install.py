@@ -29,6 +29,7 @@ Nie: PipeWire, pipewire-pulse oder WirePlumber neu starten (ADR-0005), sudo, Dat
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
@@ -295,6 +296,9 @@ def install(
         if res.unmask:
             step(_("systemctl --user unmask {unit}").format(unit=DISCOVER_UNIT))
             _ok(ctx, ["unmask", DISCOVER_UNIT])
+        # 0.1.2: Markierung aus uninstall gilt nicht mehr (der Nutzer hat wieder eingeschaltet).
+        with contextlib.suppress(OSError):
+            un.uninstalled_marker(ctx.paths.state_dir).unlink()
         if res.remove_user_unit and current is not None:
             step(
                 _("Eigene Unit {path} entfernen (Paket-Unit {pkg} übernimmt)").format(path=unit_path, pkg=pkg)

@@ -12,8 +12,13 @@ Zwei Aufrufer:
   die Datei nicht geschrieben werden kann.
 * **Tray/Mensch** (``airplayctl ensure [--json] [--refresh]``): Unit vorhanden (Paket oder ~/.config)?
 
-  1. maskiert (``airplayctl uninstall`` bei installiertem Paket) → nichts tun, Fehler ``masked`` mit Hinweis
-     ``airplayctl install --yes`` (der Wunsch des Nutzers wird respektiert);
+  1. maskiert: hat **uninstall** maskiert (Markierung ``~/.local/state/pipewire-airplay-gui/uninstalled`` und
+     ``~/.config/systemd/user/<unit>`` → ``/dev/null``) **und** ist das Paket seitdem neu installiert worden
+     (``/var/lib/dpkg/info/pipewire-airplay-gui.list``/``.md5sums`` neuer als die Markierung, 0.1.2) →
+     ``systemctl --user unmask`` (nur die eigene Unit), eigene Autostart-Sperre entfernen, Markierung löschen,
+     ``reenabled``, weiter wie 3. Sonst (gleiche Installation, bewusst deinstalliert) → nichts tun, Fehler
+     ``masked_by_uninstall`` mit Hinweis ``airplayctl install --yes``; fremde Maske ohne Markierung → ``masked``,
+     nie anfassen;
   2. gar keine Unit (pipx ohne ``install``) → ``install --yes`` (wie bisher der Tray);
   3. sonst: nicht eingeschaltet → ``systemctl --user enable`` (nur die eigene Unit); ``discover.conf`` fehlt →
      ``apply --yes`` (schreibt sie und **startet** den Dienst; scheitert apply an Avahi/PipeWire → Start-Config);
@@ -26,15 +31,18 @@ Zwei Aufrufer:
 Nie: pipewire, pipewire-pulse oder wireplumber anfassen (ADR-0005), WirePlumber-Dateien schreiben, sudo.
 
 JSON (``--json``, ``schema_version`` 1): ``ok``, ``changed`` (False = war schon eingerichtet), ``error``
-(``null`` oder ``{code, message}``; Codes ``masked``, ``systemd_unavailable``, ``install_failed``,
+(``null`` oder ``{code, message}``; Codes ``masked``, ``masked_by_uninstall``, ``systemd_unavailable``, ``install_failed``,
 ``start_failed``, ``config_write_failed``, ``apply_failed``), ``config`` (``{path, created, mode}``; mode ``voll`` |
 ``uebergang`` | ``start`` | ``null`` = war schon da), ``unit`` (``{source: package|user|none, path,
 enabled_before, active_before}``), ``enabled``, ``started``, ``installed``, ``applied``, ``unmapped_outputs``,
-``refreshed``, ``warnings``, ``hints``.
+``refreshed``, ``reenabled`` (0.1.2: Maske/Sperre aus uninstall nach Neuinstallation aufgehoben), ``warnings``,
+``hints``.
 """
 
 from __future__ import annotations
 
+import contextlib
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,6 +60,7 @@ from pwairplay.services.discover import (
     plan_rules,
     render_conf,
 )
+from pwairplay.services.uninstall import APP_ID, UNINSTALL_MARKER, uninstalled_marker
 from pwairplay.system.files import atomic_write_bytes
 from pwairplay.system.paths import Paths
 
@@ -172,6 +181,7 @@ class EnsureResult:
     applied: ApplyResult | None = None
     unmapped: list[str] = field(default_factory=list)
     refreshed: bool = False
+    reenabled: bool = False
     warnings: list[str] = field(default_factory=list)
     hints: list[str] = field(default_factory=list)
     error: tuple[str, str] | None = None
@@ -188,6 +198,7 @@ class EnsureResult:
             or self.started
             or self.installed
             or self.refreshed
+            or self.reenabled
             or (self.applied is not None and (self.applied.started or self.applied.restarted))
         )
 
@@ -213,6 +224,7 @@ def to_json(res: EnsureResult) -> dict[str, Any]:
         "applied": res.applied is not None,
         "unmapped_outputs": list(res.unmapped),
         "refreshed": res.refreshed,
+        "reenabled": res.reenabled,
         "warnings": list(res.warnings),
         "hints": list(res.hints),
     }
@@ -226,6 +238,12 @@ def format_text(res: EnsureResult) -> str:
         )
     elif res.ok and not res.installed:
         lines.append(_("Discover-Config vorhanden: {path}").format(path=res.config_path))
+    if res.reenabled:
+        lines.append(
+            _(
+                "Paket neu installiert: Abschaltung aus airplayctl uninstall aufgehoben (unmask, Autostart wieder an)."
+            )
+        )
     if res.installed:
         lines.append(_("Eingerichtet über airplayctl install --yes (keine Unit vorhanden)."))
     if res.enabled:
@@ -323,6 +341,50 @@ def prestart(
 # ---------------------------------------------------------------- ensure (Tray/Mensch)
 
 
+#: dpkg-Dateien des Pakets; ihre Änderungszeit = letzte (Neu-)Installation.
+DPKG_INFO = ("var/lib/dpkg/info/pipewire-airplay-gui.list", "var/lib/dpkg/info/pipewire-airplay-gui.md5sums")
+
+
+def _user_unit_link(paths: Paths) -> Path:
+    return paths.config_dir.parent / "systemd" / "user" / DISCOVER_UNIT
+
+
+def package_installed_at(fs_root: Path = Path("/")) -> float | None:
+    """Jüngste Änderungszeit der dpkg-Dateien des Pakets (None = kein dpkg-Paket)."""
+    times = []
+    for rel in DPKG_INFO:
+        with contextlib.suppress(OSError):
+            times.append((fs_root / rel).stat().st_mtime)
+    return max(times) if times else None
+
+
+def uninstall_mask_state(paths: Paths, fs_root: Path = Path("/")) -> str:
+    """``none`` (keine Maske von uns: keine Markierung oder kein Link nach /dev/null), ``same_install``
+    (von uninstall maskiert, Paket seitdem nicht neu installiert) oder ``reinstalled``."""
+    marker = uninstalled_marker(paths.state_dir)
+    link = _user_unit_link(paths)
+    try:
+        marked_at = marker.stat().st_mtime
+    except OSError:
+        return "none"
+    if not (link.is_symlink() and os.readlink(link) == os.devnull):
+        return "none"
+    pkg = package_installed_at(fs_root)
+    return "reinstalled" if pkg is not None and pkg > marked_at else "same_install"
+
+
+def _drop_autostart_block(paths: Paths) -> None:
+    """Eigene Autostart-Sperre aus uninstall entfernen (nur mit Kennzeichen; fremde Dateien bleiben)."""
+    path = paths.config_dir.parent / "autostart" / f"{APP_ID}.desktop"
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return
+    if UNINSTALL_MARKER.encode() in data and not path.is_symlink():
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+
 def ensure(
     ctx: SystemContext,
     *,
@@ -349,6 +411,32 @@ def ensure(
         res.error = (
             "systemd_unavailable",
             _("systemd-Benutzerinstanz nicht erreichbar: {detail}").format(detail=info.error),
+        )
+        return res
+    if info.masked and uninstall_mask_state(paths, fs_root) == "reinstalled":
+        step(_("systemctl --user unmask {unit} (Paket neu installiert)").format(unit=DISCOVER_UNIT))
+        try:
+            r = _systemctl(ctx, "unmask", DISCOVER_UNIT)
+        except PwairplayError as exc:
+            res.error = ("start_failed", str(exc))
+            return res
+        if not r.ok:
+            res.error = ("start_failed", _("unmask fehlgeschlagen: {why}").format(why=r.stderr.strip()[:200]))
+            return res
+        _drop_autostart_block(paths)
+        with contextlib.suppress(OSError):
+            uninstalled_marker(paths.state_dir).unlink()
+        res.reenabled = True
+        info = unit_info(ctx)
+        res.enabled_before = info.unit_file_state
+        res.active_before = info.active_state
+    if info.masked and uninstall_mask_state(paths, fs_root) == "same_install":
+        res.error = (
+            "masked_by_uninstall",
+            _(
+                "Der Suchdienst wurde mit airplayctl uninstall für diesen Benutzer abgeschaltet. "
+                "airplayctl install --yes schaltet wieder ein."
+            ),
         )
         return res
     if info.masked:

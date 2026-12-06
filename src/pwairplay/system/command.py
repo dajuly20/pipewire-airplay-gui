@@ -7,7 +7,8 @@ Strings, immer ``LC_ALL=C`` (Review-Befund 5 von setup-airplay.sh, ADR-0001 Absc
 FakeRunner). Sie sperrt alles, was pipewire, pipewire-pulse, wireplumber oder den Session-Manager anhalten,
 neu laden oder abschalten würde, und löst :class:`ForbiddenAudioAction` aus, **bevor** ein Prozess startet.
 Einzige vorgesehene Ausnahme: ein :class:`AudioRestartPermit`, das nur ``pwairplay/control/emergency.py``
-erzeugen darf (Notfall nach ausdrücklicher Rückfrage, Sprint 2; geprüft von ``tests/test_no_audio_restart.py``).
+erzeugen darf (Knopf nach ausdrücklicher Rückfrage, Julian 06.12.; geprüft von ``tests/test_no_audio_restart.py``).
+Der Runner nimmt ihn wie einen Grant entgegen (``grant=``); :func:`validate_argv` reicht ihn als Permit weiter.
 """
 
 from __future__ import annotations
@@ -222,7 +223,7 @@ _SIGNAL_PROGRAMS: frozenset[str] = frozenset({"kill", "pkill", "killall", "killa
 
 #: Unterbefehle, je Programm gesperrt (pw-cli auch in Kurzform: d = destroy, um = unload-module, q = quit).
 _FORBIDDEN_SUBCOMMANDS: Mapping[str, frozenset[str]] = {
-    "pactl": frozenset({"exit", "unload-module", "suspend-sink", "suspend-source"}),
+    "pactl": frozenset({"exit", "unload-module", "suspend-sink", "suspend-source", "set-card-profile"}),
     "pw-cli": frozenset({"destroy", "d", "quit", "q", "unload-module", "um"}),
     "loginctl": frozenset(
         {"terminate-user", "kill-user", "terminate-session", "kill-session", "terminate-seat"}
@@ -326,10 +327,10 @@ _ENV_LONG_WITH_VALUE = frozenset({"--unset", "--chdir"})
 class AudioRestartPermit:
     """Erlaubnis für einen Notfall-Neustart des Audio-Stapels nach ausdrücklicher Rückfrage (Julian, 05.12.).
 
-    Darf **nur** in ``pwairplay/control/emergency.py`` erzeugt werden (Sprint 2; statischer Test in
+    Darf **nur** in ``pwairplay/control/emergency.py`` erzeugt werden (statischer Test in
     ``tests/test_no_audio_restart.py``). Erlaubt ausschließlich ``systemctl --user start|restart|try-restart``
-    mit **genau einer** der Units aus ``_PERMIT_UNITS``, ohne ``--job-mode``; alles andere (Abschalten,
-    Maskieren, Signale, D-Bus, ``exit``, mehrere Units) bleibt gesperrt.
+    mit **einer bis drei verschiedenen** Units aus ``_PERMIT_UNITS`` (exakt ``<name>.service``), ohne
+    ``--job-mode``; alles andere (Abschalten, Maskieren, Signale, D-Bus, ``exit``, fremde Units) bleibt gesperrt.
     """
 
     reason: str
@@ -382,9 +383,45 @@ class LegacyNodeDestroyGrant:
     node_name: str
 
 
-#: Ein Grant für ``Runner.run``: Module/Nodes bei uninstall (ADR-0006), ein eigener Ausgang (S2-16) oder ein
-#: Ausgang der alten Einrichtung zu einem ausgeblendeten Ziel (S2-17b).
-Grant = RaopUnloadGrant | OwnNodeDestroyGrant | LegacyNodeDestroyGrant
+@dataclass(frozen=True, slots=True)
+class MicLevelGrant:
+    """Erlaubnis, den Pegel **genau einer** ALSA-Eingangsquelle zu messen (``airplayctl repair``, 0.1.2).
+
+    Erzeugt nur ``pwairplay/services/repair.py`` (statischer Test). Erlaubt nur::
+
+        parec -d <source> --raw --format=s16le --channels=1 --rate=16000 --latency-msec=50 <path>
+
+    mit ``source`` = ``alsa_input.*`` (kein ``.monitor``) und ``path`` = genau die eigene Datei
+    ``…/pipewire-airplay-gui/mic-<n>-<pid>.raw``. Die Datei wird sofort nach dem Auswerten gelöscht, nur der
+    Spitzenpegel bleibt (nie Ton speichern)."""
+
+    source: str
+    path: str
+
+
+@dataclass(frozen=True, slots=True)
+class CardProfileGrant:
+    """Erlaubnis, das Profil **genau einer** Karte auf ``off`` und zurück auf das gemerkte Profil zu stellen
+    (``pactl set-card-profile <card> off|<profile>``, ``airplayctl repair``, 0.1.2).
+
+    Erzeugt nur ``pwairplay/services/repair.py``, nachdem eine Quelle dieser Karte nachweislich keine Samples
+    oder nur digitale Null geliefert hat (statischer Test). Andere Karten, andere Profile: gesperrt."""
+
+    card: str
+    profiles: frozenset[str]
+
+
+#: Ein Grant für ``Runner.run``: Module/Nodes bei uninstall (ADR-0006), ein eigener Ausgang (S2-16), ein
+#: Ausgang der alten Einrichtung zu einem ausgeblendeten Ziel (S2-17b), Mikro-Pegel/Kartenprofil bei repair
+#: (0.1.2) oder – nur aus control/emergency.py – der Notfall-Neustart des Audio-Stapels.
+Grant = (
+    RaopUnloadGrant
+    | OwnNodeDestroyGrant
+    | LegacyNodeDestroyGrant
+    | MicLevelGrant
+    | CardProfileGrant
+    | AudioRestartPermit
+)
 
 
 #: Aufnahme-Programme. ``parec`` nur in genau der Form der Pegelmessung (S2-16, ``services.busy.level_argv``);
@@ -392,14 +429,36 @@ Grant = RaopUnloadGrant | OwnNodeDestroyGrant | LegacyNodeDestroyGrant
 _RECORD_FORBIDDEN = frozenset({"pacat", "parecord", "pw-cat", "pw-record", "pw-midirecord"})
 _LEVEL_FILE_RE = re.compile(r"^/(?:[^/\x00]+/)*pipewire-airplay-gui/level-[0-9]{1,10}-[0-9]{1,10}\.raw$")
 _LEVEL_DEVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,200}\.monitor$")
+_MIC_FILE_RE = re.compile(r"^/(?:[^/\x00]+/)*pipewire-airplay-gui/mic-[0-9]{1,10}-[0-9]{1,10}\.raw$")
+_MIC_DEVICE_RE = re.compile(r"^alsa_input\.[A-Za-z0-9._:@+-]{1,200}$")
 
 
-def _check_parec(args: Sequence[str]) -> str | None:
+def _check_parec_mic(args: Sequence[str], grant: MicLevelGrant) -> str | None:
+    """``parec`` mit :class:`MicLevelGrant`: genau die Form aus ``services.repair.mic_argv``."""
+    a = list(args[1:])
+    want = ["-d", grant.source, "--raw", "--format=s16le", "--channels=1", "--rate=16000",
+            "--latency-msec=50", grant.path]  # fmt: skip
+    path = grant.path
+    if (
+        a != want
+        or not _MIC_DEVICE_RE.match(grant.source)
+        or grant.source.endswith(".monitor")
+        or not _MIC_FILE_RE.match(path)
+        or "/../" in path
+        or "/./" in path
+    ):
+        return "parec nur in der Form der Mikro-Pegelmessung (genau diese Quelle, eigene Datei)"
+    return None
+
+
+def _check_parec(args: Sequence[str], grant: Grant | None = None) -> str | None:
     """``parec`` nur exakt so (Positivliste, keine gebündelten/abgekürzten/zusätzlichen Argumente)::
 
     parec -d <ausgang>.monitor --raw --format=s16le --channels=1|2 --rate=<8000..48000>
           [--latency-msec=<1..1000>] /…/pipewire-airplay-gui/level-<n>-<pid>.raw
     """
+    if isinstance(grant, MicLevelGrant):
+        return _check_parec_mic(args, grant)
     a = list(args[1:])
     bad = "parec nur in der Form der Pegelmessung (Monitor eines Ausgangs, eigene Datei)"
     if len(a) not in (7, 8) or a[0] != "-d" or not _LEVEL_DEVICE_RE.match(a[1]):
@@ -420,6 +479,17 @@ def _check_parec(args: Sequence[str]) -> str | None:
 
 
 def _granted(args: Sequence[str], prog: str, grant: Grant | None) -> bool:
+    if isinstance(grant, CardProfileGrant):
+        return (
+            prog == "pactl"
+            and len(args) == 4
+            and args[1] == "set-card-profile"
+            and args[2] == grant.card
+            and args[3] in grant.profiles
+            and not args[3].startswith("-")
+        )
+    if isinstance(grant, (MicLevelGrant, AudioRestartPermit)):
+        return False
     if grant is None or len(args) != 3 or not args[2].isdigit() or int(args[2]) <= 0:
         return False
     if isinstance(grant, (OwnNodeDestroyGrant, LegacyNodeDestroyGrant)):
@@ -621,8 +691,9 @@ def _check_systemctl(args: Sequence[str], permit: AudioRestartPermit | None) -> 
     if (
         permit is not None
         and verb in _PERMITTED_VERBS
-        and len(rest) == 1
-        and rest[0] in _PERMIT_UNITS
+        and 1 <= len(rest) <= len(_PERMIT_UNITS)
+        and len(set(rest)) == len(rest)
+        and all(u in _PERMIT_UNITS for u in rest)
         and ("--user", "") in opts
         and not job_modes
         and all(o in _PERMIT_OPTIONS for o, _v in opts)
@@ -682,7 +753,7 @@ def _check_one(
     if prog in _RECORD_FORBIDDEN:
         return f"{prog} (Aufnahme gesperrt; Pegel nur über parec vom Monitor)"
     if prog == "parec":
-        return _check_parec(args)
+        return _check_parec(args, grant)
     if prog == "pw-metadata":
         _o, _p = _parse_options(args[1:], frozenset("rn"), frozenset({"--remote", "--name"}))
         return "pw-metadata -d" if any(o in ("-d", "--delete") for o, _v in _o) else None
@@ -763,7 +834,9 @@ def validate_argv(
     grant: Grant | None = None,
 ) -> tuple[str, ...]:
     """Argumentliste prüfen: nicht leer, nur Strings, kein einzelner String statt Liste, nichts gegen den
-    Audio-Stapel (:func:`guard_argv`)."""
+    Audio-Stapel (:func:`guard_argv`). Ein :class:`AudioRestartPermit` als ``grant`` gilt als Permit."""
+    if isinstance(grant, AudioRestartPermit):
+        permit, grant = grant, None
     if isinstance(argv, (str, bytes)):
         raise TypeError("argv muss eine Liste sein, kein String (keine Shell-Befehle)")
     out = tuple(argv)

@@ -745,9 +745,14 @@ PERMIT_OK = [
     ["systemctl", "--user", "restart", "pipewire.service"],
     ["systemctl", "--user", "try-restart", "wireplumber.service"],
     ["systemctl", "--user", "--no-block", "start", "pipewire-pulse.service"],
+    # 0.1.2 (Julian 06.12.: Knopf nach Rückfrage): alle drei in einem Aufruf
+    ["systemctl", "--user", "restart", "pipewire.service", "pipewire-pulse.service", "wireplumber.service"],
+    ["systemctl", "--user", "restart", "pipewire.service", "pipewire-pulse.service"],
 ]
 PERMIT_STILL_FORBIDDEN = [
-    ["systemctl", "--user", "restart", "pipewire.service", "pipewire-pulse.service"],  # mehrere Units
+    ["systemctl", "--user", "restart", "pipewire.service", "pipewire.service"],  # doppelt
+    ["systemctl", "--user", "restart", "pipewire.service", "pipewire-pulse.service", "wireplumber.service",
+     "pipewire.socket"],
     ["systemctl", "--user", "restart", "pipewire.service", "pipewire-airplay-gui-discover.service"],
     ["systemctl", "--user", "restart", "pipewire"],  # nur exakt <name>.service
     ["systemctl", "--user", "restart", "pipewire.socket"],
@@ -770,7 +775,7 @@ PERMIT_STILL_FORBIDDEN = [
 ]  # fmt: skip
 
 
-def test_permit_allows_exactly_one_protected_unit() -> None:
+def test_permit_allows_only_the_three_audio_units() -> None:
     permit = AudioRestartPermit(reason="Test: Notfall nach Rückfrage")
     for argv in PERMIT_OK:
         guard_argv(argv, permit=permit)

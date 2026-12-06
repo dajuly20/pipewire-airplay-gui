@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 
 from pwairplay import __version__
+from pwairplay.control import emergency
 from pwairplay.errors import PwairplayError
 from pwairplay.i18n import _
 from pwairplay.model import StatusReport, Target
@@ -231,6 +232,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_show.add_argument(
         "--all", action="store_true", help=_("alle vom Programm ausgeblendeten Ziele wieder einblenden")
     )
+    p_rep = sub.add_parser(
+        "repair",
+        help=_("Mikro und Ton reparieren, ohne PipeWire neu zu starten; ohne --yes nur Probelauf (misst)"),
+        description=_(
+            "Misst den Pegel aller ALSA-Mikrofone (bis 5 s, parallel). Liefert eines keine Samples oder nur "
+            "digitale Null, wird das Profil seiner Karte aus- und wieder eingeschaltet, das Standard-Mikro "
+            "wieder gesetzt und die Stummschaltung gelöst. Außerdem werden Audio-Dienste von Chrome und der "
+            "Claude-App beendet, die älter sind als der laufende Audio-Daemon (genau per PID; sie starten von "
+            "selbst neu). Ohne --yes nur Probelauf. PipeWire, pipewire-pulse und WirePlumber laufen weiter."
+        ),
+    )
+    p_rep.add_argument("--yes", action="store_true", help=_("wirklich reparieren (sonst Probelauf)"))
+    p_rep.add_argument("--json", action="store_true", help=_("Ergebnis als JSON"))
+    emergency.add_parser(sub)
     for p in (p_hide, p_show):
         p.add_argument(
             "--yes", action="store_true", help=_("wirklich speichern und anwenden (sonst Probelauf)")
@@ -671,6 +686,52 @@ def cmd_ensure(
     return EXIT_OK if res.ok else EXIT_ERROR
 
 
+def cmd_repair(
+    args: argparse.Namespace,
+    out: TextIO,
+    err: TextIO,
+    make_ctx: Callable[[], SystemContext] = _live_context,
+) -> int:
+    """repair: Exit 0 = nichts zu tun bzw. alles repariert (Probelauf: Plan erstellt), 1 = nicht alles
+    repariert/Fehler, 3 = PipeWire nicht erreichbar."""
+    from pwairplay.services import repair as rp
+
+    ctx = _make_ctx_or_fail(err, make_ctx)
+    if ctx is None:
+        return EXIT_ERROR
+    rep = rp.repair(ctx, yes=bool(args.yes))
+    if args.json:
+        dump_json(rep.to_json(), out)
+    else:
+        out.write("\n".join(safe_text(line) for line in rp.format_text(rep).splitlines()) + "\n")
+    if rep.error is not None and rep.error[0] == "pipewire_unavailable":
+        return EXIT_PIPEWIRE
+    return EXIT_OK if rep.ok else EXIT_ERROR
+
+
+def cmd_emergency(
+    args: argparse.Namespace,
+    out: TextIO,
+    err: TextIO,
+    make_ctx: Callable[[], SystemContext] = _live_context,
+) -> int:
+    ctx = _make_ctx_or_fail(err, make_ctx)
+    if ctx is None:
+        return EXIT_ERROR
+    from pwairplay.services import repair as rp
+
+    return emergency.cmd(
+        args,
+        out,
+        err,
+        lambda: ctx,
+        dump_json,
+        safe_text,
+        repair=lambda c: rp.repair(c, yes=True),
+        format_repair=rp.format_text,
+    )
+
+
 # ---------------------------------------------------------------- hide / show
 
 
@@ -1053,6 +1114,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return cmd_install(args, sys.stdout, sys.stderr)
         if args.command == "ensure":
             return cmd_ensure(args, sys.stdout, sys.stderr)
+        if args.command == "repair":
+            return cmd_repair(args, sys.stdout, sys.stderr)
+        if args.command == emergency.COMMAND:
+            return cmd_emergency(args, sys.stdout, sys.stderr)
         if args.command in ("hide", "show"):
             return cmd_visibility(args, sys.stdout, sys.stderr)
     except PwairplayError as exc:

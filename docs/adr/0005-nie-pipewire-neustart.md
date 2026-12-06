@@ -1,6 +1,6 @@
 # ADR-0005: Nie PipeWire, pipewire-pulse oder WirePlumber neu starten
 
-- **Status:** vorgeschlagen (Architekt, 2026-12-05, Auftrag P-1)
+- **Status:** vorgeschlagen (Architekt, 2026-12-05, Auftrag P-1); Nachtrag 0.1.2 (06.12.): Knopf auf Anforderung
 - **Bezug:** KONZEPT-GUI.md Abschnitt 0 („MUSS: Ton und Mikro brechen nie weg“), 0a.10, 2, 6, 7 · ADR-0001
   (Besitz, Fehlerarten), ADR-0002 (Abschnitte 1, 3, 5), ADR-0003 (`preferences`) · LIVE-TESTS.md (Test 1, 16:27;
   Deinstallation 18:08)
@@ -293,3 +293,49 @@ Suchdienstes haben `rwxm` (Client = MainPID der Unit), Chrome-Stream läuft unst
 **Alternativen:** Neustart trotz stiller Streams (bricht Claude/Chrome-Streams kurz, verschiebt sie) – verworfen;
 nur `Corked`/`mute` werten – reicht nicht (Claude/Chrome laufen unstumm, aber still); WirePlumber-Regel zum
 Verstecken – braucht WirePlumber-Neustart, verboten.
+
+## Nachtrag 0.1.2 (Backend/Architekt, 2026-12-06): Reparatur-Knopf und Notfall-Neustart auf Anforderung
+**Kontext:** Julian 06.12. (Eilauftrag): „Bitte so schnell wie möglich einen Pipewire-Restart-Knopf in die GUI
+einbauen. Ist ja schrecklich.“ Anlass: ReSpeaker hing 08:13 bei 0 Samples **ohne** PipeWire-Neustart; behoben per
+`pactl set-card-profile <karte> off` → altes Profil, danach Standardquelle setzen und laut schalten. Damit ist offene
+Frage 1 beantwortet: **ein Neustart im Programm ist gewollt, aber nur per Klick mit Rückfrage**. Das ist eine bewusste
+Ausnahme von Abschnitt 1 („auch kein Notfallknopf“), keine Aufweichung für andere Pfade.
+
+**Entscheidung:**
+1. **`airplayctl repair [--yes] [--json]`** (`services/repair.py`, **kein** Neustart; ersetzt das geplante
+   `control/recover`/`repair audio` aus Abschnitt 5): ohne `--yes` Probelauf (misst lesend, zeigt den Plan; die GUI
+   zeigt ihn als Rückfrage).
+   - **Mikros:** jede `alsa_input.*`-Quelle (kein Monitor) parallel messen (`services/levels.py`): Mitschnitt bis
+     5 s, Abbruch sobald ≥ 0,5 s Daten mit Pegel > 0 da sind. Live 06.12.: eine schlafende Quelle liefert erst nach
+     bis zu ~3 s Daten; eine feste 0,5-s-Messung hielte jedes Mikro für tot. Urteil: keine Bytes nach 5 s =
+     `no_samples`, ≥ 0,5 s nur exakt 0 = `zero` (Raumstille ist nie exakt 0), sonst `ok`; parec-Fehler/unklar =
+     `unmeasured` → **nie** umschalten. Nur bei `no_samples`/`zero`: Profil merken, `off`, 1 s, Profil zurück, 2 s,
+     vorherige Standardquelle setzen, Quelle laut, nachmessen (gleiche Regeln).
+   - **Audio-Dienste:** Prozesse mit `--type=utility` **und** `--utility-sub-type=audio…` in `/proc/<pid>/cmdline`,
+     `exe` = `/opt/google/chrome/chrome` (auch `chrome-beta`) bzw. `/usr/lib/claude-desktop/claude-desktop`
+     (Suffix „ (deleted)“ nach Updates zählt), gleiche UID, Startzeit (`/proc/<pid>/stat` Feld 22) **vor** dem Start
+     des zuletzt gestarteten Daemons aus pipewire und pipewire-pulse (MainPID lesend über `systemctl --user show`;
+     Chrome/Electron hängen an pipewire-pulse). `SIGTERM` nur über `system/signals.terminate`, das die Identität
+     unmittelbar vorher neu liest und vergleicht; nach 2 s prüfen. Nie Namensmuster, nie `SIGKILL`.
+   - Neue Grants (nur in `services/repair.py` erzeugt, statischer Test): **`MicLevelGrant(source, path)`** – nur
+     `parec -d <genau diese alsa_input-Quelle> --raw --format=s16le --channels=1 --rate=16000 --latency-msec=50
+     <genau die eigene Datei …/pipewire-airplay-gui/mic-<n>-<pid>.raw>`; **`CardProfileGrant(card, {off, profil})`** –
+     nur `pactl set-card-profile <genau diese Karte> off|<profil>`. `pactl set-card-profile` ist ohne Grant gesperrt.
+2. **`airplayctl restart-pipewire --yes [--json]`** (`control/emergency.py`, einziger Pfad): ohne `--yes` nur Warnung
+   + Plan, Exit 1. Mit `--yes`: MainPIDs notieren, **ein** Aufruf `systemctl --user restart pipewire.service
+   pipewire-pulse.service wireplumber.service` mit `AudioRestartPermit` (nur dort erzeugbar; Permit erlaubt jetzt 1–3
+   **verschiedene** dieser drei Units, weiter nur `start|restart|try-restart`, nur `--user`, ohne `--job-mode`),
+   warten bis alle drei `active` sind und `pactl info` antwortet (≤ 15 s), dann automatisch `repair --yes`.
+   Der Runner nimmt den Permit als `grant=`; `validate_argv` reicht ihn als Permit an `guard_argv` weiter.
+   Wortlaut des Befehls und der Warnung stehen nur in `emergency.py` (Textsuche des statischen Tests schließt nur
+   diese Datei aus).
+3. **Wer darf aufrufen:** nur die CLI (`cli/__init__.py` → `emergency.cmd`); die GUI startet `airplayctl
+   restart-pipewire --yes` nach ihrer Warn-Rückfrage als Prozess. Tray-Automatik, `apply`, `install`, `uninstall`,
+   `ensure`, `repair` rufen ihn nie auf (statischer Test `tests/test_repair_backend.py`).
+4. **busy.py** (Nachtrag S2-16, Punkt 4) übernimmt dieselbe Messlogik: bis 3 s auf Daten warten, Abbruch bei
+   Pegel ≥ Schwelle, weniger als 0,3 s Daten = nicht messbar = belegt (sonst hielte eine falsche Null laufende Musik
+   für still, und Ausblenden unterbräche sie). Kostet bei stillen Streams bis zu 3 s, alle Ausgänge parallel.
+
+**Folgen:** Live-Test R1/R2 werden mit dem Knopf möglich (Julian entscheidet). Offen: automatische
+Reparatur-Benachrichtigung nach fremdem Neustart (Abschnitt 5, Rückfrage) – Sache des Trays.
+

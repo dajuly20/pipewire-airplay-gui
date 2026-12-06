@@ -3,7 +3,8 @@
 Aufbau wie im Mockup (340 px): Kopf mit Logo, „AirPlay“ und „n Ziele · AirPlay 1“; Karte „Jetzt läuft“
 (Punkt + Mono-Etikett „STREAMT → Ziel“, Titel fett, Programm, runde Pause/Play-Taste, „Trennen“-Pille, Regler
 mit %); „Ausgang wählen“ mit Zielliste (Punkt, ★ = angezeigt, Name, Adresse, Zustands-Chip; aktive Zeile
-hervorgehoben); unten „Alle Ziele …“ und „Kein Ton? Diagnose …“ (öffnen das Fenster). Das Tray-Symbol bleibt die
+hervorgehoben); unten „Alle Ziele …“ und „Diagnose …“ (öffnen das Fenster), darunter
+„Kein Ton? Reparieren …“ und „PipeWire neu starten …“ (Dialog). Das Tray-Symbol bleibt die
 rote Note. Fremde Texte nur über ``set_text`` (nie Markup).
 """
 
@@ -123,6 +124,14 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
         self.setup_retry.set_no_show_all(True)
         self.setup_retry.connect("clicked", lambda _b: actions.retry_setup())
         self.pack_start(self.setup_retry, False, False, 0)
+        # nach airplayctl uninstall (Unit maskiert): neutraler Hinweis steht in problems, dazu „Wieder einschalten“
+        self.setup_reenable = add(Gtk.Button(label=_("Wieder einschalten")), "pa-btn")
+        self.setup_reenable.set_halign(Gtk.Align.START)
+        self.setup_reenable.set_margin_start(16)
+        self.setup_reenable.set_margin_bottom(8)
+        self.setup_reenable.set_no_show_all(True)
+        self.setup_reenable.connect("clicked", lambda _b: actions.reenable_setup())
+        self.pack_start(self.setup_reenable, False, False, 0)
 
         # S2-16: Aus-/Einblenden wartet → kurze Leiste mit „Jetzt anwenden“
         self.pending = add(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), "pa-warnbox")
@@ -157,11 +166,20 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
         foot.set_margin_top(4)
         all_targets = add(Gtk.Button(label=_("Alle Ziele …")), "pa-link")
         all_targets.connect("clicked", lambda _b: actions.open_window("ziele"))
-        diag = add(Gtk.Button(label=_("Kein Ton? Diagnose …")), "pa-link")
+        diag = add(Gtk.Button(label=_("Diagnose …")), "pa-link")
         diag.connect("clicked", lambda _b: actions.open_window("diagnose"))
         foot.pack_start(all_targets, False, False, 0)
         foot.pack_end(diag, False, False, 0)
         self.pack_start(foot, False, False, 0)
+        # Mikro/Ton reparieren (Dialog erscheint als eigenes Fenster); Notfall-Neustart fragt zuerst mit Warnung
+        fix = add(Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0), "pa-popup-foot")
+        self.repair_link = add(Gtk.Button(label=_("Kein Ton? Reparieren …")), "pa-link")
+        self.repair_link.connect("clicked", lambda _b: actions.repair_audio())
+        self.restart_link = add(Gtk.Button(label=_("PipeWire neu starten …")), "pa-link")
+        self.restart_link.connect("clicked", lambda _b: actions.restart_audio())
+        fix.pack_start(self.repair_link, False, False, 0)
+        fix.pack_end(self.restart_link, False, False, 0)
+        self.pack_start(fix, False, False, 0)
 
     def invalidate(self) -> None:
         """Zielliste beim nächsten ``update`` neu aufbauen (z. B. nach einem Fehler)."""
@@ -226,6 +244,7 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
                 *((model.default_note,) if model.default_note else ()),
             )
             self.setup_retry.set_visible(model.setup_retry)
+            self.setup_reenable.set_visible(model.setup_reenable)
             self.problems.set_text("\n".join(notes))
             self.problems.set_visible(bool(notes))
             if model.items != self._items:

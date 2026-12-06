@@ -229,7 +229,7 @@ class Sim:
 
             dev = key[key.index("-d") + 1].removesuffix(".monitor")
             peak = max((p for _a, m, p in self.streams_for(dev) if not m), default=0.0)
-            Path(key[-1]).write_bytes(array.array("h", [int(peak * 32767), 0] * 100).tobytes())
+            Path(key[-1]).write_bytes(array.array("h", [int(peak * 32767), 0] * 2400).tobytes())
             return ok(rc=124)
 
         if key == ("pw-dump",):

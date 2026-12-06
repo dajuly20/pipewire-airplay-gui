@@ -16,6 +16,7 @@ from pwairplay.monitor.tray import ICON_EJECT, ICON_QUIT, ICON_REFRESH, MenuMode
 
 ICON_WARNING = "dialog-warning-symbolic"
 ICON_WINDOW = "window-new-symbolic"
+ICON_REPAIR = "audio-input-microphone-symbolic"
 
 
 def _escape(label: str, mnemonic: bool) -> str:
@@ -48,12 +49,18 @@ def build_menu(model: MenuModel, actions: TrayActions, *, mnemonic: bool) -> Any
     for text in model.problems:
         add(_item(text, ICON_WARNING, mnemonic)).set_sensitive(False)
     # R-10: „AirPlay wird eingerichtet …“ / „Einrichtung fertig“ (ein Fehlertext steht schon in problems)
-    if model.setup_note and not model.setup_retry:
+    if (
+        model.setup_note and not model.setup_retry
+    ):  # auch „AirPlay ist abgeschaltet …“ (neutral, ohne Warnsymbol)
         note = add(_item(model.setup_note, ICON_REFRESH if model.setup_running else None, mnemonic))
         note.set_sensitive(False)
     if model.setup_retry:
         add(_item(_("Einrichtung erneut versuchen"), ICON_REFRESH, mnemonic)).connect(
             "activate", lambda _w: actions.retry_setup()
+        )
+    if model.setup_reenable:
+        add(_item(_("Wieder einschalten"), ICON_REFRESH, mnemonic)).connect(
+            "activate", lambda _w: actions.reenable_setup()
         )
 
     play = add(_item(model.play_label, model.play_icon, mnemonic))
@@ -92,6 +99,13 @@ def build_menu(model: MenuModel, actions: TrayActions, *, mnemonic: bool) -> Any
         menu.placeholder = placeholder
 
     add(Gtk.SeparatorMenuItem())
+    add(_item(_("Kein Ton? Reparieren …"), ICON_REPAIR, mnemonic)).connect(
+        "activate", lambda _w: actions.repair_audio()
+    )
+    add(_item(_("PipeWire neu starten …"), None, mnemonic)).connect(
+        "activate",
+        lambda _w: actions.restart_audio(),  # fragt zuerst mit Warnung
+    )
     add(_item(_("Neu einlesen"), ICON_REFRESH, mnemonic)).connect("activate", lambda _w: actions.reapply())
     status = add(_item(_("Fenster öffnen …"), ICON_WINDOW, mnemonic))
     status.connect("activate", lambda _w: actions.open_window())

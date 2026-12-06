@@ -14,11 +14,13 @@ zu Hause auf Cinnamon. Music Assistant ist nur ein Ziel, keine Integration.
 | `KONZEPT-GUI-v1.md`, `REVIEW-2026-12-05.md` | Vorgeschichte, Review von setup-airplay.sh |
 | `BACKLOG.md` | Product Backlog + aktueller Sprint |
 | `Makefile` | `make install` (check → Altlasten entfernen → pipx → `airplayctl install --yes`, startet den Suchdienst sofort), `make uninstall`, `check` (ruft `airplayctl check`), `status`, `test` |
-| `src/pwairplay/cli/__init__.py` | `airplayctl` mit `check`, `status`, `apply`, `install`, `ensure`, `uninstall`, `hide`, `show` (ändernde Befehle ohne `--yes` = Probelauf; `ensure` ist idempotent) |
+| `src/pwairplay/cli/__init__.py` | `airplayctl` mit `check`, `status`, `apply`, `install`, `ensure`, `uninstall`, `hide`, `show`, `repair`, `restart-pipewire` (ändernde Befehle ohne `--yes` = Probelauf; `ensure` ist idempotent) |
 | `src/pwairplay/services/ensure.py` | R-10 (0.1.1): `ensure --prestart` (ExecStartPre der Paket-Unit: fehlende discover.conf erzeugen, voll oder Start-Config, kein systemctl) und `ensure` (Tray: einschalten/starten, nie restart; ohne Unit → install; maskiert → nichts) |
 | `src/pwairplay/config/__init__.py` | ADR-0003: `config.yaml` (nur Mensch) + `settings.yaml` (nur Programm) laden, prüfen, zusammenführen (Listen vereinigt, sonst config.yaml gewinnt); `update_settings` = einziger Schreibweg (atomar, `.bak`, unbekannte Schlüssel bleiben); Fehler → apply verweigert, Exit 78 |
 | `src/pwairplay/services/busy.py`, `hide_now.py` | S2-16: „belegt“ nur bei hörbarem Ton (Pegel am Monitor ≥ −60 dBFS, nur betroffene Ausgänge); Ausblenden ohne Neustart = eigene `airplay.<id>`-Nodes zerstören (`OwnNodeDestroyGrant`), Neustart nachgeholt (`apply-pending`) |
 | `src/pwairplay/services/visibility.py` | S2-9 Ziele aus-/einblenden: `set_hidden`, `hidden_ids`, `only_music_assistant`, `show_all`, `visibility` (Zeilen fürs Fenster, `locked` = in config.yaml/Muster), `is_music_assistant`; speichert `rules.hide_ids` in settings.yaml, wirksam per apply |
+| `src/pwairplay/services/repair.py`, `services/levels.py`, `system/signals.py` | 0.1.2: `airplayctl repair [--yes]` ohne Neustart: Mikro-Pegel parallel (bis 5 s auf echte Daten warten; nur bei keine Samples/digitale Null Kartenprofil aus/an mit `CardProfileGrant`, Pegel nur mit `MicLevelGrant`), alte Chrome/Claude-Audio-Dienste per PID (`signals.terminate`, einziger Ort mit `os.kill`) |
+| `src/pwairplay/control/emergency.py` | 0.1.2: `airplayctl restart-pipewire --yes`, **einziger** Pfad mit `AudioRestartPermit` (Julian 06.12.: Knopf nur mit Rückfrage), danach automatisch repair; ADR-0005 Nachtrag 0.1.2 |
 | `src/pwairplay/services/check.py` | `airplayctl check [--json]`: Voraussetzungen, Suchdienst, Altlast, Firewall – nur lesend |
 | `src/pwairplay/services/discover.py` | Discover-Config (`stream.rules`, `node.name = airplay.<id>`, `raop.ip` explizit, Startlautstärke 30 %, Deckel 100 %) und User-Unit `pipewire-airplay-gui-discover.service` |
 | `src/pwairplay/services/apply.py` | `airplayctl apply`: Config schreiben, nur den eigenen Suchdienst neu starten, prüfen, Rückfall; Übergangs-Config unter `/run/user/<uid>/pipewire-airplay-gui/` solange altes raop-discover im Haupt-PipeWire läuft |
@@ -56,6 +58,8 @@ Mockups: Design-Canvas https://claude.ai/artifact/S1kncVRcULN2PaS4nbGMHT (Seite 
 ## Harte Regeln (für alle, auch Subagents)
 - **Nie** Haupt-PipeWire, WirePlumber oder pipewire-pulse neu starten (trennt Chrome/Claude vom Ton, ReSpeaker hängt
   danach). Ist es doch nötig: Julian vorher fragen und hinterher Chrome/Claude neu starten lassen.
+  Einzige Ausnahme im Code: `control/emergency.py` (`airplayctl restart-pipewire --yes`, nur auf Klick mit Rückfrage,
+  live nie durch Subagents).
 - Module im Haupt-PipeWire/pipewire-pulse entladen (`pw-cli destroy`, `pactl unload-module`) ist kein Neustart, aber
   nur `airplayctl uninstall` darf es: nur RAOP-Module, nur unmittelbar vorher geprüfte IDs, nur mit `RaopUnloadGrant`
   (ADR-0006). Live nur mit Julian.

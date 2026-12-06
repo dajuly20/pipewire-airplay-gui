@@ -23,6 +23,7 @@ from pwairplay.gui import icons  # noqa: E402
 from pwairplay.gui.tray import select  # noqa: E402
 from pwairplay.gui.window import MainWindow  # noqa: E402
 from pwairplay.i18n import _  # noqa: E402
+from pwairplay.monitor.repair import Outcome, RepairFlow, outcome_event  # noqa: E402
 from pwairplay.monitor.tray import (  # noqa: E402
     APP_ID,
     IconState,
@@ -65,6 +66,9 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
         self._wait: str | None = None  # S2-16: "busy" | "restart" | None (Grund aus der letzten Meldung)
         self._vis_pending: dict[str, bool] = {}
         self._vis_all = False
+        self._repair_dialog: Any = None
+        self._repair_flow: RepairFlow | None = None
+        self._repair_note: str | None = None  # letztes Ergebnis für die Karte im Fenster
 
     # ---------------------------------------------------------------- Lebenszyklus
     def do_startup(self) -> None:
@@ -164,6 +168,65 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
         if mon is None or (mon.state.setup is not None and mon.state.setup.running):
             return
         self._watch_setup(mon.run_setup())
+
+    def reenable_setup(self) -> None:
+        """Knopf „Wieder einschalten“ nach ``airplayctl uninstall`` (nur auf Klick): ``airplayctl install --yes``."""
+        mon = self.monitor
+        if mon is None or (mon.state.setup is not None and mon.state.setup.running):
+            return
+        self._watch_setup(mon.reenable())
+
+    # ---------------------------------------------------------------- Mikro/Ton reparieren, Notfall-Neustart
+    def _flow(self) -> RepairFlow | None:
+        """Dialog + Ablauf (einmal angelegt, wiederverwendet). Elternfenster: das Hauptfenster, wenn sichtbar."""
+        if self.monitor is None:
+            return None
+        from pwairplay.gui.repair import RepairDialog
+
+        parent = self.window if self.window is not None and self.window.get_visible() else None
+        if self._repair_dialog is None:
+            self._repair_dialog = RepairDialog(parent, on_cancel=self._repair_cancelled)
+            # nicht add_window: ein ausgeblendeter Dialog soll das Beenden ohne Tray nicht aufhalten
+            self._repair_flow = RepairFlow(self.monitor, self._repair_dialog, on_finish=self._repair_finished)
+        elif self._repair_flow is not None and not self._repair_flow.running:
+            self._repair_dialog.set_transient_for(parent)
+        return self._repair_flow
+
+    def repair_audio(self) -> None:
+        """„Mikro/Ton reparieren“ (Fenster, Popup, Menü): erst Plan, dann Rückfrage, dann ausführen."""
+        flow = self._flow()
+        if flow is None:
+            return
+        if flow.start_repair():
+            self._set_repair_card(True, None)
+        else:
+            self._repair_dialog.present()  # läuft schon: Dialog nach vorn
+
+    def restart_audio(self) -> None:
+        """„PipeWire neu starten …“: nur die Rückfrage mit Warnung; ausgeführt wird erst nach Bestätigung."""
+        flow = self._flow()
+        if flow is None:
+            return
+        if flow.start_restart():
+            self._set_repair_card(True, None)
+        else:
+            self._repair_dialog.present()
+
+    def _repair_cancelled(self) -> None:
+        if self._repair_flow is not None:
+            self._repair_flow.cancel()
+        self._set_repair_card(False, self._repair_note)
+
+    def _repair_finished(self, outcome: Outcome) -> None:
+        self._repair_note = outcome_event(outcome)
+        _log(self._repair_note)
+        self._set_repair_card(False, self._repair_note)
+        self._render()
+        GLib.timeout_add(AFTER_ACTION_MS, self._refresh_once)
+
+    def _set_repair_card(self, running: bool, text: str | None) -> None:
+        if self.window is not None:
+            self.window.set_repair_state(running, text)
 
     def _watch_setup(self, op: Any) -> None:
         self._render()
@@ -296,6 +359,8 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
         self.window.show_all()
         if self.monitor is not None:
             self.window.set_mixer_available(self.monitor.pavucontrol_path())
+        running = self._repair_flow is not None and self._repair_flow.running
+        self.window.set_repair_state(running, self._repair_note)
         if page:
             self.window.show_page(page)
         self.window.present()

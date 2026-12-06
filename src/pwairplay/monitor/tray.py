@@ -34,6 +34,8 @@ from pwairplay.control.mpris import MprisPlayer
 from pwairplay.errors import PipeWireUnavailable, PwairplayError
 from pwairplay.i18n import _
 from pwairplay.model import Label, OutputState, StatusReport, StrEnum, Target, TargetId
+from pwairplay.monitor import repair
+from pwairplay.monitor.repair import RepairReport, RestartReport
 from pwairplay.services import program_state
 from pwairplay.services import visibility as vis
 from pwairplay.services.discover import UnitInfo, parse_show, show_argv
@@ -154,7 +156,7 @@ class StreamInfo:
 class SetupStatus:
     """R-10: Zustand der Einrichtung, die der Tray beim Start selbst anstößt."""
 
-    phase: str  # "running" | "done" | "failed"
+    phase: str  # "running" | "done" | "failed" | "off" (bewusst abgeschaltet, Unit maskiert)
     text: str
 
     @property
@@ -164,6 +166,11 @@ class SetupStatus:
     @property
     def failed(self) -> bool:
         return self.phase == "failed"
+
+    @property
+    def off(self) -> bool:
+        """``airplayctl uninstall`` hat abgeschaltet (Unit maskiert): neutraler Hinweis + „Wieder einschalten“."""
+        return self.phase == "off"
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,6 +278,8 @@ class MenuModel:
     setup_running: bool = False
     #: Einrichtung fehlgeschlagen → Knopf/Menüpunkt „Erneut versuchen“
     setup_retry: bool = False
+    #: bewusst abgeschaltet (maskiert) → Knopf/Menüpunkt „Wieder einschalten“ (statt Warnung)
+    setup_reenable: bool = False
 
 
 # ---------------------------------------------------------------- Texte
@@ -731,6 +740,7 @@ def build_menu(state: TrayState) -> MenuModel:
         setup_note=setup.text if setup is not None else None,
         setup_running=setup is not None and setup.running,
         setup_retry=setup is not None and setup.failed,
+        setup_reenable=setup is not None and setup.off,
     )
 
 
@@ -930,6 +940,17 @@ def setup_argv(cmd: str, *, ensure: bool, json_out: bool = True) -> list[str]:
     return [cmd, "install", "--yes"]
 
 
+#: ``ensure --json``: Unit maskiert (``masked_by_uninstall`` = bewusst per ``airplayctl uninstall``)
+MASKED_CODES = frozenset({"masked", "masked_by_uninstall"})
+OFF_TEXT = _("AirPlay ist abgeschaltet (airplayctl uninstall)")
+REENABLED_TEXT = _("AirPlay nach Neuinstallation wieder eingeschaltet.")
+
+
+def reenable_argv(cmd: str) -> list[str]:
+    """„Wieder einschalten“ nach ``airplayctl uninstall``: richtet neu ein (kein PipeWire-Neustart)."""
+    return [cmd, "install", "--yes"]
+
+
 def setup_status(res: CommandResult) -> SetupStatus:
     """Ergebnis von ``airplayctl ensure [--json]`` bzw. ``install --yes`` als Hinweis. JSON (ensure): ``ok``,
     ``error`` {code, message} bzw. Text, ``errors`` [Text], ``changed`` (False = war schon eingerichtet)."""
@@ -938,12 +959,17 @@ def setup_status(res: CommandResult) -> SetupStatus:
     except ValueError:
         data = None
     if isinstance(data, dict):
+        code = data.get("error", {}).get("code") if isinstance(data.get("error"), dict) else None
+        if code in MASKED_CODES:
+            return SetupStatus("off", OFF_TEXT)
         errs = data.get("errors")
         err = _error_text(data.get("error")) or (
             _error_text(errs[0]) if isinstance(errs, list) and errs else None
         )
         ok = res.returncode == 0 and data.get("ok", True) is not False and not err
         if ok:
+            if data.get("reenabled") is True:
+                return SetupStatus("done", REENABLED_TEXT)
             if data.get("changed") is False:
                 return SetupStatus("done", _("AirPlay war schon eingerichtet."))
             return SetupStatus("done", _("Einrichtung fertig – der AirPlay-Suchdienst läuft."))
@@ -1310,11 +1336,103 @@ class TrayMonitor:
                 )
             self._set_setup(status)
             self.log_event(_("einrichtung"), status.text)
+            if status.text == REENABLED_TEXT:
+                self.log_event(_("einrichtung"), _("nach Neuinstallation wieder eingeschaltet"))
             return status
 
         op = spawn(flow(), self.ctx.loop)
         self._setup_op = op
         return op
+
+    def reenable(self) -> Op[SetupStatus]:
+        """Knopf „Wieder einschalten“ (nur auf Klick): ``airplayctl install --yes`` über den Runner, Ergebnis ins
+        Ereignis-Log. Läuft schon eine Einrichtung, kommt deren Op zurück."""
+        if self._setup_op is not None and not self._setup_op.done():
+            return self._setup_op
+        cmd = self.airplayctl
+        if not cmd:
+            status = SetupStatus(
+                "failed",
+                _("Einschalten fehlgeschlagen: {detail}").format(detail=_("airplayctl nicht gefunden")),
+            )
+            self._set_setup(status)
+            self.log_event(_("einrichtung"), status.text)
+            return Op.resolved(status)
+        self._set_setup(SetupStatus("running", _("AirPlay wird wieder eingeschaltet …")))
+        self.log_event(_("einrichtung"), _("wieder einschalten: airplayctl install --yes"))
+
+        def flow() -> Generator[Op[Any], Any, SetupStatus]:
+            try:
+                res: CommandResult = yield self.ctx.runner.run(reenable_argv(cmd), timeout=SETUP_TIMEOUT_S)
+                if res.ok:
+                    status = SetupStatus("done", _("AirPlay ist wieder eingeschaltet."))
+                else:
+                    tail = (
+                        " / ".join((res.stderr or res.stdout).strip().splitlines()[-3:])
+                        or f"Exit {res.returncode}"
+                    )
+                    status = SetupStatus(
+                        "failed",
+                        _("Einschalten fehlgeschlagen: {detail}").format(detail=clean_text(tail, 200)),
+                    )
+            except PwairplayError as exc:
+                status = SetupStatus(
+                    "failed",
+                    _("Einschalten fehlgeschlagen: {detail}").format(detail=clean_text(str(exc), 200)),
+                )
+            self._set_setup(status)
+            self.log_event(_("einrichtung"), status.text)
+            return status
+
+        op = spawn(flow(), self.ctx.loop)
+        self._setup_op = op
+        return op
+
+    # -- Mikro/Ton reparieren, Notfall-Neustart (nur als airplayctl-Prozess, Ablauf in monitor/repair.py)
+    def repair_plan(self) -> Op[RepairReport]:
+        """``airplayctl repair --json``: nur Plan, ändert nichts."""
+        return self._repair(execute=False)
+
+    def repair_run(self) -> Op[RepairReport]:
+        """``airplayctl repair --yes --json``: erst nach Bestätigung im Dialog (``RepairFlow``)."""
+        return self._repair(execute=True)
+
+    def _repair(self, *, execute: bool) -> Op[RepairReport]:
+        cmd = self.airplayctl
+        if not cmd:
+            return Op.failed(PwairplayError(_("airplayctl nicht gefunden")))
+        if execute:
+            self.log_event(_("reparatur"), _("gestartet: airplayctl repair --yes"))
+
+        def flow() -> Generator[Op[Any], Any, RepairReport]:
+            res: CommandResult = yield self.ctx.runner.run(
+                repair.repair_argv(cmd, execute=execute), timeout=repair.REPAIR_TIMEOUT_S
+            )
+            rep = repair.parse_repair(res)
+            if execute:
+                self.log_event(_("reparatur"), repair.outcome_event(repair.repair_result(rep)))
+            elif rep.unsupported:
+                self.log_event(_("reparatur"), repair.UNSUPPORTED)
+            return rep
+
+        return spawn(flow(), self.ctx.loop)
+
+    def restart_audio(self) -> Op[RestartReport]:
+        """Notfall-Neustart als airplayctl-Prozess; nur aus ``RepairFlow`` nach der Rückfrage mit Warnung."""
+        cmd = self.airplayctl
+        if not cmd:
+            return Op.failed(PwairplayError(_("airplayctl nicht gefunden")))
+        self.log_event(_("neustart"), _("PipeWire-Neustart bestätigt und gestartet"))
+
+        def flow() -> Generator[Op[Any], Any, RestartReport]:
+            res: CommandResult = yield self.ctx.runner.run(
+                repair.restart_argv(cmd), timeout=repair.RESTART_TIMEOUT_S
+            )
+            rep = repair.parse_restart(res)
+            self.log_event(_("neustart"), repair.outcome_event(repair.restart_result(rep)))
+            return rep
+
+        return spawn(flow(), self.ctx.loop)
 
     def auto_name_new(self) -> Op[tuple[str, ...]] | None:
         """Neue Geräte über die Auffangregel (``airplay.managed`` ohne ``airplay.<id>``) bekommen einen eigenen,

@@ -394,6 +394,10 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
         self.setup_retry.set_no_show_all(True)
         self.setup_retry.connect("clicked", lambda _b: self._actions.retry_setup())
         self.setup.pack_start(self.setup_retry, False, False, 0)
+        self.setup_reenable = _button(_("Wieder einschalten"), "pa-btn")
+        self.setup_reenable.set_no_show_all(True)
+        self.setup_reenable.connect("clicked", lambda _b: self._actions.reenable_setup())
+        self.setup.pack_start(self.setup_reenable, False, False, 0)
         page.pack_start(self.setup, False, False, 0)
         self.hints = _vbox(4)
         page.pack_start(self.hints, False, False, 0)
@@ -660,43 +664,56 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
 
         tools = _hbox(10)
         tools.set_homogeneous(True)
-        for title, text, label, cb in (
-            (
-                _("Ton einer App zurückholen"),
+        # Mikro/Ton reparieren (aktiv): erst Plan (ändert nichts), dann Rückfrage, dann Ergebnis (gui/repair.py)
+        card = add(_vbox(6), "pa-tool")
+        card.pack_start(_label(_("Mikro/Ton reparieren"), "pa-tool-title", wrap=True), False, False, 0)
+        card.pack_start(
+            _label(
                 _(
-                    "Startet nur den Audio-Hilfsprozess der gewählten App neu, bestimmt über Prozessnummer und Elternprozess."
+                    "Holt Mikro und den Ton von Chrome/Claude zurück, ohne PipeWire-Neustart: schaltet ein stummes "
+                    "USB-Mikro einmal aus und an (mit Pegelprüfung) und startet nur die Audio-Hilfsprozesse der Apps neu."
                 ),
-                _("App wählen …"),
-                None,
+                "pa-small",
+                wrap=True,
             ),
-            (
-                _("Stummes Gerät wiederbeleben"),
-                _(
-                    "Schaltet ein USB-Mikro oder eine Soundkarte einmal aus und an und misst danach den Pegel."
-                ),
-                _("Gerät wählen …"),
-                None,
-            ),
-            (
-                _("AirPlay neu einlesen"),
-                _("Startet nur den AirPlay-Dienst neu. Anderer Ton läuft weiter."),
-                _("Neu einlesen"),
-                self._actions.reapply,
-            ),
-        ):
-            card = add(_vbox(6), "pa-tool")
-            card.pack_start(_label(title, "pa-tool-title", wrap=True), False, False, 0)
-            card.pack_start(_label(text, "pa-small", wrap=True), True, True, 0)
-            b = _button(label, "pa-btn-primary" if cb else "pa-btn")
-            b.set_halign(Gtk.Align.START)
-            if cb is None:
-                b.set_sensitive(False)
-                b.set_tooltip_text(_("kommt in Sprint 3"))
-                card.pack_start(_label(_("kommt in Sprint 3"), "pa-small"), False, False, 0)
-            else:
-                b.connect("clicked", lambda _b, f=cb: f())
-            card.pack_start(b, False, False, 0)
-            tools.pack_start(card, True, True, 0)
+            True,
+            True,
+            0,
+        )
+        rrow = _hbox(8)
+        self.repair_btn = _button(_("Prüfen und reparieren …"), "pa-btn-primary")
+        self.repair_btn.connect("clicked", lambda _b: self._actions.repair_audio())
+        rrow.pack_start(self.repair_btn, False, False, 0)
+        self.repair_spinner = Gtk.Spinner()
+        self.repair_spinner.set_no_show_all(True)
+        rrow.pack_start(self.repair_spinner, False, False, 0)
+        card.pack_start(rrow, False, False, 0)
+        self.repair_status = _label("", "pa-small", wrap=True)
+        self.repair_status.set_no_show_all(True)
+        card.pack_start(self.repair_status, False, False, 0)
+        # Notfall: dezent (Link), fragt zuerst mit deutlicher Warnung
+        self.restart_btn = _button(_("PipeWire neu starten …"), "pa-link")
+        self.restart_btn.set_halign(Gtk.Align.START)
+        self.restart_btn.set_tooltip_text(
+            _("Nur wenn Reparieren nicht hilft. Alle Programme verlieren kurz den Ton.")
+        )
+        self.restart_btn.connect("clicked", lambda _b: self._actions.restart_audio())
+        card.pack_start(self.restart_btn, False, False, 0)
+        tools.pack_start(card, True, True, 0)
+
+        card = add(_vbox(6), "pa-tool")
+        card.pack_start(_label(_("AirPlay neu einlesen"), "pa-tool-title", wrap=True), False, False, 0)
+        card.pack_start(
+            _label(_("Startet nur den AirPlay-Dienst neu. Anderer Ton läuft weiter."), "pa-small", wrap=True),
+            True,
+            True,
+            0,
+        )
+        b = _button(_("Neu einlesen"), "pa-btn-primary")
+        b.set_halign(Gtk.Align.START)
+        b.connect("clicked", lambda _b: self._actions.reapply())
+        card.pack_start(b, False, False, 0)
+        tools.pack_start(card, True, True, 0)
         page.pack_start(tools, False, False, 0)
 
         eh = _hbox(10)
@@ -750,6 +767,17 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
         )
         page.pack_start(card, False, False, 0)
         return page
+
+    # ---------------------------------------------------------------- Mikro/Ton reparieren
+    def set_repair_state(self, running: bool, text: str | None = None) -> None:
+        """Karte „Mikro/Ton reparieren“: Spinner während Prüfen/Ausführen, danach das letzte Ergebnis (Fremdtext
+        nur per ``set_text``)."""
+        self.repair_btn.set_sensitive(not running)
+        self.restart_btn.set_sensitive(not running)
+        self.repair_spinner.set_visible(running)
+        (self.repair_spinner.start if running else self.repair_spinner.stop)()
+        self.repair_status.set_text(text or "")
+        self.repair_status.set_visible(bool(text))
 
     # ---------------------------------------------------------------- Bericht / Kopieren
     def set_loader(self, loader: Any) -> None:
@@ -831,6 +859,7 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
         (ctx.add_class if m.setup_retry else ctx.remove_class)("pa-warnbox")
         (ctx.remove_class if m.setup_retry else ctx.add_class)("pa-infobox")
         self.setup_retry.set_visible(m.setup_retry)
+        self.setup_reenable.set_visible(m.setup_reenable)
         self.setup_spinner.set_visible(m.setup_running)
         if m.setup_running:
             self.setup_spinner.start()

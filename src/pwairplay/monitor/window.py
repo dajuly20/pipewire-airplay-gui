@@ -179,6 +179,8 @@ def _service(state: TrayState) -> tuple[str, Level]:
     if state.pipewire_error is not None:
         return _("PipeWire nicht erreichbar"), "bad"
     if not state.service_configured:
+        if state.setup is not None and state.setup.off:
+            return state.setup.text, "info"
         if state.setup is not None and state.setup.running:
             return _("Suchdienst wird eingerichtet …"), "warn"
         return _("Suchdienst nicht eingerichtet"), "warn"
@@ -669,6 +671,7 @@ class PopupModel:
     #: R-10: „AirPlay wird eingerichtet …“/„Einrichtung fertig“ (ein Fehler steht in ``problems``)
     setup_note: str | None = None
     setup_retry: bool = False  # Knopf „Einrichtung erneut versuchen“
+    setup_reenable: bool = False  # Knopf „Wieder einschalten“ (nach airplayctl uninstall, Unit maskiert)
 
 
 def build_popup(
@@ -796,6 +799,7 @@ def build_popup(
         default_note=default_note(state),
         setup_note=m.setup_note if not m.setup_retry else None,
         setup_retry=m.setup_retry,
+        setup_reenable=m.setup_reenable,
     )
 
 

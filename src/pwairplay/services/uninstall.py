@@ -127,6 +127,10 @@ AUTOSTART_BLOCK = (
     "X-GNOME-Autostart-enabled=false\n"
     f"{UNINSTALL_MARKER}\n"
 )
+#: 0.1.2: Markierung, dass **uninstall** die Paket-Unit maskiert bzw. den Tray-Autostart gesperrt hat (unter
+#: ``~/.local/state/pipewire-airplay-gui/``). ``ensure`` hebt beides nach einer späteren Neuinstallation des Pakets
+#: wieder auf (dpkg-Liste neuer als die Markierung); eine fremde Maske ohne Markierung bleibt unangetastet.
+UNINSTALLED_FILE = "uninstalled"
 SYSTEMCTL_TIMEOUT_S = 20.0
 LOGINCTL_TIMEOUT_S = 5.0
 PW_DUMP_TIMEOUT_S = 10.0
@@ -1359,10 +1363,34 @@ def _execute_uninstall(ctx: SystemContext, plan: Plan, on_backup: BackupCallback
                 atomic_write_bytes(a.path, AUTOSTART_BLOCK.encode("utf-8"), mode=0o644)
                 a.status = "done"
         plan.current = None
+        _write_uninstalled_marker(ctx, plan)
     except (PwairplayError, OSError) as exc:
         _fail(plan, plan.current, exc)
         plan.current = None
         _skip_rest(plan)
+
+
+def uninstalled_marker(state_dir: Path) -> Path:
+    return state_dir / UNINSTALLED_FILE
+
+
+def _write_uninstalled_marker(ctx: SystemContext, plan: Plan) -> None:
+    """Nach maskieren/Autostart sperren: Markierung mit Zeitstempel und was gesperrt wurde (0.1.2)."""
+    masked = [a.unit for a in plan.actions if a.kind == "mask_unit" and a.status == "done" and a.unit]
+    blocked = [
+        str(a.path) for a in plan.actions if a.kind == "block_autostart" and a.status == "done" and a.path
+    ]
+    if not masked and not blocked:
+        return
+    data = {"time": ctx.clock().isoformat(timespec="seconds"), "version": __version__, "masked": masked,
+            "autostart_blocked": blocked}  # fmt: skip
+    try:
+        ctx.paths.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        atomic_write_bytes(
+            uninstalled_marker(ctx.paths.state_dir), (json.dumps(data, indent=2) + "\n").encode(), mode=0o600
+        )
+    except OSError:  # nur ein Komfort für die Neuinstallation; uninstall selbst ist erledigt
+        pass
 
 
 # ---------------------------------------------------------------- Restore
@@ -1641,7 +1669,8 @@ def hints(plan: Plan) -> list[str]:
                 "Das Systempaket ist installiert: ganz entfernen (für alle Benutzer) mit "
                 "sudo apt remove pipewire-airplay-gui (Arch: sudo pacman -R, Fedora: sudo dnf remove). "
                 "uninstall schaltet nur für diesen Benutzer ab (Suchdienst maskiert, Tray-Autostart aus); "
-                "wieder einschalten: airplayctl install --yes"
+                "wieder einschalten: airplayctl install --yes. Nach einer späteren Neuinstallation einmal "
+                "airplayctl install --yes oder das Tray starten."
             )
         )
     blocked = [a for a in plan.actions if a.kind == "unload_module" and a.status == "not_possible"]

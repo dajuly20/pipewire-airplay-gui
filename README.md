@@ -330,6 +330,14 @@ airplayctl hide kueche --yes --no-apply   # nur speichern, später: airplayctl a
 - Ist `config.yaml` oder `settings.yaml` fehlerhaft, ändert sich nichts (Exit 78, die Meldung nennt Datei und Stelle).
 - `hide --direct` verweigert (Exit 1), wenn gerade kein Ziel über Music Assistant gefunden wird – sonst wäre alles
   aus. Mit `--force` trotzdem.
+- **Alte Einrichtung:** Läuft noch das alte raop-discover im Haupt-PipeWire (bis zum nächsten Rechnerstart), legt es
+  ausgeblendete Lautsprecher womöglich wieder als `raop_sink.…` an. Jedes `apply` (auch `hide`) entfernt solche
+  Ausgänge ausgeblendeter Ziele (nur `raop_sink.*` des Haupt-Daemons, frisch geprüft; hörbarer Ton → belegt), auch
+  bei „Neu einlesen“ im Tray. War einer davon Standardausgang, wird vorher der **lokale Ausgang (Laptop)** Standard;
+  erst wenn PipeWire die Umstellung nachweislich zeigt, wird der alte Ausgang entfernt. Der Probelauf zeigt die
+  geplante Umstellung („würde Standardausgang umstellen: … → Built-in Audio …“). `status --json` zeigt je Ziel
+  `legacy_outputs`; `apply --json` meldet `legacy_to_remove`, `legacy_removed`, `default_planned` und
+  `default_moved` (Listen von `{from, to, to_name}`).
 - Ein ausgeblendetes Gerät, das beim `apply` gerade aus ist, bekommt auch beim Wiederkommen keinen Ausgang (der
   Dienstname steht in `~/.local/state/pipewire-airplay-gui/state.json`).
 - Fenster und Kommandozeile können gleichzeitig ändern: `hide`/`show <id>` rechnen auf dem frisch gelesenen Stand.

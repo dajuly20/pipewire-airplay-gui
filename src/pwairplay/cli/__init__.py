@@ -450,6 +450,17 @@ def format_apply(res: ApplyResult, *, show_conf: bool = True) -> str:
         lines.append("  " + _("kein Neustart nötig"))
     for name in res.removed_outputs:
         lines.append("  " + _("Ausgang entfernt: {node}").format(node=name))
+    if res.dry_run:
+        for name in res.legacy_to_remove:
+            lines.append("  " + _("würde Ausgang der alten Einrichtung entfernen: {node}").format(node=name))
+    for name in res.legacy_removed:
+        lines.append("  " + _("Ausgang der alten Einrichtung entfernt: {node}").format(node=name))
+    for mv in res.default_planned if res.dry_run else ():
+        lines.append(
+            "  " + _("würde Standardausgang umstellen: {old} → {new}").format(old=mv.old, new=mv.new_label)
+        )
+    for mv in res.default_moved:
+        lines.append("  " + _("Standardausgang → {new} (vorher {old})").format(new=mv.new_label, old=mv.old))
     if res.pid:
         lines.append("  " + _("Suchdienst läuft, PID {pid}").format(pid=res.pid))
     for v in res.volumes:
@@ -600,6 +611,11 @@ def cmd_install(
 VISIBILITY_SCHEMA = 1
 
 
+def _moves_json(applied: ApplyResult | None, attr: str) -> list[dict[str, str]]:
+    moves = getattr(applied, attr, None) if applied is not None else None
+    return [m.to_json() for m in moves or ()]
+
+
 def apply_json(
     applied: ApplyResult | None, *, busy_outputs: Sequence[BusyOutput] = (), error: str | None = None
 ) -> dict[str, object]:
@@ -618,6 +634,10 @@ def apply_json(
         "removed_outputs": list(applied.removed_outputs) if applied else [],
         "not_removed": list(applied.not_removed) if applied else [],
         "collateral": list(getattr(applied, "collateral", ())) if applied else [],
+        "legacy_to_remove": list(getattr(applied, "legacy_to_remove", ())) if applied else [],
+        "legacy_removed": list(getattr(applied, "legacy_removed", ())) if applied else [],
+        "default_planned": _moves_json(applied, "default_planned"),
+        "default_moved": _moves_json(applied, "default_moved"),
         "need_restart": bool(applied and applied.need_restart),
         "restarted": bool(applied and applied.restarted),
         "started": bool(applied and applied.started),
@@ -865,6 +885,13 @@ def _target_lines(t: Target) -> list[str]:
         )
     if a.candidates:
         lines.append("  " + _("mehrere gültige: {list}").format(list=", ".join(a.candidates)))
+    if t.hidden and any(o.owner.value != "own" for o in t.outputs):
+        lines.append(
+            "  "
+            + _(
+                "ausgeblendet, aber die alte Einrichtung hat noch einen Ausgang (entfernt beim nächsten apply --yes)"
+            )
+        )
     if t.hidden:
         lines.append(
             "  "

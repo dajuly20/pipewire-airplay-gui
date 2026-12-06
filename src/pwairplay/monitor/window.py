@@ -21,6 +21,7 @@ from pwairplay.monitor.tray import (
     active_airplay_sink,
     build_menu,
     clean_text,
+    is_legacy_sink,
 )
 from pwairplay.services.visibility import is_music_assistant
 from pwairplay.state.messages import LABEL_TEXTS, REASON_TEXTS, text
@@ -109,6 +110,9 @@ class TargetRow:
     playing: bool = False
     steps: tuple[DiagStep, ...] = ()
     verdict: Verdict | None = None
+    #: S2-17: Ausgang stammt aus der alten Einrichtung (raop_sink.* im Haupt-PipeWire) – obwohl ausgeblendet
+    legacy_output: bool = False
+    legacy_tooltip: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +131,8 @@ class WindowModel:
     hide_ids: tuple[str, ...] = ()
     hide_patterns: tuple[str, ...] = ()
     events: tuple[str, ...] = ()
+    #: S2-17: Standardausgang ist ein ausgeblendetes Ziel / ein Ausgang der alten Einrichtung
+    default_note: str | None = None
     #: S2-16: Aus-/Einblenden ausstehend → orange Leiste mit „Jetzt anwenden“ (None = nichts aussteht)
     pending_apply: str | None = None
     #: True = Knopf „Jetzt anwenden (Ton setzt kurz aus)“ (apply --force), False = „Suchdienst neu starten“
@@ -378,6 +384,9 @@ def build_window(state: TrayState, busy_outputs: Sequence[str] = (), wait: str |
     rows = [_enrich(state, t, r, bus_known) for t, r in zip(targets, rows, strict=True)]
     rows.sort(key=lambda r: not r.shown)  # angezeigte (★) zuerst, ausgeblendete ans Ende (stabil)
     hints = _general_hints(state)
+    note = default_note(state)
+    if note:
+        hints = [Check("warn", note), *hints]
     service, service_level = _service(state)
     return WindowModel(
         summary=_summary(targets),
@@ -402,6 +411,7 @@ def build_window(state: TrayState, busy_outputs: Sequence[str] = (), wait: str |
         events=state.events,
         pending_apply=pending_text(state, busy_outputs, wait),
         pending_force=wait == "busy",
+        default_note=default_note(state),
     )
 
 
@@ -417,6 +427,28 @@ def with_pending(model: WindowModel, pending: Mapping[str, bool], *, all_rows: b
     return replace(model, rows=rows)
 
 
+# ---------------------------------------------------------------- S2-17: alte Einrichtung ehrlich zeigen
+
+LEGACY_TIP = (
+    "Dieser Ausgang kommt aus der alten Einrichtung (raop-discover im Haupt-PipeWire), nicht aus "
+    "pipewire-airplay-gui. Er verschwindet nach einem Neustart des Rechners."
+)
+
+
+def default_note(state: TrayState) -> str | None:
+    """Hinweis, wenn der Standardausgang ein ausgeblendetes Ziel bzw. ein Ausgang der alten Einrichtung ist."""
+    d = state.default_sink
+    if d is None or not d.airplay:
+        return None
+    if is_legacy_sink(d) and (d.hidden or d.target_id is None):
+        return _(
+            "Standardausgang: {name} (alte Einrichtung, verschwindet nach Neustart des Rechners)"
+        ).format(name=clean_text(d.display, 50))
+    if d.hidden:
+        return _("Standardausgang: {name} (ausgeblendet)").format(name=clean_text(d.display, 50))
+    return None
+
+
 # ---------------------------------------------------------------- Mockup-Felder (S2-10 v2)
 
 
@@ -426,7 +458,10 @@ def _enrich(state: TrayState, t: Target, r: TargetRow, bus_known: bool = False) 
     was = next(iter(a.rejected), None) if a.state == AddressState.REPAIRED else None
     port = f":{t.port}" if a.used and t.port else ""
     apps = ", ".join(dict.fromkeys(clean_text(p.app_name, 30) for p in t.programs))
-    if t.hidden:
+    legacy = t.hidden and any(is_legacy_sink(s) for s in sinks)
+    if legacy:
+        dot, line = "hidden", _("verborgen · alte Einrichtung")
+    elif t.hidden:
         dot, line = "hidden", _("verborgen")
     else:
         dot = {
@@ -449,6 +484,8 @@ def _enrich(state: TrayState, t: Target, r: TargetRow, bus_known: bool = False) 
         playing=t.label == Label.STREAMING,
         steps=steps,
         verdict=verdict,
+        legacy_output=legacy,
+        legacy_tooltip=LEGACY_TIP if legacy else "",
     )
 
 
@@ -626,6 +663,7 @@ class PopupModel:
     problems: tuple[str, ...]
     pending_apply: str | None = None  # S2-16, wie im Fenster
     pending_force: bool = True
+    default_note: str | None = None  # S2-17
 
 
 def build_popup(
@@ -634,7 +672,7 @@ def build_popup(
     busy_outputs: Sequence[str] = (),
     wait: str | None = None,
 ) -> PopupModel:
-    from pwairplay.monitor.tray import IconState, now_playing, output_entries
+    from pwairplay.monitor.tray import IconState, now_playing, output_entries, spare_paused_player
 
     m = menu or build_menu(state)
     report = state.report
@@ -643,6 +681,7 @@ def build_popup(
     np = now_playing(state)
     player = np.player if np is not None else None
     target = clean_text(np.sink.display, 50) if np is not None and np.sink is not None else ""
+    no_output = False
     if m.icon == IconState.ERROR:
         kind, label = "bad", (m.problems[0] if m.problems else _("Fehler"))
     elif m.icon == IconState.WARNING:
@@ -653,13 +692,32 @@ def build_popup(
         and np.stream.running
         and np.sink is not None
         and np.sink.airplay
+        and not (player is not None and player.status == "Paused")  # Paused hat Vorrang (Stream noch offen)
     ):
         kind, label = "live", _("streamt")
-    elif np is not None and np.stream is not None and np.stream.running and np.sink is not None:
+    elif (
+        np is not None
+        and np.stream is not None
+        and np.stream.running
+        and np.sink is not None
+        and not np.sink.airplay
+        and not (player is not None and player.status == "Paused")
+    ):
         kind, label = "local", _("lokal")  # Ton läuft, aber auf einem lokalen Ausgang (z. B. nach Trennen)
         target = _local_name(np.sink)
+    elif np is not None and player is not None and player.playing:
+        # Player spielt, aber ohne (laufenden) Stream an AirPlay: ehrlich, mit Pause-Knopf
+        kind, label = "local", _("spielt (nicht über AirPlay)")
+        target = _local_name(np.sink) if np.sink is not None and not np.sink.airplay else ""
     elif np is not None and player is not None and player.status == "Paused":
-        kind, label = "pause", _("Pause · verbunden")
+        # „verbunden“ nur, wenn der Stream wirklich an einem AirPlay-Ausgang hängt (S2-17, Julian).
+        connected = np.stream is not None and np.sink is not None and np.sink.airplay
+        kind, label = "pause", (_("Pause · verbunden") if connected else _("Pause"))
+        if np.sink is not None and not np.sink.airplay:
+            target = _local_name(np.sink)
+        elif np.sink is None:
+            target = ""
+            no_output = True
     else:
         kind, label = "off", _("nichts aktiv")
         np = None if np is None or np.stream is None or not np.stream.running else np
@@ -674,11 +732,24 @@ def build_popup(
             clean_text(player.title, 60) if player is not None and player.title else clean_text(app_name, 40)
         )
         app = clean_text(app_name or "?", 40)
+    spare = spare_paused_player(state, np)
+    if spare is not None and kind in ("local", "off"):  # pausierter Player bleibt per ▶ erreichbar
+        who = clean_text(spare.title or spare.process or "?", 40)
+        app = (app + " · " if app else "") + _("▶ pausiert: {who}").format(who=who)
+    np_target = ("→ " + target) if target else ""
+    if no_output:
+        np_target = _("kein AirPlay-Ausgang verbunden")
     items: list[PopupItem] = []
     for e in output_entries(state):
         sink = state.sink_by_name(e.key)
         t = targets.get(str(sink.target_id)) if sink is not None and sink.target_id else None
-        if e.airplay and t is not None:
+        if e.key.startswith("target:"):
+            sub, chip_kind, chip = _("kein Ausgang angelegt"), "idle", _("kein Ausgang")
+        elif e.airplay and t is not None and t.hidden:
+            legacy = sink is not None and is_legacy_sink(sink)
+            sub = t.address.used or "–"
+            chip_kind, chip = "warn", (_("alte Einrichtung") if legacy else text(LABEL_TEXTS, "hidden"))
+        elif e.airplay and t is not None:
             sub = t.address.used or "–"
             if t.address.state == AddressState.REPAIRED:
                 sub += " · " + _("repariert")
@@ -696,7 +767,7 @@ def build_popup(
                 chip_kind=chip_kind,
                 active=e.active,
                 sensitive=e.sensitive,
-                star=e.airplay and t is not None,
+                star=e.airplay and t is not None and not t.hidden or e.key.startswith("target:"),
                 airplay=e.airplay,
             )
         )
@@ -704,7 +775,7 @@ def build_popup(
         subtitle=_("{n} Ziele · AirPlay 1").format(n=n_targets),
         np_kind=kind,
         np_label=label,
-        np_target=("→ " + target) if target else "",
+        np_target=np_target,
         np_title=title,
         np_app=app,
         play_label=m.play_label,
@@ -717,6 +788,7 @@ def build_popup(
         problems=m.problems,
         pending_apply=pending_text(state, busy_outputs, wait),
         pending_force=wait == "busy",
+        default_note=default_note(state),
     )
 
 

@@ -88,3 +88,39 @@ statischer Test und Grant-Tests in `tests/test_no_audio_restart.py`. Details: AD
   /…/pipewire-airplay-gui/level-<n>-<pid>.raw`); `pacat`, `parecord`, `pw-cat`, `pw-record`, `pw-midirecord`
   sind ganz gesperrt. Umgehungsfälle (`-dalsa_input…`, `--dev=`, `pacat --rec/-rv`, `pw-cat --rec`,
   `--file-format=wav ~/.bashrc`, `..` im Pfad) sind Tests in `tests/test_no_audio_restart.py`.
+
+## Nachtrag S2-17b (2026-12-06): Ausgänge der alten Einrichtung zu ausgeblendeten Zielen
+**Kontext (Julian live):** Onkyo direkt und Sony direkt waren ausgeblendet; das alte raop-discover im Haupt-PipeWire
+(Modul-Leiche bis zum Rechnerstart) legte `raop_sink.Onkyo-…173.5000` und `raop_sink.sony-wohnzimmer…` wieder an,
+Onkyo direkt war sogar Standardausgang.
+
+**Entscheidung:** Jedes `apply` (auch `hide`) entfernt Ausgänge der alten Einrichtung, die laut Statusbericht zu
+**ausgeblendeten** Zielen gehören (Besitzer `legacy-main`; Zuordnung wie `legacy_served`: Modul-args `raop.name`,
+sonst Rechner + Port aus dem Node-Namen). Eigener, enger Grant **`LegacyNodeDestroyGrant`** statt `RaopUnloadGrant`
+(der bleibt uninstall vorbehalten und kann Module/pulse): genau eine Node-ID, Name `raop_sink.*`, nur `pw-cli
+destroy|d`, erzeugt nur in `services/hide_now.py` (statischer Test). Vorher frisch gelesen (Name, Audio/Sink, Client =
+Haupt-Daemon), danach Serial-Nachkontrolle wie bei eigenen Ausgängen (Restrisiko ID-Wiederverwendung wie oben).
+War der Ausgang Standard: vorher `wpctl set-default` auf den **lokalen Ausgang** (`uninstall.local_output`, Laptop)
+– **Entscheidung Julian 06.12.**: nicht „derselbe Lautsprecher über Music Assistant“ (ein Lautsprecher, der
+plötzlich Standard wird, kann unerwartet in der WG laut werden). Die geplante Umstellung zeigen Probelauf, Text und
+JSON (`default_planned`, „würde Standardausgang umstellen: … → Built-in Audio …“). Busy wie bei eigenen Ausgängen (nur hörbarer Ton, `services/busy.py`). Der alte Zusatzdienst
+(`legacy-service`) wird hier nicht angefasst (das macht install/uninstall).
+**Folge:** Die Leiche kann die Ausgänge bei der nächsten mDNS-Meldung erneut anlegen; das nächste `apply` entfernt sie
+wieder. Endgültig weg erst nach dem Rechnerstart (Config ist entfernt).
+
+**Nach Review (Julian 06.12.):**
+- **Bei jedem `apply --yes`**, ausdrücklich auch bei „Neu einlesen“ im Tray (das ruft `apply --yes`), werden alte
+  Ausgänge ausgeblendeter Ziele entfernt. Abwägung: Die Modul-Leiche legt sie bei jeder mDNS-Meldung neu an; ohne
+  regelmäßiges Entfernen tauchen ausgeblendete Lautsprecher wieder im Sound-Menü auf und können Standard werden
+  (Live-Befund). Risiko je Lauf: ein `pw-cli destroy` auf eine frisch geprüfte ID im Haupt-PipeWire (Restrisiko
+  ID-Wiederverwendung wie oben, Serial-Nachkontrolle); kein Neustart, Ton/Mikro der Apps unberührt; hörbarer Ton
+  darauf → belegt (ohne `--force` nichts entfernt). Julian hat das bewusst so entschieden.
+- **Standard nachweislich umgestellt (je Ausgang):** Nach `wpctl set-default <id>` wird bis zu 2 s neu gelesen, bis
+  `default.audio.sink` den lokalen Ausgang zeigt (Name gleich, Serial unverändert). Erst dann wird dieser alte
+  Ausgang zerstört; sonst bleibt er (Warnung „… nicht entfernt“). `default_moved` ist eine Liste je Ausgang und
+  enthält nur nachweisliche Umstellungen. **Restrisiko wpctl-ID-Rennen:** `wpctl set-default` nimmt eine Objekt-ID;
+  würde die ID des lokalen Ausgangs zwischen Lesen und Aufruf neu vergeben, zeigte die Nachkontrolle einen anderen
+  Standard → kein Zerstören, Warnung; der falsche Standard bliebe dann bis zur Korrektur von Hand gesetzt.
+- **Pegel bei exotischen Namen:** Die Aufnahme-Positivliste erlaubt nur Gerätenamen aus `[A-Za-z0-9._:@+-]`. Alte
+  Ausgänge mit anderen Zeichen (Leerzeichen, Umlaute, IPv6 mit `%`) sind nicht messbar und gelten als belegt
+  (`reason = "unmeasured"`); dann hilft `--force`.

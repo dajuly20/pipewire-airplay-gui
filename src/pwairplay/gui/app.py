@@ -277,6 +277,8 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
                 self._error = _("Anzeigen/Ausblenden fehlgeschlagen: {detail}").format(detail=exc)
             else:
                 outcome = visibility_outcome(o.result())
+                if outcome.note:
+                    mon.log_event(_("standard"), outcome.note)
                 self._busy_outputs, self._wait = outcome.busy_outputs, outcome.wait
                 # Wartet es wegen laufendem Ton, zeigt die orange Leiste das (mit „Jetzt anwenden“), kein Fehler;
                 # „nicht entfernt“ (Grund restart) steht als Hinweis da und die Leiste bietet „Suchdienst neu starten“.
@@ -333,6 +335,8 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
                 self._error = _("Anwenden fehlgeschlagen: {detail}").format(detail=exc)
             else:
                 res = o.result()
+                if res.note:
+                    mon.log_event(_("standard"), res.note)
                 if res.ok:
                     self._error, self._busy_outputs, self._wait = None, (), None
                 elif res.busy_outputs:  # Neustart war belegt → jetzt „Jetzt anwenden (Ton setzt kurz aus)“

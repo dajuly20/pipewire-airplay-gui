@@ -28,14 +28,14 @@ from support.fixture_ctx import FIXTURES, fixture_ctx
 CGROUP = "0::/user.slice/user-1000.slice/user@1000.service/session.slice/" + DISCOVER_UNIT + "\n"
 
 
-def base_dump(*, main_discover: bool) -> list[dict[str, Any]]:
-    """Fixture ohne alte raop-sink-Ausgänge; mit/ohne raop-discover im Haupt-PipeWire (Altlast-Modul)."""
+def base_dump(*, main_discover: bool, keep: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
+    """Fixture ohne alte raop-sink-Ausgänge (außer ``keep``); mit/ohne raop-discover im Haupt-PipeWire."""
     out = []
     for o in json.loads((FIXTURES / "pw-dump.json").read_text(encoding="utf-8")):
         info = o.get("info") or {}
         props = info.get("props") or {} if isinstance(info, dict) else {}
         name = info.get("name") if isinstance(info, dict) else None
-        if str(props.get("node.name", "")).startswith("raop_sink."):
+        if str(props.get("node.name", "")).startswith("raop_sink.") and props.get("node.name") not in keep:
             continue
         if name == "libpipewire-module-raop-sink":
             continue
@@ -68,6 +68,10 @@ class Sim:
     streams: dict[str, list[tuple[str, bool, float]]] = field(default_factory=dict)
     node_ids: dict[str, int] = field(default_factory=dict)
     destroyed: list[int] = field(default_factory=list)
+    #: S2-17b: alte raop_sink-Ausgänge des Haupt-Daemons, die im pw-dump bleiben; Standard-Ausgang (node.name)
+    legacy: set[str] = field(default_factory=set)
+    default: str | None = None
+    default_stuck: bool = False
 
     def __post_init__(self) -> None:
         r = self.ctx.runner
@@ -108,7 +112,12 @@ class Sim:
         return p.state_dir / "discover.conf"
 
     def dump(self) -> str:
-        objs = base_dump(main_discover=self.main_discover)
+        objs = base_dump(main_discover=self.main_discover, keep=frozenset(self.legacy))
+        if self.default is not None:
+            for o in objs:
+                for m in o.get("metadata") or []:
+                    if m.get("key") in ("default.audio.sink", "default.configured.audio.sink"):
+                        m["value"] = {"name": self.default}
         if self.active and not self.failed:
             objs.append(
                 {
@@ -171,6 +180,14 @@ class Sim:
                 )
         return json.dumps(objs)
 
+    def legacy_ids(self) -> dict[int, str]:
+        out: dict[int, str] = {}
+        for o in json.loads((FIXTURES / "pw-dump.json").read_text(encoding="utf-8")):
+            props = ((o.get("info") or {}).get("props") or {}) if isinstance(o.get("info"), dict) else {}
+            if props.get("node.name") in self.legacy:
+                out[int(o["id"])] = str(props["node.name"])
+        return out
+
     def node_id(self, name: str) -> int:
         return self.node_ids.setdefault(name, 901 + len(self.node_ids))
 
@@ -184,9 +201,23 @@ class Sim:
         def ok(out: str = "", rc: int = 0, err: str = "") -> CommandResult:
             return CommandResult(key, rc, out, err)
 
+        if key[:2] == ("wpctl", "set-default"):
+            nid = int(key[2])
+            if self.default_stuck:  # simuliert: WirePlumber übernimmt die Umstellung nicht
+                return ok()
+            names = {
+                int(o["id"]): str(((o.get("info") or {}).get("props") or {}).get("node.name"))
+                for o in json.loads(self.dump())
+                if o.get("type") == "PipeWire:Interface:Node"
+            }
+            self.default = names.get(nid, str(nid))
+            return ok()
         if key[:2] == ("pw-cli", "destroy"):
             nid = int(key[2])
             self.destroyed.append(nid)
+            gone = self.legacy_ids().get(nid)
+            if gone is not None:
+                self.legacy.discard(gone)
             self.nodes = [n for n in self.nodes if self.node_ids.get(n) != nid]
             return ok()
         if key[0] == "timeout" and "parec" in key:

@@ -393,28 +393,53 @@ def local_sink(state: TrayState) -> SinkInfo | None:
 
 
 def now_playing(state: TrayState) -> NowPlaying | None:
-    """Was läuft gerade? Laufende Streams vor pausierten, AirPlay vor lokal, Standardausgang vor anderen.
+    """Was läuft gerade? Streng aus Sink-/Stream-Zustand (S2-17), MPRIS nur für Titel und Steuerung:
 
-    Ohne Stream, aber mit genau einem MPRIS-Player (spielend/pausiert): der Player allein (Chrome schließt den
-    Stream ein paar Sekunden nach Pause).
+    1. ein laufender Stream auf einem AirPlay-Ausgang (Standardausgang zuerst) → streamt;
+    2. sonst genau ein MPRIS-Player, der spielt oder pausiert (Chrome schließt den Stream nach Pause) →
+       Pause bzw. lokal, mit seinem eigenen Stream, falls einer zugeordnet ist;
+    3. sonst ein laufender Stream auf einem lokalen Ausgang → lokal (z. B. Claude-App auf dem Laptop);
+    4. sonst nichts.
     """
-    cands = [s for s in state.streams if s.sink_id is not None]
+    running = [s for s in state.streams if s.sink_id is not None and s.running]
 
-    def rank(s: StreamInfo) -> tuple[int, int, int, int]:
+    def on_airplay(s: StreamInfo) -> bool:
         sink = state.sink(s.sink_id)
-        return (
-            0 if s.running else 1,
-            0 if sink is not None and sink.airplay else 1,
-            0 if sink is not None and sink.is_default else 1,
-            s.node_id,
-        )
+        return sink is not None and sink.airplay
 
-    if cands:
-        best = min(cands, key=rank)
+    def rank(s: StreamInfo) -> tuple[int, int]:
+        sink = state.sink(s.sink_id)
+        return (0 if sink is not None and sink.is_default else 1, s.node_id)
+
+    live = sorted((s for s in running if on_airplay(s)), key=rank)
+    if live:
+        best = live[0]
         return NowPlaying(best, state.sink(best.sink_id), stream_player(state, best))
     active = [p for p in state.players if p.status in ("Playing", "Paused")]
-    if len(active) == 1:
-        return NowPlaying(None, state.default_sink, active[0])
+    single = active[0] if len(active) == 1 else None
+    own = (
+        next((s for s in state.streams if s.sink_id is not None and stream_player(state, s) == single), None)
+        if single is not None
+        else None
+    )
+    own_sink = state.sink(own.sink_id) if own is not None else None
+    # Player mit eigenem Stream an AirPlay (z. B. pausiert, Stream noch offen) oder Player, der spielt.
+    if single is not None and ((own_sink is not None and own_sink.airplay) or single.playing):
+        return NowPlaying(own, own_sink, single)
+    if running:  # laufender lokaler Stream vor einem pausierten Player ohne Stream (Review S2-17)
+        best = sorted(running, key=rank)[0]
+        return NowPlaying(best, state.sink(best.sink_id), stream_player(state, best))
+    if single is not None:
+        return NowPlaying(own, own_sink, single)
+    return None
+
+
+def spare_paused_player(state: TrayState, np: NowPlaying | None) -> MprisPlayer | None:
+    """Ein einzelner pausierter Player, der nicht „Jetzt läuft“ ist (z. B. Karte „lokal“): bleibt per ▶
+    erreichbar."""
+    paused = [p for p in state.players if p.status == "Paused"]
+    if len(paused) == 1 and (np is None or np.player is None or np.player != paused[0]):
+        return paused[0]
     return None
 
 
@@ -515,6 +540,11 @@ def _sink_label(state: TrayState, sink: SinkInfo | None) -> str:
     return _local_label(sink) if not sink.airplay else clean_text(sink.display)
 
 
+def is_legacy_sink(sink: SinkInfo) -> bool:
+    """Ausgang der alten Einrichtung (raop-discover im Haupt-PipeWire bzw. Zusatzdienst): ``raop_sink.*``."""
+    return sink.name.startswith("raop_sink.")
+
+
 def output_entries(state: TrayState) -> tuple[OutputEntry, ...]:
     """Auswahl „Ausgang“: alle AirPlay-Ziele (eigene airplay.* und alte raop_sink.*), dann der lokale Ausgang."""
     entries: list[OutputEntry] = []
@@ -522,9 +552,17 @@ def output_entries(state: TrayState) -> tuple[OutputEntry, ...]:
     report = state.report
     if report is not None:
         for t in report.targets:
-            if t.hidden:
-                continue
             sinks = [s for s in state.sinks if s.target_id == t.id]
+            if t.hidden:
+                default = next((s for s in sinks if s.is_default), None)
+                if (
+                    default is not None
+                ):  # ausgeblendet, aber Standardausgang (alte Einrichtung): ehrlich zeigen
+                    seen.add(default.node_id)
+                    why = _("alte Einrichtung") if is_legacy_sink(default) else _("ausgeblendet")
+                    label = _("{name} – {why}").format(name=clean_text(t.name), why=why)
+                    entries.append(OutputEntry(default.name, label, ICON_SPEAKER, True, True, True))
+                continue
             for s in sinks:
                 seen.add(s.node_id)
             name = clean_text(t.name)
@@ -572,15 +610,15 @@ def _header(state: TrayState, np: NowPlaying | None) -> str:
     paused = (player is not None and player.status == "Paused") or (
         np.stream is not None and not np.stream.running
     )
-    if title:
-        fmt = (
-            _("Pausiert: {title} ({app}) → {target}")
-            if paused
-            else _("Jetzt läuft: {title} ({app}) → {target}")
+    head = (
+        (_("Pausiert: {title} ({app})") if paused else _("Jetzt läuft: {title} ({app})")).format(
+            title=title, app=app
         )
-        return fmt.format(title=title, app=app, target=target)
-    fmt = _("Pausiert: {app} → {target}") if paused else _("Jetzt läuft: {app} → {target}")
-    return fmt.format(app=app, target=target)
+        if title
+        else (_("Pausiert: {app}") if paused else _("Jetzt läuft: {app}")).format(app=app)
+    )
+    # Ohne Stream (Player pausiert, Stream schon geschlossen) gibt es kein Ziel – kein „→ ?“.
+    return head + (f" → {target}" if np.sink is not None else "")
 
 
 def _problems(state: TrayState) -> tuple[str, ...]:
@@ -606,6 +644,8 @@ def build_menu(state: TrayState) -> MenuModel:
     np = now_playing(state)
     icon = icon_state(state)
     player = np.player if np is not None else None
+    if player is None:
+        player = spare_paused_player(state, np)  # ▶ für den pausierten Player bleibt erreichbar
     if player is not None:
         playing = player.playing
         play_label = _("Pause") if playing else _("Abspielen")
@@ -647,6 +687,18 @@ def build_menu(state: TrayState) -> MenuModel:
 # ---------------------------------------------------------------- Ergebnis von airplayctl hide/show --json
 
 
+def default_moved_text(applied: object) -> str | None:
+    """``apply.default_moved`` ({from, to}): Backend hat den Standard auf den Laptop umgestellt (Julian)."""
+    moved = applied.get("default_moved") if isinstance(applied, dict) else None
+    if isinstance(moved, list):  # mehrere Umstellungen: die letzte zählt
+        moved = next((m for m in reversed(moved) if isinstance(m, dict) and m.get("to")), None)
+    if not isinstance(moved, dict) or not moved.get("to"):
+        return None
+    return _("Standardausgang auf Laptop umgestellt (vorher {old}).").format(
+        old=clean_text(str(moved.get("from") or "?"), 60)
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class VisibilityOutcome:
     """Auswertung von ``airplayctl hide|show … --yes --json`` für das Fenster (nie über Textstellen).
@@ -664,6 +716,8 @@ class VisibilityOutcome:
     #: S2-16: warum es wartet: "busy" (hörbarer Ton, nicht angewendet) | "restart" (Neustart des Suchdienstes
     #: nötig, z. B. Entfernen fehlgeschlagen) | None (nichts wartet)
     wait: str | None = None
+    #: Backend hat den Standardausgang umgestellt (``apply.default_moved``) → Hinweis/Ereignis
+    note: str | None = None
 
 
 def output_names(raw: object) -> tuple[str, ...]:
@@ -697,6 +751,7 @@ class ApplyNowResult:
     error: str | None = None
     busy_outputs: tuple[str, ...] = ()  # belegt (nur ohne --force möglich)
     not_removed: tuple[str, ...] = ()
+    note: str | None = None  # Standardausgang umgestellt (``apply.default_moved``)
 
 
 def _error_text(err: object) -> str | None:
@@ -721,7 +776,13 @@ def apply_force_outcome(res: CommandResult) -> ApplyNowResult:
         ok = bool(data.get("ok", res.returncode == 0)) and not err and not not_removed
         if not_removed and not err:
             err = _("Nicht entfernt: {list}").format(list="; ".join(not_removed))
-        return ApplyNowResult(ok, None if ok else (err or f"Exit {res.returncode}"), outs, not_removed)
+        return ApplyNowResult(
+            ok,
+            None if ok else (err or f"Exit {res.returncode}"),
+            outs,
+            not_removed,
+            default_moved_text(applied),
+        )
     if res.ok:
         return ApplyNowResult(True)
     tail = " / ".join((res.stderr or res.stdout).strip().splitlines()[-3:]) or f"Exit {res.returncode}"
@@ -783,7 +844,7 @@ def visibility_outcome(res: CommandResult) -> VisibilityOutcome:
         return VisibilityOutcome(
             False, written, False, _("Anzeigen/Ausblenden fehlgeschlagen: {detail}").format(detail=detail)
         )
-    return VisibilityOutcome(True, written, False, None)
+    return VisibilityOutcome(True, written, False, None, note=default_moved_text(applied))
 
 
 # ---------------------------------------------------------------- pavucontrol

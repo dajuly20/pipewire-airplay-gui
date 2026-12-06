@@ -210,6 +210,7 @@ class TargetRowWidget(Gtk.Box):  # type: ignore[misc]
             self.name.set_text(row.name)
             self.name.set_tooltip_text(f"{row.name} · {row.route}")
             self.state.set_text(row.state_line or row.label_text)
+            self.state.set_tooltip_text(row.legacy_tooltip or None)
             self.addr.set_text(row.addr)
             self.repaired.set_text(_("repariert · statt {was}").format(was=row.was) if row.was else "")
             self.repaired.set_visible(bool(row.was))

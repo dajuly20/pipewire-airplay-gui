@@ -1001,3 +1001,14 @@ def test_hide_does_not_restart_discover_service() -> None:
     """Statisch: services/hide_now.py ruft kein systemctl auf (Ausblenden ohne Neustart)."""
     text = (PKG / "services" / "hide_now.py").read_text(encoding="utf-8")
     assert '"systemctl"' not in text and "restart" not in text.replace("Neustart", "")
+
+
+def test_legacy_node_grant_created_only_in_hide_now() -> None:
+    """S2-17b: LegacyNodeDestroyGrant (alter raop_sink.* zu ausgeblendetem Ziel) nur in services/hide_now.py."""
+    found = []
+    for p in sorted(PKG.rglob("*.py")):
+        if p in (COMMAND, PKG / "services" / "hide_now.py"):
+            continue
+        if re.search(r"\bLegacyNodeDestroyGrant\s*\(", p.read_text(encoding="utf-8")):
+            found.append(rel(p))
+    assert found == []

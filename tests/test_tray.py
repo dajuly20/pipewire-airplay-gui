@@ -154,7 +154,7 @@ def test_paused_player_without_stream_shows_play(tmp_path: Path) -> None:
     )
     m = T.build_menu(st)
     assert m.play_label == "Abspielen" and m.play_icon == "media-playback-start-symbolic" and m.play_sensitive
-    assert m.header == "Pausiert: Lied (chrome) → Onkyo"
+    assert m.header == "Pausiert: Lied (chrome)"  # Stream schon zu: kein Ziel
 
 
 def test_service_down_and_pipewire_error_icons(tmp_path: Path) -> None:

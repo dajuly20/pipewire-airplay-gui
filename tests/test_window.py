@@ -648,3 +648,190 @@ def test_gtk_pending_banner(tmp_path: Path) -> None:
     panel.update(replace(pm, pending_apply=None))
     assert not panel.pending.get_visible()
     win.destroy()
+
+
+# ---------------------------------------------------------------- S2-17: Live-Zustand 06.12. 01:37 (Julian)
+
+LEGACY_PI4 = "raop_sink.pi4remoteAudioSink.local.fe80::2483:29ca:123c:88e4.7000"
+
+
+def _s217_state(tmp: Path, *, claude_state: str = "running") -> T.TrayState:
+    """Alle AirPlay-Ausgänge SUSPENDED, einziger Stream „Claude – Playback“ auf dem Laptop, Chrome-MPRIS Paused
+    ohne Stream, Standard = alter raop_sink.* des Haupt-PipeWire, dessen Ziel ausgeblendet ist."""
+    import json
+
+    from pwairplay.control import mpris
+    from pwairplay.services.discover import show_argv
+    from support.fixture_ctx import FIXTURES, fixture_ctx
+    from test_tray import CHROME_BUS, streaming_dump
+
+    objs = json.loads(streaming_dump(tmp, default=LEGACY_PI4).read_text(encoding="utf-8"))
+    out = []
+    for o in objs:
+        info = o.get("info")
+        if o.get("id") in (501, 502):
+            continue
+        is_link = o.get("type") == "PipeWire:Interface:Link" and isinstance(info, dict)
+        if is_link and info.get("output-node-id") in (501, 502):
+            continue
+        if o.get("type") == "PipeWire:Interface:Node" and info["props"].get("media.class") == "Audio/Sink":
+            info["state"] = "suspended"
+        out.append(o)
+    out.append(
+        {
+            "id": 700,
+            "type": "PipeWire:Interface:Node",
+            "info": {
+                "state": claude_state,
+                "props": {
+                    "node.name": "Claude",
+                    "media.class": "Stream/Output/Audio",
+                    "application.name": "Claude",
+                    "media.name": "Playback",
+                    "object.serial": 7000,
+                    "application.process.id": 4242,
+                },
+            },
+        }
+    )
+    out.append(
+        {"id": 701, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 700, "input-node-id": 89}}
+    )
+    path = tmp / "s217.json"
+    path.write_text(json.dumps(out), encoding="utf-8")
+    ctx = fixture_ctx(pw_dump=path)
+    r: Any = ctx.runner
+    r.add(mpris.LIST_ARGV, (FIXTURES / "busctl-mpris.txt").read_text(encoding="utf-8"))
+    paused = (
+        '{"type":"s","data":"Paused"}\n{"type":"a{sv}","data":{"xesam:title":{"type":"s","data":"Lied"}}}\n'
+    )
+    r.add(mpris.properties_argv(CHROME_BUS), paused)
+    r.add(show_argv(), "LoadState=loaded\nActiveState=active\n")
+    st = refreshed(ctx).state
+    assert st.report is not None
+    kueche = next(t for t in st.report.targets if str(t.id) == "kueche")
+    hid = replace(kueche, hidden=True, label=T.Label.HIDDEN)
+    rep = replace(st.report, targets=tuple(hid if t.id == kueche.id else t for t in st.report.targets))
+    sinks = tuple(replace(s, hidden=True) if s.target_id == kueche.id else s for s in st.sinks)
+    return replace(st, report=rep, sinks=sinks)
+
+
+def test_s217_local_stream_wins_paused_player_stays_reachable(tmp_path: Path) -> None:
+    from pwairplay.monitor.window import build_popup
+    from test_tray import CHROME_BUS
+
+    st = _s217_state(tmp_path)
+    m = T.build_menu(st)
+    pm = build_popup(st, m)
+    # laufender lokaler Stream (Claude) vor pausiertem Player ohne Stream; ▶ für Chrome bleibt erreichbar
+    assert pm.np_kind == "local" and pm.np_target == "→ Laptop (lokal)" and pm.np_title == "Claude"
+    assert "▶ pausiert: Lied" in pm.np_app
+    assert pm.play_bus == CHROME_BUS and not pm.play_pause_icon and m.play_label == "Abspielen"
+    assert not pm.disconnect_sensitive
+    # ohne den lokalen Stream: Karte „PAUSE“ ohne „verbunden“
+    (tmp_path / "p").mkdir()
+    only = build_popup(_s217_state(tmp_path / "p", claude_state="idle"))
+    assert only.np_kind == "pause" and only.np_label == "Pause"
+    assert only.np_target == "kein AirPlay-Ausgang verbunden" and only.np_title == "Lied"
+    assert only.play_bus == CHROME_BUS
+    assert all(i.chip_kind != "live" for i in pm.items)
+    wm = build_window(st)
+    assert all(r.dot != "live" and not r.has_stream for r in wm.rows)
+    assert "streamt" not in m.header and m.icon != T.IconState.STREAMING
+    # Ziele ohne Ausgang sind keine „alten Ausgänge“
+    no_out = [i for i in pm.items if i.key.startswith("target:")]
+    assert no_out and all(i.chip == "kein Ausgang" for i in no_out)
+
+
+def test_s217_local_claude_without_player_and_nothing(tmp_path: Path) -> None:
+    from pwairplay.monitor.window import build_popup
+
+    st = _s217_state(tmp_path)
+    local = build_popup(replace(st, players=()))
+    assert local.np_kind == "local" and local.np_target == "→ Laptop (lokal)" and local.play_bus is None
+    (tmp_path / "q").mkdir()
+    quiet = _s217_state(tmp_path / "q", claude_state="idle")
+    off = build_popup(replace(quiet, players=()))
+    assert off.np_kind == "off" and off.np_label == "nichts aktiv" and off.play_bus is None
+
+
+def test_s217_hidden_target_with_legacy_default_is_honest(tmp_path: Path) -> None:
+    from pwairplay.monitor.window import build_popup
+
+    st = _s217_state(tmp_path)
+    wm = build_window(st)
+    row = next(r for r in wm.rows if r.id == "kueche")
+    assert row.legacy_output and "alte Einrichtung" in row.state_line
+    assert "Neustart des Rechners" in row.legacy_tooltip
+    assert wm.default_note is not None and "alte Einrichtung" in wm.default_note
+    pm = build_popup(st)
+    active = [i for i in pm.items if i.active]
+    assert len(active) == 1 and active[0].chip == "alte Einrichtung" and "Neustart" in pm.default_note  # type: ignore[operator]
+
+
+def test_s217_gtk_shows_legacy_and_greys_buttons(tmp_path: Path) -> None:
+    pytest.importorskip("gi")
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        pytest.skip("kein Display")
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+
+    if not Gtk.init_check([])[0]:
+        pytest.skip("GTK lässt sich nicht starten")
+    from pwairplay.gui.popup import PopupPanel
+    from pwairplay.gui.window import MainWindow
+    from pwairplay.monitor.window import build_popup
+
+    st = _s217_state(tmp_path)
+    acts = _Actions()
+    win = MainWindow(None, acts, no_tray=False)  # type: ignore[arg-type]
+    win.update(build_window(st))
+    row = win.rows["kueche"]
+    assert "alte Einrichtung" in row.state.get_text() and "Neustart" in (row.state.get_tooltip_text() or "")
+    assert all(not w.play.get_visible() for w in win.rows.values())  # nichts streamt: keine toten Knöpfe
+    panel = PopupPanel(acts)  # type: ignore[arg-type]
+    panel.update(build_popup(replace(st, players=())))
+    assert not panel.play.get_sensitive() and not panel.disc.get_sensitive()  # ausgegraut statt tot
+    assert "alte Einrichtung" in panel.problems.get_text()
+    panel.update(build_popup(st))  # Claude lokal, Chrome pausiert: ▶ bleibt bedienbar
+    assert panel.play.get_sensitive() and panel.np_label.get_text() == "LOKAL"
+    assert "▶ pausiert" in panel.np_app.get_text()
+    win.destroy()
+
+
+def test_s217_review_paused_beats_live_and_playing_without_stream(tmp_path: Path) -> None:
+    from pwairplay.control.mpris import MprisPlayer
+    from pwairplay.monitor.window import build_popup
+    from test_tray import CHROME_BUS
+
+    st = _state(tmp_path)  # Chrome-Stream läuft auf Onkyo (AirPlay)
+    paused = replace(st, players=(MprisPlayer(CHROME_BUS, 60246, "chrome", "Paused", "Lied"),))
+    pm = build_popup(paused)
+    m = T.build_menu(paused)
+    assert pm.np_kind == "pause" and pm.np_label == "Pause · verbunden"  # nicht „streamt“
+    assert m.header.startswith("Pausiert: Lied") and m.play_label == "Abspielen"
+    # Player spielt, aber ohne Stream: nicht „nichts aktiv“, sondern ehrlich mit Pause-Knopf
+    nostream = replace(st, streams=(), players=(MprisPlayer(CHROME_BUS, 60246, "chrome", "Playing", "Lied"),))
+    pp = build_popup(nostream)
+    assert pp.np_kind == "local" and pp.np_label == "spielt (nicht über AirPlay)"
+    assert pp.play_bus == CHROME_BUS and pp.play_pause_icon
+
+
+def test_default_moved_note() -> None:
+    import json
+
+    assert T.default_moved_text({"default_moved": {"from": "raop_sink.x", "to": "alsa_output.pci"}}) == (
+        "Standardausgang auf Laptop umgestellt (vorher raop_sink.x)."
+    )
+    assert T.default_moved_text({"default_moved": [{"from": "a", "to": "b"}]}) is not None
+    assert T.default_moved_text({}) is None
+    res = _res(
+        json.dumps({"written": True, "apply": {"ok": True, "default_moved": {"from": "o", "to": "l"}}})
+    )
+    assert T.visibility_outcome(res).note == "Standardausgang auf Laptop umgestellt (vorher o)."
+    now = T.apply_force_outcome(
+        _res(json.dumps({"ok": True, "apply": {"default_moved": {"from": "o", "to": "l"}}}))
+    )
+    assert now.ok and now.note is not None

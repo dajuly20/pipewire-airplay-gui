@@ -369,8 +369,22 @@ class OwnNodeDestroyGrant:
     node_name: str
 
 
-#: Ein Grant für ``Runner.run``: Module/Nodes bei uninstall (ADR-0006) oder ein eigener Ausgang (S2-16).
-Grant = RaopUnloadGrant | OwnNodeDestroyGrant
+@dataclass(frozen=True, slots=True)
+class LegacyNodeDestroyGrant:
+    """Erlaubnis, **genau einen** Ausgang ``raop_sink.*`` der **alten Einrichtung** im Haupt-PipeWire zu zerstören,
+    der zu einem ausgeblendeten Ziel gehört (S2-17b, ADR-0006 Nachtrag S2-17b).
+
+    Erzeugt nur ``pwairplay/services/hide_now.py`` nach frischer Prüfung: Node ``raop_sink.*``, Audio/Sink, Client =
+    Haupt-Daemon (``core.daemon``), Ziel ausgeblendet. Erlaubt nur ``pw-cli destroy|d <genau diese ID>``; keine
+    Module, kein pactl, keine eigenen oder fremden anderen Nodes."""
+
+    pw_node: int
+    node_name: str
+
+
+#: Ein Grant für ``Runner.run``: Module/Nodes bei uninstall (ADR-0006), ein eigener Ausgang (S2-16) oder ein
+#: Ausgang der alten Einrichtung zu einem ausgeblendeten Ziel (S2-17b).
+Grant = RaopUnloadGrant | OwnNodeDestroyGrant | LegacyNodeDestroyGrant
 
 
 #: Aufnahme-Programme. ``parec`` nur in genau der Form der Pegelmessung (S2-16, ``services.busy.level_argv``);
@@ -408,12 +422,13 @@ def _check_parec(args: Sequence[str]) -> str | None:
 def _granted(args: Sequence[str], prog: str, grant: Grant | None) -> bool:
     if grant is None or len(args) != 3 or not args[2].isdigit() or int(args[2]) <= 0:
         return False
-    if isinstance(grant, OwnNodeDestroyGrant):
+    if isinstance(grant, (OwnNodeDestroyGrant, LegacyNodeDestroyGrant)):
+        prefix = "airplay." if isinstance(grant, OwnNodeDestroyGrant) else "raop_sink."
         return (
             prog == "pw-cli"
             and args[1] in ("destroy", "d")
             and int(args[2]) == grant.pw_node
-            and grant.node_name.startswith("airplay.")
+            and grant.node_name.startswith(prefix)
         )
     if prog == "pw-cli" and args[1] in ("destroy", "d"):
         return int(args[2]) in grant.pw_modules or int(args[2]) in grant.pw_nodes

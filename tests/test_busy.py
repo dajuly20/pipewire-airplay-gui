@@ -224,3 +224,146 @@ def test_already_hidden_id_does_not_force_restart(tmp_path: Path) -> None:
     rc, out, _err = run(ctx, "hide", "--direct", "--yes", "--json")
     a = json.loads(out)["apply"]
     assert rc == 0 and a["deferred"] and sim.verbs() == []  # type: ignore[attr-defined]
+
+
+# ---------------------------------------------------------------- S2-17b: alte Einrichtung
+
+
+ONKYO_LEGACY = "raop_sink.Onkyo-TX-NR575E-E6C195.local.192.168.188.173.5000"
+SONY_LEGACY = "raop_sink.sony-wohnzimmer.local.192.168.188.70.1064"
+LOCAL = "alsa_output.pci-0000_00_1f.3.analog-stereo"
+
+
+def test_legacy_outputs_of_hidden_targets_are_removed(tmp_path: Path) -> None:
+    ctx, sim = started(tmp_path)
+    sim.legacy = {ONKYO_LEGACY, SONY_LEGACY}  # type: ignore[attr-defined]  # Modul-Leiche hat sie neu angelegt
+    sim.default = ONKYO_LEGACY  # type: ignore[attr-defined]
+    vis.set_hidden(ctx, [ONKYO], True)  # type: ignore[arg-type]
+    # status: legacy_outputs je Ziel
+    from pwairplay.services.apply import prepare
+    from pwairplay.state import to_json
+
+    by = {t["id"]: t for t in to_json(prepare(ctx).report)["targets"]}  # type: ignore[arg-type]
+    assert [o["node_name"] for o in by[ONKYO]["legacy_outputs"]] == [ONKYO_LEGACY]
+    assert by[ONKYO]["legacy_outputs"][0]["is_default"] is True
+    assert [o["node_name"] for o in by["sony-wohnzimmer"]["legacy_outputs"]] == [SONY_LEGACY]
+    rc, out, err = run(ctx, "hide", ONKYO, "--yes", "--json")
+    a = json.loads(out)["apply"]
+    assert rc == 0, out + err
+    assert a["legacy_removed"] == [ONKYO_LEGACY]  # sony ist nicht ausgeblendet → bleibt
+    # Julian 06.12.: Standard → lokaler Ausgang (Laptop), nicht „gleicher Lautsprecher über MA“
+    assert a["default_moved"] == [
+        {"from": ONKYO_LEGACY, "to": LOCAL, "to_name": "Built-in Audio Analoges Stereo"}
+    ]
+    assert sim.legacy == {SONY_LEGACY} and sim.default == LOCAL  # type: ignore[attr-defined]
+    sim.assert_audio_untouched()  # type: ignore[attr-defined]
+    # Leiche legt ihn wieder an → nächstes apply entfernt ihn erneut (ohne Neustart nötig)
+    sim.legacy.add(ONKYO_LEGACY)  # type: ignore[attr-defined]
+    res = apply(ctx, yes=True)  # type: ignore[arg-type]
+    assert res.legacy_removed == [ONKYO_LEGACY]
+
+
+def test_legacy_output_with_audible_sound_is_busy(tmp_path: Path) -> None:
+    ctx, sim = started(tmp_path)
+    sim.legacy = {SONY_LEGACY}  # type: ignore[attr-defined]
+    vis.set_hidden(ctx, ["sony-wohnzimmer"], True)  # type: ignore[arg-type]
+    orig = sim.dump  # type: ignore[attr-defined]
+
+    def dump() -> str:  # hörbarer Stream auf dem alten Sony-Ausgang (Node 50)
+        objs = json.loads(orig())
+        for o in objs:
+            if o.get("id") == 50:
+                o["info"]["state"] = "running"
+        objs.append(
+            {
+                "id": 3001,
+                "type": "PipeWire:Interface:Node",
+                "info": {
+                    "state": "running",
+                    "props": {"node.name": "Spotify", "media.class": "Stream/Output/Audio"},
+                    "params": {"Props": [{"channelVolumes": [1.0, 1.0], "mute": False}]},
+                },
+            }
+        )
+        objs.append(
+            {
+                "id": 3002,
+                "type": "PipeWire:Interface:Link",
+                "info": {"output-node-id": 3001, "input-node-id": 50},
+            }
+        )
+        return json.dumps(objs)
+
+    sim.dump = dump  # type: ignore[attr-defined]
+    orig_handle = sim.handle  # type: ignore[attr-defined]
+
+    def handle(key: tuple[str, ...]) -> object:
+        if key[0] == "timeout" and SONY_LEGACY + ".monitor" in key:
+            import array
+
+            Path(key[-1]).write_bytes(array.array("h", [12000, 0] * 50).tobytes())
+            from pwairplay.system.command import CommandResult
+
+            return CommandResult(key, 124, "", "")
+        return orig_handle(key)
+
+    sim.handle = handle  # type: ignore[attr-defined]
+    with pytest.raises(BusyStreaming) as ei:
+        apply(ctx, yes=True)  # type: ignore[arg-type]
+    assert [b.node_name for b in ei.value.busy_outputs] == [SONY_LEGACY]  # type: ignore[attr-defined]
+    assert sim.legacy == {SONY_LEGACY}  # type: ignore[attr-defined]
+    res = apply(ctx, yes=True, force=True)  # type: ignore[arg-type]
+    assert res.legacy_removed == [SONY_LEGACY]
+
+
+def test_legacy_grant_is_narrow_and_only_in_hide_now() -> None:
+    import re as _re
+
+    from pwairplay.errors import ForbiddenAudioAction
+    from pwairplay.system.command import LegacyNodeDestroyGrant, guard_argv
+
+    g = LegacyNodeDestroyGrant(69, ONKYO_LEGACY)
+    guard_argv(["pw-cli", "destroy", "69"], grant=g)
+    for argv in (["pw-cli", "destroy", "70"], ["pactl", "unload-module", "69"], ["pw-cli", "destroy", "0"]):
+        with pytest.raises(ForbiddenAudioAction):
+            guard_argv(argv, grant=g)
+    with pytest.raises(ForbiddenAudioAction):
+        guard_argv(["pw-cli", "destroy", "69"], grant=LegacyNodeDestroyGrant(69, "airplay.x"))
+    pkg = Path(__file__).resolve().parent.parent / "src" / "pwairplay"
+    found = [
+        str(p.relative_to(pkg))
+        for p in pkg.rglob("*.py")
+        if p.name != "command.py"
+        and p != pkg / "services" / "hide_now.py"
+        and _re.search(r"\bLegacyNodeDestroyGrant\s*\(", p.read_text(encoding="utf-8"))
+    ]
+    assert found == []
+
+
+def test_legacy_default_planned_in_dry_run_and_not_destroyed_if_switch_fails(tmp_path: Path) -> None:
+    ctx, sim = started(tmp_path)
+    sim.legacy = {ONKYO_LEGACY}  # type: ignore[attr-defined]
+    sim.default = ONKYO_LEGACY  # type: ignore[attr-defined]
+    vis.set_hidden(ctx, [ONKYO], True)  # type: ignore[arg-type]
+    parser = build_parser()
+
+    def call(*argv: str) -> str:
+        out = io.StringIO()
+        cmd_apply(
+            parser.parse_args(list(argv)), out, io.StringIO(), make_ctx=lambda: ctx, geteuid=lambda: 1000
+        )  # type: ignore[arg-type]
+        return out.getvalue()
+
+    text = call("apply")  # Probelauf: geplante Umstellung sichtbar, nichts passiert
+    assert "würde Standardausgang umstellen" in text and "Built-in Audio" in text
+    a = json.loads(call("apply", "--json"))["apply"]
+    assert a["default_planned"] == [
+        {"from": ONKYO_LEGACY, "to": LOCAL, "to_name": "Built-in Audio Analoges Stereo"}
+    ]
+    assert a["default_moved"] == [] and sim.default == ONKYO_LEGACY  # type: ignore[attr-defined]
+    # WirePlumber übernimmt die Umstellung nicht → alter Ausgang bleibt (nicht zerstört)
+    sim.default_stuck = True  # type: ignore[attr-defined]
+    res = apply(ctx, yes=True)  # type: ignore[arg-type]
+    assert res.legacy_removed == [] and res.default_moved == []
+    assert any("nicht entfernt" in w for w in res.warnings)
+    assert sim.legacy == {ONKYO_LEGACY}  # type: ignore[attr-defined]

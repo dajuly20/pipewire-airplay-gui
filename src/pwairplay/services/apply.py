@@ -66,7 +66,17 @@ from pwairplay.services.discover import (
     show_argv,
     update_known,
 )
-from pwairplay.services.hide_now import apply_pending, clear_pending, mark_pending, remove_own_outputs
+from pwairplay.services.hide_now import (
+    DefaultMove,
+    LegacyOutput,
+    apply_pending,
+    clear_pending,
+    hidden_legacy_outputs,
+    mark_pending,
+    plan_default_moves,
+    remove_legacy_outputs,
+    remove_own_outputs,
+)
 from pwairplay.services.program_state import ProgramState
 from pwairplay.state import Snapshot, collect_snapshot, report_from_snapshot
 from pwairplay.state.graph import PwGraph, parse_graph
@@ -211,6 +221,12 @@ class ApplyResult:
     removed_outputs: list[str] = field(default_factory=list)
     not_removed: list[str] = field(default_factory=list)
     collateral: list[str] = field(default_factory=list)  # Nachkontrolle hide_now (ID-Wiederverwendung?)
+    #: S2-17b: Ausgänge der alten Einrichtung zu ausgeblendeten Zielen (geplant / entfernt), Standard umgestellt
+    legacy_to_remove: list[str] = field(default_factory=list)
+    legacy_removed: list[str] = field(default_factory=list)
+    #: S2-17b: geplante (Probelauf und vorher) und nachweislich erfolgte Standard-Umstellungen → lokaler Ausgang
+    default_planned: list[DefaultMove] = field(default_factory=list)
+    default_moved: list[DefaultMove] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -472,6 +488,21 @@ def _current_without(ctx: SystemContext, p: Prepared, hide_ids: frozenset[str], 
     return text.encode("utf-8") == cur
 
 
+def _legacy_busy(ctx: SystemContext, legacy: Sequence[LegacyOutput]) -> list[BusyOutput]:
+    """Hörbarer Ton auf Ausgängen der alten Einrichtung, die entfernt werden sollen (wie bei eigenen).
+
+    Hinweis: Die Pegelmessung erlaubt nur Gerätenamen aus ``[A-Za-z0-9._:@+-]`` (Positivliste in ``guard_argv``).
+    Alte Ausgänge mit exotischem Namen (z. B. Leerzeichen, Umlaute, IPv6 mit ``%``) lassen sich deshalb nicht
+    messen und gelten dann – sicherer Fehler – als belegt (``reason = "unmeasured"``); ``--force`` hilft."""
+    graph = read_graph(ctx)
+    if graph is None:
+        return [BusyOutput(0, lo.node_name, lo.target_id, lo.node_name, "unmeasured") for lo in legacy]
+    by_name = {lo.node_name: lo for lo in legacy}
+    sinks = [n for n in graph.nodes.values() if n.name in by_name and n.media_class == "Audio/Sink"]
+    out = audible_outputs(ctx, graph, sinks)
+    return [replace(b, target_id=by_name[b.node_name].target_id) for b in out]
+
+
 def _busy_outputs(
     ctx: SystemContext, main_pid: int | None, only_ids: frozenset[str] | None
 ) -> list[BusyOutput]:
@@ -552,6 +583,12 @@ def apply(
         warnings=list(p.warnings),
     )
     hide_ids = frozenset(str(i) for i in hide_now)
+    # S2-17b: Ausgänge der alten Einrichtung zu ausgeblendeten Zielen (bei jedem apply entfernen)
+    legacy_hidden = hidden_legacy_outputs(p.report.targets)
+    result.legacy_to_remove = [lo.node_name for lo in legacy_hidden]
+    if legacy_hidden:
+        g = read_graph(ctx)
+        result.default_planned = plan_default_moves(g, legacy_hidden) if g is not None else []
     defer = (
         bool(hide_ids)
         and need_restart
@@ -580,10 +617,14 @@ def apply(
 
     with apply_lock(ctx):
         restart = need_restart and info.loaded and not defer
+        busy: list[BusyOutput] = []
         if (restart or defer) and info.active:
-            busy = _busy_outputs(ctx, info.main_pid, hide_ids if defer else None)
+            busy += _busy_outputs(ctx, info.main_pid, hide_ids if defer else None)
+        if legacy_hidden:
+            busy += _legacy_busy(ctx, legacy_hidden)
+        if busy:
             result.busy_outputs = busy
-            if busy and not force:
+            if not force:
                 names = ", ".join(b.name for b in busy)
                 text = (
                     _(
@@ -591,7 +632,7 @@ def apply(
                         "entfernt genau diesen Ausgang, der Ton wechselt dann zum Standardausgang: erst die "
                         "Wiedergabe beenden oder mit --force."
                     )
-                    if defer
+                    if defer or not restart
                     else _(
                         "Über {outputs} läuft gerade hörbarer Ton (oder der Pegel ist nicht messbar). Ein Neustart "
                         "des Suchdienstes (nötig z. B. zum Einblenden oder nach Adressänderungen) trennt alle "
@@ -623,11 +664,29 @@ def apply(
         state = update_known(p.state, p.snap.services, _ids(p.report), p.legacy, ctx.clock())
         program_state.save(ctx.paths, state)
 
+        if legacy_hidden:
+            step(_("Ausgänge der alten Einrichtung zu ausgeblendeten Zielen entfernen"))
+            lr = remove_legacy_outputs(ctx, legacy_hidden)
+            result.legacy_removed = lr.removed
+            result.not_removed += lr.not_removed
+            result.collateral += lr.collateral
+            result.default_moved = list(lr.default_moved)
+            for line in lr.not_removed:
+                result.warnings.append(
+                    _("Ausgang der alten Einrichtung nicht entfernt: {detail}").format(detail=line)
+                )
+            for line in lr.collateral:
+                result.warnings.append(
+                    _(
+                        "ACHTUNG: nach pw-cli destroy fehlt zusätzlich {node} – möglicherweise wurde eine Objekt-ID "
+                        "neu vergeben. Bitte prüfen (airplayctl status, pavucontrol)."
+                    ).format(node=line)
+                )
         if defer:
             step(_("Ausgeblendete Ausgänge entfernen (ohne Neustart des Suchdienstes)"))
             rr = remove_own_outputs(ctx, hide_ids, info.main_pid)
             result.removed_outputs = rr.removed
-            result.not_removed = rr.not_removed
+            result.not_removed += rr.not_removed
             for line in rr.not_removed:
                 result.warnings.append(_("Ausgang nicht entfernt: {detail}").format(detail=line))
             for line in rr.collateral:
@@ -637,7 +696,7 @@ def apply(
                         "neu vergeben. Bitte prüfen (airplayctl status, pavucontrol)."
                     ).format(node=line)
                 )
-            result.collateral = list(rr.collateral)
+            result.collateral += rr.collateral
             mark_pending(ctx, info.main_pid, "hide " + " ".join(sorted(hide_ids)))
             result.pid = info.main_pid
         elif restart:

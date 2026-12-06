@@ -212,8 +212,9 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
                 if model.pending_force
                 else _("Suchdienst neu starten")
             )
-            self.problems.set_text("\n".join(model.problems))
-            self.problems.set_visible(bool(model.problems))
+            notes = (*model.problems, *((model.default_note,) if model.default_note else ()))
+            self.problems.set_text("\n".join(notes))
+            self.problems.set_visible(bool(notes))
             if model.items != self._items:
                 self._items = model.items
                 self._rebuild(model.items)

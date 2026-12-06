@@ -551,6 +551,17 @@ def _target_json(t: Target) -> dict[str, Any]:
             for p in t.programs
         ],
         "label": t.label.value,
+        # S2-17b: Ausgänge der alten Einrichtung (raop-discover im Haupt-PipeWire / alter Zusatzdienst)
+        "legacy_outputs": [
+            {
+                "node_id": o.node_id,
+                "node_name": o.node_name,
+                "owner": o.owner.value,
+                "is_default": o.is_default,
+            }
+            for o in t.outputs
+            if o.owner in (OutputOwner.LEGACY_MAIN, OutputOwner.LEGACY_SERVICE)
+        ],
     }
 
 

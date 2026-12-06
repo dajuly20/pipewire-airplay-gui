@@ -158,6 +158,7 @@ TARGET = {
     "outputs",
     "programs",
     "label",
+    "legacy_outputs",  # S2-17b
 }
 ADDRESS = {"reported", "rejected", "used", "source", "state", "candidates"}
 OUTPUT = {

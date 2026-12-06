@@ -341,9 +341,21 @@ def test_reapply_and_status_use_airplayctl(tmp_path: Path) -> None:
     ctx = tray_ctx(tmp_path)
     mon = TrayMonitor(ctx, airplayctl="/opt/bin/airplayctl")
     r: Any = ctx.runner
-    r.add(["/opt/bin/airplayctl", "apply", "--yes", "--quiet"], "ok")
+    r.add(
+        ["/opt/bin/airplayctl", "apply", "--yes", "--json"], json.dumps({"ok": True, "apply": {"ok": True}})
+    )
     r.add(["/opt/bin/airplayctl", "status"], "AirPlay-Ziele: 3")
     assert run_sync(mon.reapply(), ctx.loop, timeout=5).ok
+    # älteres airplayctl ohne --json: Rückfall auf --quiet
+    r.add(
+        ["/opt/bin/airplayctl", "apply", "--yes", "--json"],
+        "",
+        returncode=2,
+        stderr="unrecognized arguments: --json",
+    )
+    r.add(["/opt/bin/airplayctl", "apply", "--yes", "--quiet"], "ok")
+    assert run_sync(mon.reapply(), ctx.loop, timeout=5).ok
+    assert r.calls[-1] == ("/opt/bin/airplayctl", "apply", "--yes", "--quiet")
     assert run_sync(mon.status_text(), ctx.loop, timeout=5) == "AirPlay-Ziele: 3"
     none = TrayMonitor(ctx, airplayctl=None)
     assert "nicht gefunden" in run_sync(none.status_text(), ctx.loop, timeout=5)

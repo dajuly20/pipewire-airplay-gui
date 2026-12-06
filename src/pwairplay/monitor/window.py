@@ -137,6 +137,8 @@ class WindowModel:
     pending_apply: str | None = None
     #: True = Knopf „Jetzt anwenden (Ton setzt kurz aus)“ (apply --force), False = „Suchdienst neu starten“
     pending_force: bool = True
+    #: S3-1: Neustart aufgeschoben (AirPlay belegt) → blaue Leiste mit „Jetzt übernehmen“ (None = nichts)
+    deferred_note: str | None = None
 
 
 def _summary(targets: Sequence[Target]) -> str:
@@ -327,11 +329,23 @@ def pending_visibility(state: TrayState) -> tuple[str, ...]:
 def pending_text(state: TrayState, busy_outputs: Sequence[str] = (), wait: str | None = None) -> str | None:
     """Text der Leiste: „wartet, weil über … Ton läuft“ nur nach einer Belegt-Meldung (``wait="busy"``), sonst
     „wartet auf einen Neustart des Suchdienstes“ (z. B. Gerät per mDNS wiedergekehrt, Entfernen fehlgeschlagen)."""
-    from pwairplay.monitor.tray import waiting_text
+    from pwairplay.monitor.tray import adopt_busy_text, waiting_text
 
     if not pending_visibility(state):
+        # S3-1: „Jetzt übernehmen“ traf auf hörbaren Ton → derselbe Ablauf mit „Jetzt anwenden“ (--force)
+        if wait == "busy" and state.refresh_deferred:
+            return adopt_busy_text(busy_outputs)
         return None
     return waiting_text(busy_outputs, "busy" if wait == "busy" else "restart")
+
+
+def deferred_note(state: TrayState, pending_apply: str | None) -> str | None:
+    """S3-1: Text der blauen Leiste; weicht der orangen Leiste, solange die etwas anbietet."""
+    from pwairplay.monitor.tray import deferred_text
+
+    if not state.refresh_deferred or pending_apply is not None:
+        return None
+    return deferred_text(state.deferred_devices)
 
 
 def build_window(state: TrayState, busy_outputs: Sequence[str] = (), wait: str | None = None) -> WindowModel:
@@ -391,7 +405,10 @@ def build_window(state: TrayState, busy_outputs: Sequence[str] = (), wait: str |
     note = default_note(state)
     if note:
         hints = [Check("warn", note), *hints]
+    if state.routing_note:  # S3-1: nach dem Neustart nicht zurückgeholt
+        hints = [Check("warn", state.routing_note), *hints]
     service, service_level = _service(state)
+    pend = pending_text(state, busy_outputs, wait)
     return WindowModel(
         summary=_summary(targets),
         service=service,
@@ -413,9 +430,10 @@ def build_window(state: TrayState, busy_outputs: Sequence[str] = (), wait: str |
         hide_ids=state.hide_ids,
         hide_patterns=state.hide_patterns,
         events=state.events,
-        pending_apply=pending_text(state, busy_outputs, wait),
+        pending_apply=pend,
         pending_force=wait == "busy",
         default_note=default_note(state),
+        deferred_note=deferred_note(state, pend),
     )
 
 
@@ -672,6 +690,8 @@ class PopupModel:
     setup_note: str | None = None
     setup_retry: bool = False  # Knopf „Einrichtung erneut versuchen“
     setup_reenable: bool = False  # Knopf „Wieder einschalten“ (nach airplayctl uninstall, Unit maskiert)
+    deferred_note: str | None = None  # S3-1: blaue Leiste „Neue Geräte gefunden …“ + „Jetzt übernehmen“
+    adopt_sensitive: bool = True  # S3-1: gesperrt, solange ``ensure --refresh`` läuft
 
 
 def build_popup(
@@ -745,6 +765,7 @@ def build_popup(
         who = clean_text(spare.title or spare.process or "?", 40)
         app = (app + " · " if app else "") + _("▶ pausiert: {who}").format(who=who)
     np_target = ("→ " + target) if target else ""
+    pend = pending_text(state, busy_outputs, wait)
     if no_output:
         np_target = _("kein AirPlay-Ausgang verbunden")
     items: list[PopupItem] = []
@@ -794,9 +815,11 @@ def build_popup(
         volume_node=m.volume_node,
         items=tuple(items),
         problems=m.problems,
-        pending_apply=pending_text(state, busy_outputs, wait),
+        pending_apply=pend,
         pending_force=wait == "busy",
         default_note=default_note(state),
+        deferred_note=deferred_note(state, pend),
+        adopt_sensitive=m.reapply_sensitive,
         setup_note=m.setup_note if not m.setup_retry else None,
         setup_retry=m.setup_retry,
         setup_reenable=m.setup_reenable,

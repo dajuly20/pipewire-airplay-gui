@@ -34,7 +34,13 @@ from pwairplay.monitor.tray import (  # noqa: E402
     live_context,
     visibility_outcome,
 )
-from pwairplay.monitor.window import Check, build_popup, build_window, with_pending  # noqa: E402
+from pwairplay.monitor.window import (  # noqa: E402
+    Check,
+    build_popup,
+    build_window,
+    pending_visibility,
+    with_pending,
+)
 
 REFRESH_S = 5
 AFTER_ACTION_MS = 500
@@ -74,6 +80,7 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
     def do_startup(self) -> None:
         Gtk.Application.do_startup(self)
         self.monitor = TrayMonitor(live_context(), airplayctl=find_airplayctl(os.environ, sys.argv[0]))
+        self.monitor.on_deferred_cleared = self._deferred_cleared
         probe = select.probe(os.environ)
         self.variant = select.choose_variant(probe)
         own = icons.own_icon_dir()
@@ -161,6 +168,12 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
         named = mon.auto_name_new()  # neues Gerät über die Auffangregel → eigener Ausgang airplay.<id>
         if named is not None:
             named.add_done(lambda _o: self.refresh(full=True))
+            return
+        if self._applying or self._busy_text or self._vis_running:
+            return  # läuft schon ein apply/hide/show: nicht dazwischen nachholen
+        retried = mon.retry_deferred()  # S3-1: aufgeschobenen Neustart nachholen, sobald AirPlay frei ist
+        if retried is not None:
+            retried.add_done(lambda _o: self.refresh(full=True))
 
     def retry_setup(self) -> None:
         """Knopf „Erneut versuchen“ nach fehlgeschlagener Einrichtung (nur auf Klick, kein Schleifen-Retry)."""
@@ -326,9 +339,15 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
         if self.monitor is not None:
             self._after_action(_("Lautstärke"), self.monitor.set_volume(node_id, value))
 
+    def _deferred_cleared(self) -> None:
+        """S3-1: Aufschub erledigt → Belegt-Meldung aus „Jetzt übernehmen“ verwerfen (sonst böte die nächste orange
+        Leiste unnötig --force an). Wartet noch ein Aus-/Einblenden (S2-16), bleibt sie."""
+        if self.monitor is not None and not pending_visibility(self.monitor.state):
+            self._busy_outputs, self._wait = (), None
+
     def reapply(self) -> None:
         mon = self.monitor
-        if mon is None or self._busy_text:
+        if mon is None or self._busy_text or mon.ensure_running:
             return
         self._busy_text = _("Neu einlesen läuft …")
         self._render()
@@ -340,9 +359,18 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
             if exc is not None:
                 self._error = _("Neu einlesen fehlgeschlagen: {detail}").format(detail=exc)
             elif not o.result().ok:
-                tail = (o.result().stderr or o.result().stdout).strip().splitlines()[-3:]
-                self._error = _("Neu einlesen fehlgeschlagen: {detail}").format(detail=" / ".join(tail))
+                res = o.result()
+                if res.note:
+                    mon.log_event(_("standard"), res.note)
+                detail = (
+                    _("über {outs} läuft Ton").format(outs=", ".join(res.busy_outputs))
+                    if res.busy_outputs
+                    else res.error
+                )
+                self._error = _("Neu einlesen fehlgeschlagen: {detail}").format(detail=detail)
             else:
+                if o.result().note:
+                    mon.log_event(_("standard"), o.result().note)
                 self._error = None
             mon.log_event("apply", self._error or _("Neu eingelesen – ok"))
             if self._error:
@@ -389,6 +417,7 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
                 self._error = _("Anzeigen/Ausblenden fehlgeschlagen: {detail}").format(detail=exc)
             else:
                 outcome = visibility_outcome(o.result())
+                mon.note_apply_output(o.result())  # S3-1: Brücken, Routing nach dem Neustart
                 if outcome.note:
                     mon.log_event(_("standard"), outcome.note)
                 self._busy_outputs, self._wait = outcome.busy_outputs, outcome.wait
@@ -460,6 +489,15 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
             self.refresh(full=True)
 
         mon.apply_now(force=self._wait == "busy").add_done(done)
+
+    def adopt_now(self) -> None:
+        """S3-1: „Jetzt übernehmen (AirPlay setzt kurz aus)“: ``apply --yes --json`` (ohne --force). Belegt →
+        orange Leiste mit „Jetzt anwenden (Ton setzt kurz aus)“ (S2-16, --force). Das Backend holt Standardausgang
+        und Streams nach dem Neustart selbst zurück."""
+        if self._applying or (self.monitor is not None and self.monitor.ensure_running):
+            return
+        self._busy_outputs, self._wait = (), None
+        self.apply_now()
 
     def set_target_shown(self, target_id: str, shown: bool) -> None:
         if shown and self.monitor is not None:

@@ -23,7 +23,7 @@ from pwairplay.gui import style  # noqa: E402
 from pwairplay.gui.style import add  # noqa: E402
 from pwairplay.gui.tray import TrayActions  # noqa: E402
 from pwairplay.i18n import _  # noqa: E402
-from pwairplay.monitor.tray import clean_text  # noqa: E402
+from pwairplay.monitor.tray import ADOPT_LABEL, clean_text  # noqa: E402
 from pwairplay.monitor.window import (  # noqa: E402
     STEP_ICON,
     Check,
@@ -265,6 +265,8 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
         self._actions = actions
         self._rows: dict[str, TargetRowWidget] = {}
         self._model: WindowModel | None = None
+        self._applying = False  # „Jetzt anwenden/übernehmen“ läuft (set_applying)
+        self._ensure_free = True  # kein ensure --refresh des Trays läuft (S3-1)
         self._diag_sel: str | None = None
         self._hints_key: object = None
         self._diag_key: object = None
@@ -350,7 +352,7 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
                 0,
             )
         head, self.summary, _left = _page_head(_("Ziele"), "")
-        again = _button(_("Neu einlesen"), "pa-btn")
+        again = self.again = _button(_("Neu einlesen"), "pa-btn")
         again.set_valign(Gtk.Align.END)
         again.connect("clicked", lambda _b: self._actions.reapply())
         manual = _button(_("+ Ziel von Hand"), "pa-btn-primary")
@@ -381,6 +383,17 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
         self.apply_now.connect("clicked", lambda _b: self._actions.apply_now())
         self.pending.pack_start(self.apply_now, False, False, 0)
         page.pack_start(self.pending, False, False, 0)
+        # S3-1: Neustart aufgeschoben, weil über AirPlay etwas läuft → neutrale Leiste mit „Jetzt übernehmen“
+        self.deferred = add(_hbox(10), "pa-infobox")
+        self.deferred.set_no_show_all(True)
+        self.deferred_text = _label("", wrap=True)
+        self.deferred_text.show()
+        self.deferred.pack_start(self.deferred_text, True, True, 0)
+        self.adopt_now = _button(ADOPT_LABEL, "pa-btn")
+        self.adopt_now.show()
+        self.adopt_now.connect("clicked", lambda _b: self._actions.adopt_now())
+        self.deferred.pack_start(self.adopt_now, False, False, 0)
+        page.pack_start(self.deferred, False, False, 0)
         # R-10: Einrichtung beim Start (läuft → Spinner, fertig → kurz, Fehler → „Erneut versuchen“)
         self.setup = add(_hbox(10), "pa-infobox")
         self.setup.set_no_show_all(True)
@@ -827,6 +840,11 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
         self.apply_now.set_label(
             _("Jetzt anwenden (Ton setzt kurz aus)") if model.pending_force else _("Suchdienst neu starten")
         )
+        self.deferred_text.set_text(model.deferred_note or "")
+        self.deferred.set_visible(bool(model.deferred_note))
+        self._ensure_free = model.menu.reapply_sensitive  # S3-1: nicht während ensure --refresh
+        self.again.set_sensitive(self._ensure_free)
+        self.adopt_now.set_sensitive(self._ensure_free and not self._applying)
         self._update_setup(model)
         if model.hints != self._hints_key:
             self._hints_key = model.hints
@@ -869,7 +887,9 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
 
     def set_applying(self, busy: bool) -> None:
         """Spinner und gesperrter Knopf, solange „Jetzt anwenden“ läuft."""
+        self._applying = busy
         self.apply_now.set_sensitive(not busy)
+        self.adopt_now.set_sensitive(not busy and self._ensure_free)
         self.pending_spinner.set_visible(busy)
         if busy:
             self.pending_spinner.start()

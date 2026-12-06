@@ -12,7 +12,7 @@ from gi.repository import Gtk  # noqa: E402
 
 from pwairplay.gui.tray import TrayActions  # noqa: E402
 from pwairplay.i18n import _  # noqa: E402
-from pwairplay.monitor.tray import ICON_EJECT, ICON_QUIT, ICON_REFRESH, MenuModel  # noqa: E402
+from pwairplay.monitor.tray import ADOPT_LABEL, ICON_EJECT, ICON_QUIT, ICON_REFRESH, MenuModel  # noqa: E402
 
 ICON_WARNING = "dialog-warning-symbolic"
 ICON_WINDOW = "window-new-symbolic"
@@ -63,6 +63,12 @@ def build_menu(model: MenuModel, actions: TrayActions, *, mnemonic: bool) -> Any
             "activate", lambda _w: actions.reenable_setup()
         )
 
+    if model.deferred_note:  # S3-1: Neustart aufgeschoben (AirPlay belegt)
+        add(_item(model.deferred_note, None, mnemonic)).set_sensitive(False)
+        adopt = add(_item(ADOPT_LABEL, ICON_REFRESH, mnemonic))
+        adopt.connect("activate", lambda _w: actions.adopt_now())
+        adopt.set_sensitive(model.reapply_sensitive)
+
     play = add(_item(model.play_label, model.play_icon, mnemonic))
     play.set_sensitive(model.play_sensitive)
     bus = model.play_bus
@@ -106,7 +112,9 @@ def build_menu(model: MenuModel, actions: TrayActions, *, mnemonic: bool) -> Any
         "activate",
         lambda _w: actions.restart_audio(),  # fragt zuerst mit Warnung
     )
-    add(_item(_("Neu einlesen"), ICON_REFRESH, mnemonic)).connect("activate", lambda _w: actions.reapply())
+    again = add(_item(_("Neu einlesen"), ICON_REFRESH, mnemonic))
+    again.connect("activate", lambda _w: actions.reapply())
+    again.set_sensitive(model.reapply_sensitive)  # nicht während ensure --refresh (S3-1)
     status = add(_item(_("Fenster öffnen …"), ICON_WINDOW, mnemonic))
     status.connect("activate", lambda _w: actions.open_window())
     add(_item(_("Beenden"), ICON_QUIT, mnemonic)).connect("activate", lambda _w: actions.quit_app())

@@ -1028,3 +1028,52 @@ def test_kill_own_child_group_only_in_runner() -> None:
     ]
     assert found == []
     assert "kill_own_child_group" in RUNNER.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------- S3-1: eigenen Ausgang suspendieren (TEARDOWN)
+
+
+def test_own_sink_suspend_grant_only_that_sink() -> None:
+    from pwairplay.system.command import OwnSinkSuspendGrant
+
+    g = OwnSinkSuspendGrant("airplay.kueche")
+    guard_argv(["pactl", "suspend-sink", "airplay.kueche", "1"], grant=g)
+    for argv in (
+        ["pactl", "suspend-sink", "airplay.kueche", "0"],
+        ["pactl", "suspend-sink", "airplay.other", "1"],
+        ["pactl", "suspend-sink", "@DEFAULT_SINK@", "1"],
+        ["pactl", "suspend-sink", "0", "1"],
+        ["pactl", "suspend-sink", "airplay.kueche", "1", "x"],
+        ["pactl", "suspend-source", "airplay.kueche", "1"],
+        ["pactl", "unload-module", "1"],
+        ["env", "pactl", "suspend-sink", "airplay.kueche", "1"],
+    ):
+        with pytest.raises(ForbiddenAudioAction):
+            guard_argv(argv, grant=g)
+    with pytest.raises(ForbiddenAudioAction):  # ohne Grant bleibt suspend-sink gesperrt
+        guard_argv(["pactl", "suspend-sink", "airplay.kueche", "1"])
+    for bad in ("raop_sink.x", "alsa_output.pci", "airplay.x\n", "airplay.", "airplay.X"):
+        with pytest.raises(ForbiddenAudioAction):  # nur airplay.<ziel-id>, ganzer Name (fullmatch)
+            guard_argv(["pactl", "suspend-sink", bad, "1"], grant=OwnSinkSuspendGrant(bad))
+
+
+def test_own_sink_suspend_grant_only_in_routing() -> None:
+    """AST: OwnSinkSuspendGrant wird nur in services/routing.py erzeugt und nur dort (und in command.py) importiert
+    oder auch nur erwähnt."""
+    allowed = {COMMAND, PKG / "services" / "routing.py"}
+    found = []
+    for p in sorted(PKG.rglob("*.py")):
+        if p in allowed:
+            continue
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and any(a.name == "OwnSinkSuspendGrant" for a in node.names):
+                found.append(f"{rel(p)}: import")
+            elif (
+                isinstance(node, ast.Name)
+                and node.id == "OwnSinkSuspendGrant"
+                or isinstance(node, ast.Attribute)
+                and node.attr == "OwnSinkSuspendGrant"
+            ):
+                found.append(f"{rel(p)}: {node.lineno}")
+    assert found == []

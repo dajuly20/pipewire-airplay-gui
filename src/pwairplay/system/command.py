@@ -384,6 +384,23 @@ class LegacyNodeDestroyGrant:
 
 
 @dataclass(frozen=True, slots=True)
+class OwnSinkSuspendGrant:
+    """Erlaubnis, **genau einen** eigenen Ausgang ``airplay.<id>`` zu suspendieren (``pactl suspend-sink <name> 1``,
+    S3-1, ADR-0005 Nachtrag S3-1).
+
+    Zweck: raop-sink (PipeWire 1.0.5) schickt nur beim Suspendieren ein RTSP ``TEARDOWN``, nicht beim Beenden des
+    Prozesses. Vor einem Neustart des eigenen Suchdienstes (und für „Neu verbinden“) wird deshalb jeder eigene,
+    nicht suspendierte Ausgang suspendiert; beim nächsten Abspielen baut raop-sink eine neue Sitzung auf.
+
+    Erzeugt nur ``pwairplay/services/routing.py``, nachdem es unmittelbar vorher geprüft hat: Node mit diesem
+    ``node.name``, Audio/Sink, Client-PID == MainPID des eigenen Suchdienstes (statischer Test). Erlaubt nur
+    ``pactl suspend-sink <genau dieser Name> 1``; nie ``0``, nie ``@DEFAULT_SINK@``, nie Indizes, nie fremde Sinks.
+    """
+
+    node_name: str
+
+
+@dataclass(frozen=True, slots=True)
 class MicLevelGrant:
     """Erlaubnis, den Pegel **genau einer** ALSA-Eingangsquelle zu messen (``airplayctl repair``, 0.1.2).
 
@@ -420,6 +437,7 @@ Grant = (
     | LegacyNodeDestroyGrant
     | MicLevelGrant
     | CardProfileGrant
+    | OwnSinkSuspendGrant
     | AudioRestartPermit
 )
 
@@ -478,6 +496,10 @@ def _check_parec(args: Sequence[str], grant: Grant | None = None) -> str | None:
     return None
 
 
+#: Name eines eigenen Ausgangs (``airplay.<ziel-id>``, Ziel-IDs nach ADR-0001) für :class:`OwnSinkSuspendGrant`.
+_OWN_SINK_RE = re.compile(r"airplay\.[a-z0-9][a-z0-9-]{0,47}")
+
+
 def _granted(args: Sequence[str], prog: str, grant: Grant | None) -> bool:
     if isinstance(grant, CardProfileGrant):
         return (
@@ -487,6 +509,15 @@ def _granted(args: Sequence[str], prog: str, grant: Grant | None) -> bool:
             and args[2] == grant.card
             and args[3] in grant.profiles
             and not args[3].startswith("-")
+        )
+    if isinstance(grant, OwnSinkSuspendGrant):
+        return (
+            prog == "pactl"
+            and len(args) == 4
+            and args[1] == "suspend-sink"
+            and args[2] == grant.node_name
+            and _OWN_SINK_RE.fullmatch(grant.node_name) is not None
+            and args[3] == "1"
         )
     if isinstance(grant, (MicLevelGrant, AudioRestartPermit)):
         return False

@@ -14,7 +14,17 @@ Ablauf mit ``yes=True``:
    ``systemctl --user restart pipewire-airplay-gui-discover.service`` (bzw. ``start``, wenn nicht aktiv).
 7. Erfolg = Dienst ``active`` mit gleicher MainPID und gleichem NRestarts über ≥ 3 s **und** ein Client mit dieser
    PID im Haupt-Graphen. Sonst Rückfall: vorige Dateien zurück, noch einmal neu starten, Fehler mit Journal-Auszug.
-8. Fehlende Ausgänge (Gerät im Standby) sind nur Warnungen. Startlautstärke: neue eigene Ausgänge einmalig auf
+8. Routing (S3-1, ``services.routing``): vor **jedem** Neustart (auch ``--force`` und Rückfall) Standardausgang und
+   Streams auf eigenen Ausgängen merken und eigene ``airplay.*``-Ausgänge suspendieren (RTSP ``TEARDOWN``); danach
+   zurückholen und nachkontrollieren (``routing_restored``/``routing_failed``).
+9. ``auto=True`` (nur ``ensure --refresh``, kein Mensch hat geklickt): kein Neustart, solange AirPlay belegt ist
+   (**irgendein** Stream auf einem eigenen Ausgang, auch pausiert/stumm, oder Standardausgang = eigener Ausgang,
+   ``routing.in_use``) oder sich nur Brücken-Duplikate geändert haben (AirCast, ``visibility.bridge_duplicates``).
+   Dann: Config schreiben, Neustart als ausstehend merken (``apply-pending``), ``deferred_reason``
+   ``airplay_in_use`` bzw. ``bridge_only``. Manuelles apply bleibt bei der Prüfung auf hörbaren Ton (Punkt 5).
+10. Neue Brücken-Duplikate (noch nicht in ``state.json``) werden beim ersten Sehen ausgeblendet
+   (``rules.hide_ids`` in settings.yaml, ★ aus; einblenden wie jedes andere Ziel).
+11. Fehlende Ausgänge (Gerät im Standby) sind nur Warnungen. Startlautstärke: neue eigene Ausgänge einmalig auf
    30 % (``wpctl set-volume``), gemerkt in ``state.json`` (``volume_initialized``); über 100 % → 100 %.
 
 Nie (ADR-0005): pipewire, pipewire-pulse oder wireplumber anfassen, WirePlumber-Dateien schreiben.
@@ -45,7 +55,7 @@ from pwairplay.errors import (
 )
 from pwairplay.i18n import _
 from pwairplay.model import DiscoverStatus, StatusReport
-from pwairplay.services import program_state
+from pwairplay.services import program_state, routing
 from pwairplay.services.busy import OWN_PREFIX, BusyOutput, audible_outputs, own_sinks
 from pwairplay.services.discover import (
     DEFAULT_PIPEWIRE_BIN,
@@ -73,11 +83,14 @@ from pwairplay.services.hide_now import (
     clear_pending,
     hidden_legacy_outputs,
     mark_pending,
+    pending_reason,
     plan_default_moves,
     remove_legacy_outputs,
     remove_own_outputs,
 )
 from pwairplay.services.program_state import ProgramState
+from pwairplay.services.routing import InUse, RouteOutcome, RoutingSnapshot, StreamRoute
+from pwairplay.services.visibility import bridge_duplicates, set_hidden
 from pwairplay.state import Snapshot, collect_snapshot, report_from_snapshot
 from pwairplay.state.graph import PwGraph, parse_graph
 from pwairplay.state.messages import issue_message
@@ -98,6 +111,10 @@ POLL_S = 0.5
 WAIT_S = 15.0
 LOCK_NAME = "apply.lock"
 RESTART_MARKER = "restart-expected"
+#: Grund im Marker ``apply-pending``, wenn nur Brücken-Duplikate auf den Neustart warten (S3-1).
+BRIDGE_PENDING = "auto bridge_only"
+#: Auf gemerkte Ausgänge, die nach ``wait_for_outputs`` noch fehlen, nicht noch einmal lange warten.
+RESTORE_EXTRA_WAIT_S = 5.0
 
 
 # ---------------------------------------------------------------- kleine Helfer
@@ -227,6 +244,21 @@ class ApplyResult:
     #: S2-17b: geplante (Probelauf und vorher) und nachweislich erfolgte Standard-Umstellungen → lokaler Ausgang
     default_planned: list[DefaultMove] = field(default_factory=list)
     default_moved: list[DefaultMove] = field(default_factory=list)
+    #: S3-1: Grund für den aufgeschobenen Neustart bei ``auto``: ``airplay_in_use`` | ``bridge_only`` | None
+    #: (beim Ausblenden ohne Neustart, S2-16, bleibt er None, ``deferred`` ist dann trotzdem True)
+    deferred_reason: str | None = None
+    #: S3-1: Belegungen der eigenen Ausgänge (nur bei ``auto`` geprüft)
+    in_use: list[InUse] = field(default_factory=list)
+    #: S3-1: neu ausgeblendete Brücken-Duplikate (Ziel-IDs) und Ausgänge aller Brücken-Duplikate (node.name)
+    bridge_hidden: list[str] = field(default_factory=list)
+    bridge_outputs: list[str] = field(default_factory=list)
+    #: S3-1: Routing vor dem Neustart, danach zurückgeholt bzw. nicht zurückgeholt; vor dem Neustart suspendiert
+    routing_saved: RoutingSnapshot | None = None
+    routing_restored: list[RouteOutcome] = field(default_factory=list)
+    routing_failed: list[RouteOutcome] = field(default_factory=list)
+    #: S3-1: gemerkte Streams, die es nach dem Neustart nicht mehr gibt (Programm beendet) – kein Fehler
+    routing_gone: list[StreamRoute] = field(default_factory=list)
+    suspended: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -517,6 +549,115 @@ def _busy_outputs(
     return audible_outputs(ctx, graph, sinks)
 
 
+def _bridge_only(
+    ctx: SystemContext,
+    p: Prepared,
+    bridge_ids: frozenset[str],
+    cur: bytes | None,
+    *,
+    active_changed: bool,
+    dropin_changed: bool,
+    pending: bool,
+) -> bool:
+    """Wäre der Neustart **nur** wegen neuer Brücken-Duplikate nötig (S3-1)? Dann startet ``auto`` nicht neu.
+
+    Ja, wenn die benutzte Config ohne diese Ziele unverändert wäre (wie :func:`_current_without`) bzw. – bei
+    unveränderter Datei – nur ein Brücken-Neustart aussteht. Steht ein anderer Neustart aus (Ausblenden, frühere
+    Aufschübe), nein."""
+    if dropin_changed:
+        return False
+    reason = pending_reason(ctx) if pending else None
+    if pending and not (reason or "").startswith(BRIDGE_PENDING):
+        return False
+    if not active_changed:
+        return pending
+    if not bridge_ids or cur is None:
+        return False
+    report = replace(p.report, targets=tuple(t for t in p.report.targets if str(t.id) not in bridge_ids))
+    try:
+        _f, _p, _ft, text, _path, _d, _l = plan_from_report(ctx, report, p.cfg, p.state)
+    except PwairplayError:
+        return False
+    return text.encode("utf-8") == cur
+
+
+def _plan_rename(plan: RulePlan) -> Callable[[str], str | None]:
+    """Name eines eigenen Ausgangs vor dem Neustart → Name danach (Review S5).
+
+    ``airplay.<id>``: bleibt, wenn die neuen Regeln ihn erzeugen, sonst None (ausgeblendet/offline). ``raop_sink.<rechner>.
+    <ip>.<port>`` (Auffang-/Rechner-Regel): gehört er zu **genau einem** Ziel der neuen Regeln (Rechner + Port) →
+    ``airplay.<id>``; zu einem bekannten Ziel ohne eigene Regel → None (die Regeln schließen bekannte Dienstnamen aus,
+    der Name entsteht nicht wieder); sonst (unbekanntes Gerät) unverändert."""
+    expected = plan.expected_nodes()
+    known = [*plan.targets, *(c for c, _why in plan.skipped)]
+
+    def hits(name: str, cands: Sequence[Any]) -> list[Any]:
+        low = name.casefold()
+        return [
+            c
+            for c in cands
+            if low.startswith(f"raop_sink.{c.hostname.rstrip('.').casefold()}.")
+            and low.endswith(f".{c.port}")
+        ]
+
+    def rename(name: str) -> str | None:
+        if name.startswith("airplay."):
+            return name if name in expected else None
+        own = hits(name, plan.targets)
+        if len(own) == 1:
+            return "airplay." + str(own[0].id)
+        if own or hits(name, known):
+            return None
+        return name
+
+    return rename
+
+
+def _restore_routing(
+    ctx: SystemContext,
+    result: ApplyResult,
+    saved: RoutingSnapshot,
+    wait_s: float,
+    rename: Callable[[str], str | None] | None = None,
+) -> None:
+    failed: list[RouteOutcome] = []
+    if rename is not None:
+        saved, failed = routing.remap(saved, rename)
+    rr = routing.restore(ctx, saved, wait_s=wait_s, reader=read_graph)
+    result.routing_restored += rr.restored
+    result.routing_failed += failed + rr.failed
+    result.routing_gone += rr.gone
+    for o in failed + rr.failed:
+        what = (
+            _("Standardausgang")
+            if o.kind == "default"
+            else _("Stream {app}").format(app=o.app or f"#{o.serial}")
+        )
+        result.warnings.append(
+            _("{what} nicht nach {node} zurückgeholt ({reason})").format(
+                what=what, node=o.sink_name, reason=o.reason
+            )
+            + (f": {o.detail}" if o.detail else "")
+        )
+
+
+def _before_restart(ctx: SystemContext, result: ApplyResult, main_pid: int | None) -> RoutingSnapshot:
+    """Vor jedem Neustart: Routing merken, dann eigene ``airplay.*``-Ausgänge suspendieren (TEARDOWN)."""
+    graph = read_graph(ctx)
+    saved = routing.snapshot(graph, main_pid)
+    if graph is None:
+        result.warnings.append(
+            _(
+                "Routing vor dem Neustart nicht gesichert und Ausgänge nicht suspendiert: PipeWire-Graph nicht lesbar"
+            )
+        )
+    else:
+        done, warns = routing.suspend_own_outputs(ctx, main_pid, graph=graph)
+        result.suspended += done
+        result.warnings += warns
+    return saved
+
+
 def _write(path: Path, text: str | None) -> None:
     if text is None:
         remove_entry(path)
@@ -544,6 +685,7 @@ def apply(
     prepared: Prepared | None = None,
     on_step: Callable[[str], None] | None = None,
     hide_now: Collection[str] = (),
+    auto: bool = False,
 ) -> ApplyResult:
     """Siehe Moduldoku. Ohne ``yes``: nur Probelauf (nichts schreiben, nichts starten).
 
@@ -551,8 +693,23 @@ def apply(
     neu gestartet: die Config wird geschrieben, genau die Ausgänge ``airplay.<id>`` werden zerstört
     (``services.hide_now``), der Neustart wird nachgeholt (``apply-pending``, ``result.deferred``). Belegt ist
     dann nur, was auf diesen Ausgängen hörbar spielt; sonst (Neustart) alle eigenen Ausgänge
-    (``services.busy``)."""
+    (``services.busy``).
+
+    ``auto`` (S3-1): Aufruf ohne Klick (``ensure --refresh``). Belegtes AirPlay oder nur Brücken-Duplikate →
+    kein Neustart, sondern aufgeschoben (``deferred_reason``); siehe Moduldoku Punkt 9."""
     p = prepared or prepare(ctx)
+    # S3-1: neue Brücken-Duplikate (AirCast) beim ersten Sehen ausblenden (geschrieben wird erst mit ``yes``).
+    known_ids = {str(k.id) for k in p.state.targets}
+    new_bridges = sorted(
+        str(t.id)
+        for t in bridge_duplicates(p.report.targets, p.state.targets, now=ctx.clock())
+        if not t.hidden and str(t.id) not in known_ids
+    )
+    if new_bridges:
+        ids = tuple(sorted(set(p.cfg.rules.hide_ids) | set(new_bridges)))
+        p = reprepare(ctx, p, replace(p.cfg, rules=replace(p.cfg.rules, hide_ids=ids)))
+    bridges = bridge_duplicates(p.report.targets, p.state.targets, now=ctx.clock())
+    fresh_bridge_ids = frozenset(str(t.id) for t in bridges if t.hidden and str(t.id) not in known_ids)
     files = p.files
     cur_active = _read(p.active_path)
     cur_full = _read(files.discover_conf)
@@ -581,6 +738,8 @@ def apply(
         need_restart=need_restart and info.usable,
         legacy=p.legacy,
         warnings=list(p.warnings),
+        bridge_hidden=list(new_bridges),
+        bridge_outputs=sorted({o.node_name for t in bridges for o in t.outputs}),
     )
     hide_ids = frozenset(str(i) for i in hide_now)
     # S2-17b: Ausgänge der alten Einrichtung zu ausgeblendeten Zielen (bei jedem apply entfernen)
@@ -602,6 +761,25 @@ def apply(
     if defer:
         result.need_restart = False
         result.deferred = True
+    auto_reason: str | None = None
+    if auto and not defer and need_restart and info.usable and info.active:
+        result.in_use = routing.in_use(read_graph(ctx), info.main_pid)
+        if _bridge_only(
+            ctx,
+            p,
+            fresh_bridge_ids,
+            cur_active,
+            active_changed=active_changed,
+            dropin_changed=dropin_changed,
+            pending=pending,
+        ):
+            auto_reason = "bridge_only"
+        elif result.in_use:
+            auto_reason = "airplay_in_use"
+    if auto_reason is not None:
+        result.need_restart = False
+        result.deferred = True
+        result.deferred_reason = auto_reason
     if info.masked:
         result.warnings.append(
             _(
@@ -629,7 +807,33 @@ def apply(
             on_step(text)
 
     with apply_lock(ctx):
-        restart = need_restart and info.usable and not defer
+        restart = need_restart and info.usable and not defer and auto_reason is None
+        pending_pid = info.main_pid
+        if (restart or defer) and info.active:
+            # Review S1: unter der Sperre frisch prüfen – hat jemand den Suchdienst inzwischen neu gestartet, gelten
+            # Belegt-Prüfung, Schnappschuss und Suspend der alten MainPID nicht mehr.
+            fresh = unit_info(ctx)
+            changed_pid = not fresh.active or fresh.main_pid != info.main_pid
+            use: list[InUse] = []
+            if changed_pid:
+                if not (auto and restart):
+                    raise PwairplayError(
+                        _(
+                            "Der Suchdienst wurde während apply neu gestartet (PID {old} → {new}): bitte apply erneut "
+                            "ausführen."
+                        ).format(old=info.main_pid, new=fresh.main_pid)
+                    )
+                use = [InUse("unreadable", "", _("Suchdienst wurde inzwischen neu gestartet"))]
+                pending_pid = fresh.main_pid if fresh.active else 0
+            elif auto and restart:
+                use = routing.in_use(read_graph(ctx), info.main_pid)
+            if use:
+                restart = False
+                auto_reason = "airplay_in_use"
+                result.in_use = use
+                result.need_restart = False
+                result.deferred = True
+                result.deferred_reason = auto_reason
         busy: list[BusyOutput] = []
         if (restart or defer) and info.active:
             busy += _busy_outputs(ctx, info.main_pid, hide_ids if defer else None)
@@ -657,6 +861,8 @@ def apply(
                 raise exc
 
         # Schreiben (vorher Stand merken für den Rückfall).
+        if new_bridges:
+            set_hidden(ctx, new_bridges, True)
         if full_changed:
             if cur_full is not None:
                 atomic_write_bytes(files.discover_prev, cur_full, mode=0o644)
@@ -712,12 +918,22 @@ def apply(
             result.collateral += rr.collateral
             mark_pending(ctx, info.main_pid, "hide " + " ".join(sorted(hide_ids)))
             result.pid = info.main_pid
+        elif auto_reason is not None:
+            step(_("Neustart des Suchdienstes aufgeschoben ({why})").format(why=auto_reason))
+            tag = BRIDGE_PENDING if auto_reason == "bridge_only" else "auto " + auto_reason
+            mark_pending(ctx, pending_pid, (tag + " " + " ".join(sorted(fresh_bridge_ids))).strip())
+            result.pid = pending_pid
         elif restart:
+            verb = "restart" if info.active else "start"
+            saved = RoutingSnapshot()
+            if info.active:
+                saved = _before_restart(ctx, result, info.main_pid)
+                result.routing_saved = saved
+            # Marker erst nach Schnappschuss/Suspend (≤ 2 s), damit seine Frist den Neustart wirklich abdeckt.
             marker = _marker(ctx)
             if marker is not None:
                 until = ctx.clock() + timedelta(seconds=wait_s + 5)
                 atomic_write_bytes(marker, until.isoformat(timespec="seconds").encode() + b"\n", mode=0o600)
-            verb = "restart" if info.active else "start"
             step(_("systemctl --user {verb} {unit}").format(verb=verb, unit=DISCOVER_UNIT))
             res = _systemctl(ctx, verb, DISCOVER_UNIT)
             ok, why, pid = (False, res.stderr.strip()[:300], None) if not res.ok else verify(ctx, wait_s)
@@ -735,8 +951,21 @@ def apply(
                 _restore(files.discover_conf, cur_full)
                 if dropin_changed:
                     _systemctl(ctx, "daemon-reload")
+                now = unit_info(ctx)
+                if now.active:
+                    _before_restart(ctx, result, now.main_pid)  # TEARDOWN auch vor dem Rückfall-Neustart
                 _systemctl(ctx, "restart", DISCOVER_UNIT)
                 result.rolled_back = True
+                if new_bridges:
+                    result.warnings.append(
+                        _(
+                            "Rückfall: die Ausblendung der Brücken-Duplikate {ids} bleibt in settings.yaml stehen "
+                            "(★ im Fenster schaltet sie wieder ein)."
+                        ).format(ids=", ".join(new_bridges))
+                    )
+                if not saved.empty:
+                    step(_("Routing zurückholen (Standardausgang, Streams)"))
+                    _restore_routing(ctx, result, saved, wait_s)
                 if marker is not None:
                     remove_entry(marker)
                 return result
@@ -751,7 +980,18 @@ def apply(
 
         if info.usable:
             graph, missing = wait_for_outputs(ctx, p.plan, wait_s if restart else 0.0)
-            result.missing_outputs = missing
+            # Aufgeschoben (auto): neue Ausgänge fehlen erwartungsgemäß bis zum Neustart, keine Standby-Warnung.
+            result.missing_outputs = [] if result.deferred_reason else missing
+            if result.routing_saved is not None and not result.routing_saved.empty:
+                step(_("Routing zurückholen (Standardausgang, Streams)"))
+                _restore_routing(
+                    ctx,
+                    result,
+                    result.routing_saved,
+                    min(wait_s, RESTORE_EXTRA_WAIT_S),
+                    rename=_plan_rename(p.plan),
+                )
+                graph = read_graph(ctx) or graph
             if graph is not None:
                 changes, done, warns = protect_volumes(ctx, graph, p.plan, state)
                 result.volumes = changes

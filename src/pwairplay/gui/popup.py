@@ -23,6 +23,7 @@ from pwairplay.gui import style  # noqa: E402
 from pwairplay.gui.style import add  # noqa: E402
 from pwairplay.gui.tray import TrayActions  # noqa: E402
 from pwairplay.i18n import _  # noqa: E402
+from pwairplay.monitor.tray import ADOPT_LABEL  # noqa: E402
 from pwairplay.monitor.window import PopupItem, PopupModel  # noqa: E402
 
 VOLUME_DEBOUNCE_MS = 150
@@ -149,6 +150,22 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
         self.pending_text.show()
         self.apply_now.show()
         self.pack_start(self.pending, False, False, 0)
+        # S3-1: Neustart aufgeschoben (AirPlay belegt) → neutrale Leiste mit „Jetzt übernehmen“
+        self.deferred = add(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), "pa-infobox")
+        self.deferred.set_margin_start(12)
+        self.deferred.set_margin_end(12)
+        self.deferred.set_margin_bottom(8)
+        self.deferred_text = _label("")
+        self.deferred_text.set_line_wrap(True)
+        self.deferred.pack_start(self.deferred_text, False, False, 0)
+        self.adopt_now = add(Gtk.Button(label=ADOPT_LABEL), "pa-btn")
+        self.adopt_now.set_halign(Gtk.Align.START)
+        self.adopt_now.connect("clicked", lambda _b: actions.adopt_now())
+        self.deferred.pack_start(self.adopt_now, False, False, 0)
+        self.deferred.set_no_show_all(True)
+        self.deferred_text.show()
+        self.adopt_now.show()
+        self.pack_start(self.deferred, False, False, 0)
 
         pick = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         pick.set_margin_start(16)
@@ -238,6 +255,9 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
                 if model.pending_force
                 else _("Suchdienst neu starten")
             )
+            self.deferred_text.set_text(model.deferred_note or "")
+            self.deferred.set_visible(bool(model.deferred_note))
+            self.adopt_now.set_sensitive(model.adopt_sensitive)
             notes = (
                 *model.problems,
                 *((model.setup_note,) if model.setup_note else ()),

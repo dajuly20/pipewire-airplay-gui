@@ -477,6 +477,22 @@ def format_apply(res: ApplyResult, *, show_conf: bool = True) -> str:
                 else _("ausgeführt: systemctl --user {verb} {unit}")
             ).format(verb=verb, unit=DISCOVER_UNIT)
         )
+    elif res.deferred_reason == "airplay_in_use":
+        lines.append(
+            "  "
+            + _(
+                "kein Neustart: über AirPlay läuft gerade etwas ({what}); die Config ist geschrieben, der Neustart "
+                "wird nachgeholt, sobald nichts mehr über AirPlay läuft (oder: airplayctl apply --yes)"
+            ).format(
+                what=", ".join(
+                    sorted({f"{u.app} → {u.sink_label}" if u.app else u.sink_label for u in res.in_use})
+                )
+            )
+        )
+    elif res.deferred_reason == "bridge_only":
+        lines.append(
+            "  " + _("kein Neustart: nur Brücken-Duplikate (AirCast) neu, wirksam beim nächsten Neustart")
+        )
     elif res.deferred:
         lines.append(
             "  "
@@ -490,6 +506,31 @@ def format_apply(res: ApplyResult, *, show_conf: bool = True) -> str:
         lines.append("  " + _("kein Neustart nötig"))
     for name in res.removed_outputs:
         lines.append("  " + _("Ausgang entfernt: {node}").format(node=name))
+    for tid in res.bridge_hidden:
+        lines.append(
+            "  "
+            + _("Brücken-Duplikat (AirCast) ausgeblendet: {id} (★ im Fenster schaltet es wieder ein)").format(
+                id=tid
+            )
+        )
+    if res.suspended:
+        lines.append(
+            "  "
+            + _("vor dem Neustart suspendiert (RTSP-TEARDOWN): {list}").format(list=", ".join(res.suspended))
+        )
+    for o in res.routing_restored:
+        what = _("Standardausgang") if o.kind == "default" else (o.app or f"#{o.serial}")
+        if o.action == "restored":
+            lines.append("  " + _("zurückgeholt: {what} → {node}").format(what=what, node=o.sink_name))
+        else:
+            lines.append("  " + _("unverändert: {what} → {node}").format(what=what, node=o.sink_name))
+    for r in res.routing_gone:
+        lines.append(
+            "  "
+            + _(
+                "Hinweis: {app} lief vorher über {node}, gibt es nach dem Neustart nicht mehr (Programm beendet?)"
+            ).format(app=r.app, node=r.sink_name)
+        )
     if res.dry_run:
         for name in res.legacy_to_remove:
             lines.append("  " + _("würde Ausgang der alten Einrichtung entfernen: {node}").format(node=name))
@@ -749,7 +790,15 @@ def apply_json(
     """``apply``-Objekt in JSON von hide/show/apply: ``dry_run``, ``ok``, ``busy`` (belegt → nicht angewendet),
     ``busy_outputs`` (Liste ``{node_id, node_name, target_id, name, reason: audible|unmeasured, peak, streams}``),
     ``deferred`` (Neustart wird nachgeholt; ausgeblendete Ausgänge direkt entfernt), ``removed_outputs``,
-    ``not_removed``, ``need_restart``, ``restarted``, ``started``, ``rolled_back``, ``missing_outputs``, ``error``."""
+    ``not_removed``, ``need_restart``, ``restarted``, ``started``, ``rolled_back``, ``missing_outputs``, ``error``.
+    S3-1: ``deferred_reason`` (``airplay_in_use`` | ``bridge_only`` | ``null``; nur bei ``ensure --refresh``),
+    ``in_use`` (``[{kind: stream|default|unreadable, node_name, name, app, stream_state}]``), ``bridge_hidden``
+    (eben ausgeblendete Ziel-IDs), ``bridge_outputs``, ``suspended`` (vor dem Neustart suspendierte Ausgänge),
+    ``routing_saved`` (``{default_sink, streams: [{stream_id, serial, app, node_name}]}`` oder ``null``),
+    ``routing_restored``/``routing_failed`` (``[{kind: default|stream, node_name, app, serial, action:
+    restored|unchanged, reason: sink_missing|sink_not_expected|no_serial|command_failed|not_confirmed|unreadable,
+    detail, sink_state}]``), ``routing_gone`` (``[{stream_id, serial, app, node_name}]``: Stream nach dem Neustart
+    nicht mehr da, kein Fehler)."""
     blocked = applied is None and bool(busy_outputs)  # BusyStreaming: nicht angewendet
     outs = list(busy_outputs) if applied is None else list(applied.busy_outputs)  # mit --force: trotzdem
     return {
@@ -770,6 +819,15 @@ def apply_json(
         "started": bool(applied and applied.started),
         "rolled_back": bool(applied and applied.rolled_back),
         "missing_outputs": list(applied.missing_outputs) if applied else [],
+        "deferred_reason": applied.deferred_reason if applied else None,
+        "in_use": [u.to_json() for u in applied.in_use] if applied else [],
+        "bridge_hidden": list(applied.bridge_hidden) if applied else [],
+        "bridge_outputs": list(applied.bridge_outputs) if applied else [],
+        "suspended": list(applied.suspended) if applied else [],
+        "routing_saved": applied.routing_saved.to_json() if applied and applied.routing_saved else None,
+        "routing_restored": [o.to_json() for o in applied.routing_restored] if applied else [],
+        "routing_failed": [o.to_json() for o in applied.routing_failed] if applied else [],
+        "routing_gone": [r.to_json() for r in applied.routing_gone] if applied else [],
         "error": applied.error if applied else error,
     }
 

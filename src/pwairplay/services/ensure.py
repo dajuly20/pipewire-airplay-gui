@@ -28,6 +28,11 @@ Zwei Aufrufer:
      kein ``airplay.<id>``: neue Geräte seit dem letzten apply), stehen in ``unmapped_outputs``. Nur mit
      ``--refresh`` folgt ``apply --yes`` (eigener Dienst startet neu, nicht bei hörbarem Ton → Hinweis), danach
      haben sie eigene Regeln mit ``airplay.<id>`` und lesbarem Namen.
+  5. S3-1: ``--refresh`` ruft ``apply(auto=True)``: ist AirPlay belegt (irgendein Stream auf einem eigenen
+     Ausgang, auch pausiert, oder Standardausgang = eigener Ausgang) oder sind die neuen Ausgänge nur
+     Brücken-Duplikate (AirCast), startet nichts neu; die Config wird geschrieben, der Neustart als ausstehend
+     gemerkt (``refresh_deferred``). Ein späteres ``ensure --refresh`` in Ruhe holt ihn nach – auch wenn dann keine
+     neuen Ausgänge mehr gemeldet werden, aber ein Neustart (außer für Brücken) aussteht.
 
 Nie: pipewire, pipewire-pulse oder wireplumber anfassen (ADR-0005), WirePlumber-Dateien schreiben, sudo.
 
@@ -37,7 +42,12 @@ JSON (``--json``, ``schema_version`` 1): ``ok``, ``changed`` (False = war schon 
 ``uebergang`` | ``start`` | ``null`` = war schon da), ``unit`` (``{source: package|user|none, path,
 enabled_before, active_before}``), ``enabled``, ``started``, ``installed``, ``applied``, ``unmapped_outputs``,
 ``refreshed``, ``reenabled`` (0.1.2: Maske/Sperre aus uninstall nach Neuinstallation aufgehoben), ``warnings``,
-``hints``.
+``hints``. S3-1: ``refresh_deferred`` (bool: Neustart aufgeschoben), ``deferred_reason`` (``airplay_in_use`` |
+``bridge_only`` | ``null``), ``new_devices`` (``[{node_name, name}]``: neue Ausgänge ohne eigene Regel, keine
+Brücken-Duplikate – warten auf den Neustart), ``bridge_outputs`` (node.name der Brücken-Duplikate),
+``bridge_hidden`` (eben ausgeblendete Ziel-IDs), ``in_use`` (``[{kind: stream|default|unreadable, node_name, name,
+app, stream_state}]``), ``routing_restored``/``routing_failed`` (``[{kind, node_name, app, serial, action, reason,
+detail, sink_state}]``, nur nach einem Neustart), ``routing_gone`` (``[{stream_id, serial, app, node_name}]``).
 """
 
 from __future__ import annotations
@@ -183,6 +193,8 @@ class EnsureResult:
     unmapped: list[str] = field(default_factory=list)
     refreshed: bool = False
     reenabled: bool = False
+    #: S3-1: neue Ausgänge ohne Brücken-Duplikate (node.name, Anzeigename)
+    new_devices: list[tuple[str, str]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     hints: list[str] = field(default_factory=list)
     error: tuple[str, str] | None = None
@@ -202,6 +214,11 @@ class EnsureResult:
             or self.reenabled
             or (self.applied is not None and (self.applied.started or self.applied.restarted))
         )
+
+
+def refresh_deferred(res: EnsureResult) -> bool:
+    """S3-1: hat ``--refresh`` den Neustart aufgeschoben (AirPlay belegt bzw. nur Brücken-Duplikate)?"""
+    return res.applied is not None and res.applied.deferred_reason is not None
 
 
 def to_json(res: EnsureResult) -> dict[str, Any]:
@@ -226,6 +243,15 @@ def to_json(res: EnsureResult) -> dict[str, Any]:
         "unmapped_outputs": list(res.unmapped),
         "refreshed": res.refreshed,
         "reenabled": res.reenabled,
+        "refresh_deferred": refresh_deferred(res),
+        "deferred_reason": res.applied.deferred_reason if res.applied is not None else None,
+        "new_devices": [{"node_name": n, "name": label} for n, label in res.new_devices],
+        "bridge_outputs": list(res.applied.bridge_outputs) if res.applied is not None else [],
+        "bridge_hidden": list(res.applied.bridge_hidden) if res.applied is not None else [],
+        "in_use": [u.to_json() for u in res.applied.in_use] if res.applied is not None else [],
+        "routing_restored": [o.to_json() for o in res.applied.routing_restored] if res.applied else [],
+        "routing_failed": [o.to_json() for o in res.applied.routing_failed] if res.applied else [],
+        "routing_gone": [r.to_json() for r in res.applied.routing_gone] if res.applied else [],
         "warnings": list(res.warnings),
         "hints": list(res.hints),
     }
@@ -255,8 +281,21 @@ def format_text(res: EnsureResult) -> str:
         lines.append(
             _("Ausgänge ohne eigene Regel (neue Geräte): {list}").format(list=", ".join(res.unmapped))
         )
-    if res.refreshed:
+    if res.refreshed and not refresh_deferred(res):
         lines.append(_("apply ausgeführt: sie haben jetzt eigene Ausgänge airplay.<id>."))
+    if res.applied is not None and res.applied.bridge_hidden:
+        lines.append(
+            _("Brücken-Duplikat (AirCast) ausgeblendet: {list}").format(
+                list=", ".join(res.applied.bridge_hidden)
+            )
+        )
+    for o in res.applied.routing_restored if res.applied is not None else ():
+        if o.action == "restored":
+            lines.append(
+                _("Zurückgeholt: {what} → {node}").format(
+                    what=o.app or _("Standardausgang"), node=o.sink_name
+                )
+            )
     if res.ok and not res.changed and not res.prestart:
         lines.append(_("War schon eingerichtet, nichts geändert."))
     for w in res.warnings:
@@ -518,15 +557,24 @@ def ensure(
 
 
 def _finish(ctx: SystemContext, res: EnsureResult, *, refresh: bool) -> EnsureResult:
-    from pwairplay.services.apply import apply, read_graph
+    from pwairplay.services.apply import BRIDGE_PENDING, apply, read_graph, unit_info
+    from pwairplay.services.hide_now import apply_pending, pending_reason
 
     graph = read_graph(ctx)
     if graph is None:
         return res
     res.unmapped = unmapped_outputs(graph)
-    if res.unmapped and refresh and res.ok:
+    waiting = False  # S3-1: steht ein echter (nicht nur Brücken-)Neustart aus?
+    if refresh and res.ok and not res.unmapped:
+        info = unit_info(ctx)
+        waiting = (
+            info.active
+            and apply_pending(ctx, info.main_pid)
+            and not (pending_reason(ctx) or "").startswith(BRIDGE_PENDING)
+        )
+    if (res.unmapped or waiting) and refresh and res.ok:
         try:
-            applied = apply(ctx, yes=True)
+            applied = apply(ctx, yes=True, auto=True)
         except BusyStreaming:
             res.hints.append(
                 _(
@@ -539,12 +587,26 @@ def _finish(ctx: SystemContext, res: EnsureResult, *, refresh: bool) -> EnsureRe
             res.warnings.append(_("apply nicht möglich: {detail}").format(detail=exc))
             return res
         res.applied = applied
+        g2 = read_graph(ctx)
         if applied.ok:
-            res.refreshed = True
-            g2 = read_graph(ctx)
+            res.refreshed = applied.deferred_reason is None
             res.unmapped = unmapped_outputs(g2) if g2 is not None else res.unmapped
+            if applied.deferred_reason == "airplay_in_use":
+                res.hints.append(
+                    _(
+                        "Neue Geräte werden übernommen, sobald nichts über AirPlay läuft (Jetzt übernehmen: "
+                        "Neu einlesen bzw. airplayctl apply --yes)."
+                    )
+                )
         else:
             res.error = ("apply_failed", applied.error or _("apply fehlgeschlagen"))
+        g = g2 or graph
+        bridge = set(applied.bridge_outputs)
+        res.new_devices = [
+            (n, str(node.props.get("node.description") or n) if (node := _node(g, n)) else n)
+            for n in res.unmapped
+            if n not in bridge
+        ]
     elif res.unmapped and not refresh:
         res.hints.append(
             _(
@@ -552,3 +614,7 @@ def _finish(ctx: SystemContext, res: EnsureResult, *, refresh: bool) -> EnsureRe
             )
         )
     return res
+
+
+def _node(graph: PwGraph, name: str) -> Any:
+    return next((n for n in graph.nodes.values() if n.name == name), None)

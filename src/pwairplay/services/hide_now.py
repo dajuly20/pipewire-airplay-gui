@@ -22,9 +22,9 @@ verschwunden sein (Links an den zerstörten Node verschwinden erwartungsgemäß 
 Grenze: Das raop-sink-Modul im eigenen Prozess bleibt als Leiche bis zum nächsten Neustart (harmlos, nur eigener
 Prozess). Meldet sich das Gerät per mDNS neu (Standby/zurück), legt raop-discover den Ausgang mit den **alten**
 Regeln wieder an. Deshalb bleibt ``apply-pending`` (mit der MainPID des Suchdienstes; gilt nur für genau diesen
-Prozess) gesetzt, bis ein ``apply`` den Suchdienst neu gestartet hat. Ein automatisches ``apply`` im Tray gibt es
-noch nicht (Vorschlag im ADR-0005-Nachtrag S2-16); bis dahin ``airplayctl apply --yes`` bzw. der Knopf
-„Jetzt anwenden“ im Fenster.
+Prozess) gesetzt, bis ein ``apply`` den Suchdienst neu gestartet hat: manuell (``airplayctl apply --yes``, Knopf
+„Jetzt anwenden“ im Fenster) oder automatisch über ``ensure --refresh`` (S3-1, ``apply(auto=True)``), dann aber nur,
+solange nichts über AirPlay läuft (sonst bleibt der Neustart weiter aufgeschoben, ADR-0005 Nachtrag S3-1).
 """
 
 from __future__ import annotations
@@ -309,6 +309,18 @@ def apply_pending(ctx: SystemContext, main_pid: int | None = None) -> bool:
     if main_pid is None:
         return True
     return bool(first) and first[0] == f"pid={main_pid}" and main_pid > 0
+
+
+def pending_reason(ctx: SystemContext) -> str | None:
+    """Grund im Marker (zweite Zeile, z. B. ``hide kueche`` oder ``auto airplay_in_use …``); None = kein Marker."""
+    p = pending_path(ctx)
+    if p is None:
+        return None
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    return lines[1] if len(lines) > 1 else ""
 
 
 def mark_pending(ctx: SystemContext, main_pid: int | None, reason: str) -> None:

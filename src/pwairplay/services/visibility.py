@@ -20,12 +20,13 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Literal
 
 from pwairplay.config import Config, LoadResult, edit_hide_ids, load, merge, preview_settings, update_settings
 from pwairplay.errors import ConfigInvalid, ConfigTooNew, NoMusicAssistantTargets
 from pwairplay.i18n import _
-from pwairplay.model import Found, Target
+from pwairplay.model import Found, KnownTarget, Target
 
 if TYPE_CHECKING:
     from pwairplay.system.context import SystemContext
@@ -44,6 +45,52 @@ def is_music_assistant(target: Target) -> bool:
         if text and MA_SUFFIX_RE.search(unicodedata.normalize("NFC", text)):
             return True
     return False
+
+
+#: AirCast/AirConnect-Brücke (Chromecast → AirPlay): Rechnername enthält „aircast“ (live 06.12.:
+#: ``<hex>-aircast.local``), und der Anzeigename trägt oft ein „+“ am Ende („Onkyo TX-NR575E E6C195+“).
+#: Nur als eigenes Label des Rechnernamens (``…-aircast.local``, ``aircast.local``), nicht als beliebiger Teil.
+AIRCAST_HOST_RE = re.compile(r"(^|[.-])aircast(\.|$)", re.IGNORECASE)
+#: Originale aus ``state.json`` zählen nur, wenn sie höchstens so lange nicht mehr gesehen wurden.
+KNOWN_ORIGINAL_MAX_AGE = timedelta(days=30)
+
+
+def _bridge_like(t: Target) -> bool:
+    return bool(t.hostname and AIRCAST_HOST_RE.search(t.hostname)) or _display_name(t).rstrip().endswith("+")
+
+
+def _twin_key(name: str) -> str:
+    return _norm(name).rstrip().rstrip("+").rstrip()
+
+
+def bridge_duplicates(
+    targets: Sequence[Target], known: Iterable[KnownTarget] = (), *, now: datetime | None = None
+) -> list[Target]:
+    """Ziele, die nur ein **Brücken-Duplikat** eines schon vorhandenen Geräts sind (S3-1).
+
+    Brücke = Rechnername enthält ``aircast`` **oder** der Anzeigename endet auf ``+``. Duplikat = es gibt ein
+    anderes Ziel (gefunden oder von Hand), das selbst keine Brücke ist, mit gleichem Anzeigenamen ohne ``+``
+    (ohne Groß/Klein), oder ein solches bekanntes Ziel in ``state.json`` (``known``: das Original ist gerade im
+    Standby; nur mit ``last_seen`` höchstens :data:`KNOWN_ORIGINAL_MAX_AGE` vor ``now``, ohne ``now`` keine). Eine
+    Brücke **ohne** Original ist der einzige Weg zu ihrem Gerät und gilt nicht als Duplikat."""
+    originals: dict[str, set[str]] = {}
+    for t in targets:
+        if not _bridge_like(t):
+            originals.setdefault(_twin_key(_display_name(t)), set()).add(str(t.id))
+    for kt in known:
+        if now is None or now - kt.last_seen > KNOWN_ORIGINAL_MAX_AGE:
+            continue
+        fp = kt.fingerprint
+        if AIRCAST_HOST_RE.search(fp.hostname) or fp.display_name.rstrip().endswith("+"):
+            continue
+        originals.setdefault(_twin_key(fp.display_name), set()).add(str(kt.id))
+    return [
+        t
+        for t in targets
+        if t.found == Found.FOUND
+        and _bridge_like(t)
+        and bool(originals.get(_twin_key(_display_name(t)), set()) - {str(t.id)})
+    ]
 
 
 @dataclass(frozen=True, slots=True)

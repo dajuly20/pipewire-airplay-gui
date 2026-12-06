@@ -22,7 +22,7 @@ import re
 import shutil
 import unicodedata
 from collections import deque
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -69,6 +69,8 @@ ENABLED_UNIT_STATES = frozenset({"enabled", "enabled-runtime", "static", "genera
 ACTIVE_UNIT_STATES = frozenset({"active", "activating", "reloading"})
 LABEL_MAX = 60
 EVENTS_MAX = 200
+#: S3-1: aufgeschobenes ``ensure --refresh`` höchstens so oft nachholen (seit dem letzten Aufruf)
+DEFERRED_RETRY_S = 60.0
 
 
 class IconState(StrEnum):
@@ -208,6 +210,14 @@ class TrayState:
     events: tuple[str, ...] = ()
     #: Ausgang (Node-ID) → Programme, die ihn mitlesen (Stream/Input am Monitor, z. B. pavucontrol, S2-7)
     readers: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
+    #: S3-1: ``ensure --refresh`` hat den Neustart aufgeschoben, weil über AirPlay etwas läuft (blaue Leiste)
+    refresh_deferred: bool = False
+    #: S3-1: Anzeigenamen der neuen Geräte, die auf den aufgeschobenen Neustart warten
+    deferred_devices: tuple[str, ...] = ()
+    #: S3-1: nach dem letzten Neustart nicht zurückgeholt (Warn-Leiste), None = nichts offen
+    routing_note: str | None = None
+    #: S3-1: ``ensure --refresh`` des Trays läuft gerade → „Neu einlesen“/„Jetzt übernehmen“ gesperrt
+    ensure_running: bool = False
 
     def sink(self, node_id: int | None) -> SinkInfo | None:
         return next((s for s in self.sinks if s.node_id == node_id), None)
@@ -280,6 +290,10 @@ class MenuModel:
     setup_retry: bool = False
     #: bewusst abgeschaltet (maskiert) → Knopf/Menüpunkt „Wieder einschalten“ (statt Warnung)
     setup_reenable: bool = False
+    #: S3-1: Neustart aufgeschoben → Hinweis + „Jetzt übernehmen (AirPlay setzt kurz aus)“
+    deferred_note: str | None = None
+    #: S3-1: „Neu einlesen“ und „Jetzt übernehmen“ bedienbar (False, solange ``ensure --refresh`` läuft)
+    reapply_sensitive: bool = True
 
 
 # ---------------------------------------------------------------- Texte
@@ -689,6 +703,8 @@ def _problems(state: TrayState) -> tuple[str, ...]:
                 name=clean_text(act.display), state=text(LABEL_TEXTS, act.label.value)
             )
         )
+    if state.routing_note:
+        out.append(state.routing_note)
     return tuple(out)
 
 
@@ -741,7 +757,156 @@ def build_menu(state: TrayState) -> MenuModel:
         setup_running=setup is not None and setup.running,
         setup_retry=setup is not None and setup.failed,
         setup_reenable=setup is not None and setup.off,
+        deferred_note=deferred_text(state.deferred_devices) if state.refresh_deferred else None,
+        reapply_sensitive=not state.ensure_running,
     )
+
+
+# ---------------------------------------------------------------- S3-1: aufgeschobener Neustart, Routing
+
+
+ADOPT_LABEL = _("Jetzt übernehmen (AirPlay setzt kurz aus)")
+#: ``routing_failed[].reason`` → Text (Backend ``services/routing.py``)
+ROUTE_REASONS: Mapping[str, str] = {
+    "sink_missing": _("Ausgang nach dem Neustart nicht wieder da"),
+    "no_serial": _("Stream ohne Kennung"),
+    "command_failed": _("Befehl fehlgeschlagen"),
+    "not_confirmed": _("nicht bestätigt"),
+    "unreadable": _("PipeWire nicht lesbar"),
+    "sink_not_expected": _(
+        "Ausgang gibt es nach den neuen Regeln nicht mehr (ausgeblendet oder ohne eigene Regel)"
+    ),
+}
+
+
+def _own_airplay(sink: SinkInfo) -> bool:
+    return sink.airplay or sink.name.startswith(("airplay.", "raop_sink."))
+
+
+def airplay_free(state: TrayState) -> bool:
+    """Läuft gerade nichts über AirPlay? Kein Stream (auch pausiert) an einem ``airplay.*``/``raop_sink.*``-Ausgang
+    und der Standardausgang ist kein AirPlay. PipeWire nicht lesbar bzw. keine Ausgänge bekannt → nicht frei."""
+    if state.pipewire_error is not None or not state.sinks:
+        return False
+    default = state.default_sink
+    if default is not None and _own_airplay(default):
+        return False
+    air = {s.node_id for s in state.sinks if _own_airplay(s)}
+    return not any(st.sink_id in air for st in state.streams)
+
+
+def deferred_text(names: Sequence[str]) -> str:
+    if names:
+        return _(
+            "Neue Geräte gefunden: {names}. Sie werden übernommen, sobald nichts über AirPlay läuft."
+        ).format(names=", ".join(names))
+    return _("Neue Geräte gefunden. Sie werden übernommen, sobald nichts über AirPlay läuft.")
+
+
+def adopt_busy_text(outputs: Sequence[str] = ()) -> str:
+    """„Jetzt übernehmen“ traf auf hörbaren Ton (BusyStreaming): orange Leiste mit „Jetzt anwenden“ (S2-16)."""
+    if outputs:
+        return _("Übernehmen der neuen Geräte wartet, weil über {outs} Ton läuft.").format(
+            outs=", ".join(outputs)
+        )
+    return _("Übernehmen der neuen Geräte wartet, weil gerade Ton über AirPlay läuft.")
+
+
+def deferred_reason(data: Mapping[str, Any]) -> bool:
+    """``ensure --json``: Neustart aufgeschoben, weil über AirPlay etwas läuft (``bridge_only`` zählt nicht)."""
+    return data.get("refresh_deferred") is True and data.get("deferred_reason") == "airplay_in_use"
+
+
+def new_device_names(raw: object) -> tuple[str, ...]:
+    """``new_devices`` (``[{node_name, name}]``) → Anzeigenamen."""
+    if not isinstance(raw, list):
+        return ()
+    out = [
+        clean_text(str(d.get("name") or d.get("node_name")), 60)
+        for d in raw
+        if isinstance(d, dict) and (d.get("name") or d.get("node_name"))
+    ]
+    return tuple(dict.fromkeys(out))
+
+
+def _sink_text(state: TrayState, node_name: str) -> str:
+    sink = state.sink_by_name(node_name)
+    if sink is None:
+        return clean_text(node_name, 60)
+    return _local_label(sink) if not sink.airplay else clean_text(sink.display, 60)
+
+
+def routing_texts(
+    state: TrayState, restored: object, failed: object
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``routing_restored``/``routing_failed`` → (Ereignisse „zurückgeholt“, Warnungen „nicht zurückgeholt“).
+    ``action: unchanged`` (war schon richtig) erscheint nicht."""
+
+    def what(o: Mapping[str, Any]) -> str:
+        if o.get("kind") == "default":
+            return _("Standardausgang")
+        if o.get("app"):
+            return clean_text(str(o["app"]), 40)
+        return _("Stream #{serial}").format(serial=o.get("serial") or "?")
+
+    ok: list[str] = []
+    for o in restored if isinstance(restored, list) else ():
+        if isinstance(o, dict) and o.get("action") == "restored":
+            ok.append(
+                _("Nach dem Neustart zurückgeholt: {what} → {out}").format(
+                    what=what(o), out=_sink_text(state, str(o.get("node_name") or "?"))
+                )
+            )
+    bad: list[str] = []
+    for o in failed if isinstance(failed, list) else ():
+        if not isinstance(o, dict):
+            continue
+        reason = str(o.get("reason") or "")
+        why = ROUTE_REASONS.get(reason, clean_text(reason, 40) or "?")
+        if reason == "command_failed" and o.get("detail"):
+            why += ": " + clean_text(str(o["detail"]), 80)
+        bad.append(
+            _("Nach dem Neustart nicht zurückgeholt: {what} → {out} ({why})").format(
+                what=what(o), out=_sink_text(state, str(o.get("node_name") or "?")), why=why
+            )
+        )
+    return tuple(ok), tuple(bad)
+
+
+def gone_texts(state: TrayState, raw: object) -> tuple[str, ...]:
+    """``routing_gone`` (``[{stream_id, serial, app, node_name}]``): Stream war vor dem Neustart da, danach nicht
+    mehr – nur als Ereignis."""
+    out: list[str] = []
+    for o in raw if isinstance(raw, list) else ():
+        if not isinstance(o, dict):
+            continue
+        app = (
+            clean_text(str(o["app"]), 40)
+            if o.get("app")
+            else _("Stream #{serial}").format(serial=o.get("serial") or "?")
+        )
+        out.append(
+            _("{app} lief vorher auf {out}, gibt es nach dem Neustart nicht mehr (Programm beendet?)").format(
+                app=app, out=_sink_text(state, str(o.get("node_name") or "?"))
+            )
+        )
+    return tuple(out)
+
+
+def bridge_names(state: TrayState, raw: object) -> tuple[str, ...]:
+    """``bridge_hidden`` (Ziel-IDs) → Anzeigenamen aus dem Statusbericht (sonst die ID)."""
+    if not isinstance(raw, list):
+        return ()
+    names = {str(t.id): t.name for t in (state.report.targets if state.report is not None else ())}
+    return tuple(clean_text(names.get(str(tid), str(tid)), 60) for tid in raw if tid)
+
+
+def _json_dict(res: CommandResult) -> dict[str, Any] | None:
+    try:
+        data = json.loads(res.stdout) if res.stdout.strip().startswith("{") else None
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
 
 
 # ---------------------------------------------------------------- Ergebnis von airplayctl hide/show --json
@@ -1064,6 +1229,12 @@ class TrayMonitor:
         #: R-10: Ausgänge ohne eigene Regel, für die ``ensure --refresh`` schon lief (je Gerät einmal pro Start)
         self._named_tried: set[str] = set()
         self._name_op: Op[Any] | None = None
+        #: S3-1: aufgeschobener Neustart (Anzeigenamen der neuen Geräte), None = nichts aufgeschoben
+        self._deferred: tuple[str, ...] | None = None
+        self._last_ensure = -math.inf  # letzter Aufruf von ``ensure --refresh`` (Drosselung)
+        #: S3-1: wird gerufen, wenn ein Aufschub erledigt ist (GUI setzt dann ihre Belegt-Meldung zurück)
+        self.on_deferred_cleared: Callable[[], None] | None = None
+        self._routing_note: str | None = None
 
     # -- Einlesen
     def refresh(self, *, full: bool = False) -> Op[TrayState]:
@@ -1154,6 +1325,10 @@ class TrayMonitor:
             events=tuple(self.events),
             recently_shown=frozenset(self._recently_shown),
             setup=self._setup,
+            refresh_deferred=self._deferred is not None,
+            deferred_devices=self._deferred or (),
+            routing_note=self._routing_note,
+            ensure_running=self.ensure_running,
         )
         return self.state
 
@@ -1185,6 +1360,9 @@ class TrayMonitor:
             errors: list[str] = yield audio.release_targets(self.ctx, plan.release)
             errors += yield audio.set_mute(self.ctx, [ser for _sid, ser in unmute], False)
             self._muted.clear()
+            if not errors and self._routing_note is not None:  # von Hand neu gewählt: Warnung erledigt
+                self._routing_note = None
+                self._publish()
             return errors
 
         return spawn(flow(), self.ctx.loop)
@@ -1228,11 +1406,27 @@ class TrayMonitor:
         self._remember_volume(node_id, new)
         return audio.set_volume(self.ctx, node_id, new)
 
-    def reapply(self) -> Op[CommandResult]:
-        """„Neu einlesen“: ``airplayctl apply --yes`` (eigener Suchdienst, nie das Haupt-PipeWire)."""
-        if not self.airplayctl:
+    def reapply(self) -> Op[ApplyNowResult]:
+        """„Neu einlesen“: ``airplayctl apply --yes --json`` (eigener Suchdienst, nie das Haupt-PipeWire); kennt ein
+        älteres airplayctl ``--json`` nicht (Exit 2), wird mit ``--quiet`` wiederholt. Brücken und Routing nach dem
+        Neustart wie bei :meth:`apply_now`; Erfolg erledigt einen aufgeschobenen Neustart (S3-1)."""
+        cmd = self.airplayctl
+        if not cmd:
             return Op.failed(PwairplayError(_("airplayctl nicht gefunden")))
-        return self.ctx.runner.run([self.airplayctl, "apply", "--yes", "--quiet"], timeout=APPLY_TIMEOUT_S)
+
+        def flow() -> Generator[Op[Any], Any, ApplyNowResult]:
+            res: CommandResult = yield self.ctx.runner.run(
+                [cmd, "apply", "--yes", "--json"], timeout=APPLY_TIMEOUT_S
+            )
+            if res.returncode == 2 and "--json" in res.stderr:
+                res = yield self.ctx.runner.run([cmd, "apply", "--yes", "--quiet"], timeout=APPLY_TIMEOUT_S)
+            out = apply_force_outcome(res)
+            self.note_apply_output(res)
+            if out.ok:
+                self.clear_deferred(_("neue Geräte übernommen (Neu einlesen)"))
+            return out
+
+        return spawn(flow(), self.ctx.loop)
 
     def mark_shown(self, ids: Sequence[str]) -> None:
         """S2-16: diese Ziele wurden eingeblendet; bis ihr Ausgang da ist, gilt das als ausstehend."""
@@ -1259,6 +1453,9 @@ class TrayMonitor:
                 if out.ok
                 else _("Anwenden fehlgeschlagen: {e}").format(e=out.error),
             )
+            self.note_apply_output(res)
+            if out.ok and self._deferred is not None:
+                self.clear_deferred(_("neue Geräte übernommen"))
             return out
 
         return spawn(flow(), self.ctx.loop)
@@ -1436,44 +1633,22 @@ class TrayMonitor:
 
     def auto_name_new(self) -> Op[tuple[str, ...]] | None:
         """Neue Geräte über die Auffangregel (``airplay.managed`` ohne ``airplay.<id>``) bekommen einen eigenen,
-        benannten Ausgang: **je Gerät einmal pro Start** ``airplayctl ensure --refresh --json`` (prüft selbst auf
-        hörbaren Ton; dann nur Hinweis, kein erneuter Versuch). Ergebnis: die benannten Ausgänge (node.name)."""
+        benannten Ausgang: **je Gerät einmal pro Start** ``airplayctl ensure --refresh --json``. Läuft gerade etwas
+        über AirPlay, schiebt das Backend den Neustart auf (S3-1, ``refresh_deferred``) → blaue Leiste, Nachholen
+        über :meth:`retry_deferred`. Ergebnis: die benannten Ausgänge (node.name)."""
         st = self.state
         cmd = self.airplayctl
         new = tuple(n for n in st.unmapped if n not in self._named_tried)
-        if (
-            not new
-            or not cmd
-            or not st.service_configured
-            or st.pipewire_error is not None
-            or (self._name_op is not None and not self._name_op.done())
-            or (self._setup_op is not None and not self._setup_op.done())
-        ):
+        if not new or not cmd or not self._may_ensure():
             return None
         self._named_tried.update(new)
         labels = {n: clean_text(s.display if (s := st.sink_by_name(n)) else n) for n in new}
 
         def flow() -> Generator[Op[Any], Any, tuple[str, ...]]:
-            try:
-                res: CommandResult = yield self.ctx.runner.run(
-                    [cmd, "ensure", "--refresh", "--json"], timeout=SETUP_TIMEOUT_S
-                )
-            except PwairplayError as exc:
-                self.log_event(
-                    _("fehler"), _("Neues Gerät benennen: {e}").format(e=clean_text(str(exc), 160))
-                )
+            got = yield from self._ensure_refresh(cmd, _("Neues Gerät benennen: {e}"))
+            if got is None:
                 return ()
-            try:
-                data = json.loads(res.stdout) if res.stdout.strip().startswith("{") else None
-            except ValueError:
-                data = None
-            if not isinstance(data, dict):
-                tail = (
-                    " / ".join((res.stderr or res.stdout).strip().splitlines()[-2:])
-                    or f"Exit {res.returncode}"
-                )
-                self.log_event(_("fehler"), _("Neues Gerät benennen: {e}").format(e=clean_text(tail, 160)))
-                return ()
+            res, data = got
             left = {str(x) for x in data.get("unmapped_outputs") or ()}
             named = tuple(n for n in new if n not in left) if data.get("refreshed") else ()
             for n in named:
@@ -1489,11 +1664,155 @@ class TrayMonitor:
                         name=", ".join(rest), why=why or f"Exit {res.returncode}"
                     ),
                 )
+            self._note_ensure(data, fallback=tuple(rest))
             return named
 
-        op = spawn(flow(), self.ctx.loop)
+        return self._track_ensure(spawn(flow(), self.ctx.loop))
+
+    def retry_deferred(self) -> Op[bool] | None:
+        """S3-1: aufgeschobenen Neustart in Ruhe nachholen. Nach jedem Einlesen aufrufen: steht ein Aufschub aus und
+        ist AirPlay jetzt frei (:func:`airplay_free`), einmal ``ensure --refresh --json``. Höchstens alle
+        :data:`DEFERRED_RETRY_S` Sekunden seit dem letzten ``ensure --refresh`` (schiebt das Backend erneut auf,
+        frühestens nach weiteren 60 s; das ist der Schutz gegen Schleifen). ``_named_tried`` spielt keine Rolle.
+        Ergebnis: True = übernommen; None = nichts zu tun."""
+        cmd = self.airplayctl
+        if (
+            self._deferred is None
+            or not airplay_free(self.state)
+            or not cmd
+            or not self._may_ensure()
+            or self.ctx.loop.now() - self._last_ensure < DEFERRED_RETRY_S
+        ):
+            return None
+        self.log_event(_("aufschub"), _("AirPlay ist frei – aufgeschobener Neustart wird nachgeholt"))
+
+        def flow() -> Generator[Op[Any], Any, bool]:
+            got = yield from self._ensure_refresh(cmd, _("Nachholen fehlgeschlagen: {e}"))
+            if got is None:
+                return False
+            self._note_ensure(got[1])
+            return self._deferred is None
+
+        return self._track_ensure(spawn(flow(), self.ctx.loop))
+
+    @property
+    def ensure_running(self) -> bool:
+        """Läuft gerade ein ``ensure --refresh`` des Trays (Benennen bzw. Nachholen)?"""
+        return self._name_op is not None and not self._name_op.done()
+
+    def _track_ensure(self, op: Op[Any]) -> Op[Any]:
         self._name_op = op
+        self._publish()
+        op.add_done(lambda _o: self._publish())
         return op
+
+    def _may_ensure(self) -> bool:
+        st = self.state
+        return (
+            st.service_configured
+            and st.pipewire_error is None
+            and (self._name_op is None or self._name_op.done())
+            and (self._setup_op is None or self._setup_op.done())
+        )
+
+    def _ensure_refresh(
+        self, cmd: str, err_text: str
+    ) -> Generator[Op[Any], Any, tuple[CommandResult, dict[str, Any]] | None]:
+        """``airplayctl ensure --refresh --json`` über den Runner; Fehler bzw. kein JSON → Ereignis, None."""
+        self._last_ensure = self.ctx.loop.now()
+        try:
+            res: CommandResult = yield self.ctx.runner.run(
+                [cmd, "ensure", "--refresh", "--json"], timeout=SETUP_TIMEOUT_S
+            )
+        except PwairplayError as exc:
+            self.log_event(_("fehler"), err_text.format(e=clean_text(str(exc), 160)))
+            return None
+        data = _json_dict(res)
+        if data is None:
+            tail = (
+                " / ".join((res.stderr or res.stdout).strip().splitlines()[-2:]) or f"Exit {res.returncode}"
+            )
+            self.log_event(_("fehler"), err_text.format(e=clean_text(tail, 160)))
+            return None
+        return res, data
+
+    def _note_ensure(self, data: Mapping[str, Any], *, fallback: tuple[str, ...] = ()) -> None:
+        """Ergebnis von ``ensure --refresh --json`` übernehmen: Aufschub (blaue Leiste), nachgeholt, Brücken,
+        Routing nach dem Neustart."""
+        if deferred_reason(data):
+            names = new_device_names(data.get("new_devices")) or fallback or (self._deferred or ())
+            if self._deferred is None:
+                self.log_event(
+                    _("aufschub"),
+                    _("Neustart aufgeschoben, weil über AirPlay etwas läuft: {names}").format(
+                        names=", ".join(names) or _("neue Geräte")
+                    ),
+                )
+            self._deferred = names
+        elif self._deferred is not None and data.get("ok", True) is not False and data.get("refreshed"):
+            self.clear_deferred(_("aufgeschobener Neustart nachgeholt, neue Geräte übernommen"))
+        elif (
+            self._deferred is not None
+            and data.get("ok", True) is not False
+            and not data.get("unmapped_outputs")
+        ):
+            self.clear_deferred(
+                _("kein Neustart mehr nötig")
+            )  # nichts mehr offen (z. B. anderweitig neu gestartet)
+        self._note_restart(data)
+        self._publish()
+
+    def note_apply_output(self, res: CommandResult) -> None:
+        """Ausgabe von ``airplayctl apply|hide|show … --json`` auswerten: Brücken und Routing nach dem Neustart
+        (``apply``-Objekt) als Ereignisse bzw. Warn-Leiste. Ohne JSON: nichts."""
+        data = _json_dict(res)
+        applied = data.get("apply") if data is not None else None
+        if isinstance(applied, dict):
+            self._note_restart(applied)
+            self._publish()
+
+    def _note_restart(self, data: Mapping[str, Any]) -> None:
+        for name in bridge_names(self.state, data.get("bridge_hidden")):
+            self.log_event(
+                _("brücke"),
+                _("AirCast-Brücke {name} erkannt und ausgeblendet (★ zum Einblenden)").format(name=name),
+            )
+        restored, failed = data.get("routing_restored"), data.get("routing_failed")
+        ok, bad = routing_texts(self.state, restored, failed)
+        for t in ok:
+            self.log_event(_("zurück"), t)
+        for t in bad:
+            self.log_event(_("warnung"), t)
+        for t in gone_texts(self.state, data.get("routing_gone")):
+            self.log_event(_("zurück"), t)
+        if bad:
+            self._routing_note = " · ".join(bad)
+        elif (
+            data.get("restarted") is True
+            or data.get("refreshed") is True
+            or (isinstance(restored, list) and bool(restored))
+        ):
+            self._routing_note = None  # erfolgreicher Neustart ohne Fehlschlag: Warnung erledigt
+
+    def clear_deferred(self, why: str | None = None) -> None:
+        """Aufschub erledigt (Neustart lief, z. B. „Jetzt übernehmen“ oder „Neu einlesen“)."""
+        if self._deferred is None:
+            return
+        self._deferred = None
+        if why:
+            self.log_event(_("aufschub"), why)
+        self._publish()
+        if self.on_deferred_cleared is not None:
+            self.on_deferred_cleared()
+
+    def _publish(self) -> None:
+        self.state = replace(
+            self.state,
+            refresh_deferred=self._deferred is not None,
+            deferred_devices=self._deferred or (),
+            routing_note=self._routing_note,
+            ensure_running=self.ensure_running,
+        )
 
     def clear_setup_note(self) -> None:
         """Den Hinweis „Einrichtung fertig“ nach kurzer Zeit wieder ausblenden (Fehler bleiben stehen)."""

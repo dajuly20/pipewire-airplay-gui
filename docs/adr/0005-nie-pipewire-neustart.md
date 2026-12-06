@@ -351,3 +351,40 @@ Liegengebliebene eigene `mic-*.raw`/`level-*.raw` (Prozess tot) werden beim Star
 Wieder-Einschalten nach uninstall nur nach **frischer Installation**: postinst schreibt bei `configure` ohne alte
 Version `/var/lib/pipewire-airplay-gui/installed-at`, postrm entfernt den Ordner bei `purge`; `ensure` vergleicht
 mit dieser Datei (fehlt sie oder ist sie älter als die Markierung → gleiche Installation, `masked_by_uninstall`).
+
+## Nachtrag S3-1 (06.12.2026): Suchdienst nie beiläufig neu starten, Routing retten, TEARDOWN
+
+**Anlass:** Ein automatisches `ensure --refresh` (R-10, neues Gerät = AirCast-Brücke „…+“ auf `…-aircast.local`)
+startete den eigenen Suchdienst neu, während der Standardausgang ein eigener AirPlay-Ausgang war und Chrome
+(pausiert) darauf lag. `services.busy` zählt nur hörbaren Ton, deshalb lief der Neustart; Chrome fiel auf Bluetooth,
+Standard und Stream kamen nie zurück. Danach hing der Receiver (raop-sink 1.0.5 schickt beim Beenden kein TEARDOWN).
+
+1. **Automatik strenger (`apply(auto=True)`, nur aus `ensure --refresh`):** belegt ist AirPlay schon, wenn
+   **irgendein** Stream (auch pausiert/stumm/0 %) mit einem Ausgang des Suchdienst-Prozesses verbunden ist (Link oder
+   gemerktes Ziel in Metadaten `default`) oder der Standardausgang einer davon ist (`services.routing.in_use`; pw-dump
+   nicht lesbar = belegt). Dann: Config schreiben, Neustart über `apply-pending` merken, `deferred_reason =
+   airplay_in_use`. Ein späteres `ensure --refresh` in Ruhe holt ihn nach. Manuelles apply bleibt bei S2-16 (hörbar,
+   `--force`).
+2. **Routing über jeden Neustart** (auch `--force`, auch Rückfall): vorher Standardausgang und Streams (`object.serial`
+   → `node.name` des Ausgangs) merken, danach bei gleichem `node.name` `wpctl set-default` bzw. `pactl
+   move-sink-input` und nachkontrollieren; fehlt der Ausgang: melden, nichts raten. Dass WirePlumber das Ziel per
+   `move-sink-input` merkt (ADR-0004), ist hier gewollt: es ist das Ziel von vorher.
+3. **TEARDOWN vor dem Neustart:** jeder eigene `airplay.*`-Ausgang, der nicht `suspended` ist, wird mit
+   `pactl suspend-sink <name> 1` suspendiert (≤ 0,5 s Wartezeit). `suspend-sink` bleibt in `guard_argv` gesperrt;
+   erlaubt ist es nur mit dem neuen, engen `OwnSinkSuspendGrant` (genau dieser Name, Muster `airplay.<id>`, nur
+   Wert `1`, erzeugt nur in `services/routing.py` nach frischer Prüfung Client-PID == MainPID; statischer Test).
+   Suspendieren hält kein Gerät und keinen Dienst an, es beendet nur die RAOP-Sitzung des eigenen Ausgangs; das
+   nächste Abspielen baut sie neu auf. Fehler sind Warnungen. `routing.reconnect_output` nutzt dasselbe für einen
+   späteren „Neu verbinden“-Knopf.
+4. **Brücken-Duplikate:** Ziel mit `aircast` im Rechnernamen oder `+` am Namensende **und** einem Original gleichen
+   Namens (gefunden oder in `state.json`) wird beim ersten Sehen in `settings.yaml` (`rules.hide_ids`) ausgeblendet
+   (★ aus, normal wieder einschaltbar) und löst bei `auto` keinen Neustart aus (`deferred_reason = bridge_only`,
+   Marker `auto bridge_only`, den nur ein manuelles apply oder eine echte Änderung einlöst). Eine Brücke ohne
+   Original ist der einzige Weg zu ihrem Gerät und bleibt ein normales Ziel.
+5. **Nach Review:** Ob ein Stream zu uns gehört, entscheidet der **Link**. Gemerkte Ziele in den Metadaten
+   zählen nur bei Streams ganz ohne Link und nur über `object.serial` oder `node.name`, nie über die nackte ID,
+   weil IDs neu vergeben werden. Unter der Sperre werden MainPID und (bei `auto`) die Belegung frisch geprüft:
+   Bei geänderter PID schiebt `auto` auf, manuell bricht apply ab. Liegt die MainPID nicht im Graphen, gilt
+   AirPlay als belegt. Der Suspend-Block hat eine Gesamtfrist von 2 s. Ausgänge der Auffangregel werden über
+   die neuen Regeln auf `airplay.<id>` abgebildet; Namen, die nicht wieder entstehen, melden `sink_not_expected`
+   sofort, statt auf sie zu warten.

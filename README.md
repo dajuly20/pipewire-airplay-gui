@@ -15,6 +15,8 @@ selbst.
 2. Tray-Symbol (rote Note) anklicken → Lautsprecher wählen; er wird zum Standardausgang.
 3. Im Tray „Alle Ziele …“ öffnet das Fenster mit allen Lautsprechern, Ausblenden (★) und Diagnose.
 4. `airplayctl status` – zeigt Lautsprecher, Adressen, Ausgänge und was gerade wohin spielt.
+5. Kein Ton oder Mikro tot? `airplayctl repair --yes` (oder im Tray „Mikro/Ton reparieren“) – ohne PipeWire-Neustart.
+   Nur im Notfall: `airplayctl restart-pipewire --yes` (Ton und Mikro brechen kurz ab, danach automatisch repair).
 
 > **Installieren:** `.deb` aus den GitHub-Releases, `pipx` oder klonen + `make install` – siehe [Installation](#installation) · Ausführlich: [INSTALL.md](INSTALL.md).
 

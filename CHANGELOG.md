@@ -5,6 +5,18 @@ Alle nennenswerten Änderungen an pipewire-airplay-gui. Format nach
 
 ## [Unveröffentlicht]
 
+### Neu
+- `airplayctl repair` und Tray/Fenster „Mikro/Ton reparieren“: misst alle Mikrofone; liefert eines keine Samples,
+  wird das Kartenprofil aus- und wieder eingeschaltet; hängende Audio-Dienste von Chrome/Claude werden genau per PID
+  beendet. Kein PipeWire-Neustart.
+- `airplayctl restart-pipewire --yes` und Knopf „PipeWire neu starten“ (nur nach Rückfrage): Notfall-Neustart von
+  pipewire, pipewire-pulse und wireplumber, danach automatisch repair. Einziger Codepfad, der das darf (ADR-0005).
+- „Wieder einschalten“: Wurde nach `airplayctl uninstall` das Paket neu installiert, heben Tray bzw. `ensure` die
+  eigene Abschaltung (Masken, Autostart-Sperre) selbst auf.
+
+### Geändert
+- Pegelmessung (auch „Ton läuft gerade“-Prüfung) wartet auf echte Daten statt still als belegt zu gelten.
+
 ## [0.1.1] – 2026-12-06
 
 ### Neu

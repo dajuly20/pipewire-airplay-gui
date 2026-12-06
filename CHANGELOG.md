@@ -19,6 +19,10 @@ Alle nennenswerten Änderungen an pipewire-airplay-gui. Format nach
 ### Geändert
 - Pegelmessung (auch „Ton läuft gerade“-Prüfung) wartet auf echte Daten statt still als belegt zu gelten.
 
+### Behoben
+- Keine verwaisten `parec` mehr am Mikrofon nach repair bzw. Pegelmessung: Bei Zeitlimit und Abbruch beendet der
+  Runner die ganze Prozessgruppe des Kindes, nicht nur das Kind selbst.
+
 ## [0.1.1] – 2026-12-06
 
 ### Neu

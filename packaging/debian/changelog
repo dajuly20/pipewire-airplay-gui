@@ -9,6 +9,8 @@ pipewire-airplay-gui (0.1.2) unstable; urgency=medium
   * Wieder-Einschalten nach frischer Neuinstallation: postinst schreibt
     /var/lib/pipewire-airplay-gui/installed-at, postrm entfernt es bei purge.
   * Pegelmessung wartet auf echte Daten.
+  * Keine verwaisten parec am Mikrofon nach Abbruch oder Zeitlimit (Runner
+    beendet die Prozessgruppe des Kindes).
 
  -- Julian Wiche <7774238+dajuly20@users.noreply.github.com>  Sun, 06 Dec 2026 21:00:00 +0100
 

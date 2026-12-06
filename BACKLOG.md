@@ -18,6 +18,22 @@ Status: `offen` · `läuft` · `Review` · `fertig` · `blockiert`
 
 **Bis P-1–P-3 erledigt sind: keine Live-Schritte, die PipeWire neu starten.**
 
+## Sprint R – „Release 0.1“ (gestartet 06.12.2026, Julian: „Ja, so starten“)
+Ziel (Julian): „eine Version 0.1 veröffentlichen, dass man die installieren kann, und die Wege in Marketplace/Snap testen“. Tempo: Testrunde, Paketbau und Store-Recherche laufen parallel.
+Öffentliche Schritte (Push, Tag, GitHub-Release, PPA, Stores) nur nach Julians OK im jeweiligen Schritt; Konten/Passwörter macht Julian.
+
+| # | Aufgabe | Rolle | Status |
+|---|---|---|---|
+| R-1 | Gebündelte Live-Testrunde (~30 Min) statt Einzeltests: S2-8, S2-9, S2-10, S2-13, S2-14, S2-16, Küche-Hörtest S2-4, A-1-Prüfung; Checkliste `tests/LIVE-RUNDE-0.1.md` | qa-tester + Koordinator + Julian | läuft (06.12., Block 1) |
+| R-2 | Version 0.1.0, `CHANGELOG.md`, Wheel enthält data/ (Icons, .desktop, .service) | release-paketierer | fertig (lokal) |
+| R-3 | `packaging/share/` (AppStream-metainfo, .desktop, Logo-SVG), `.deb` (packaging/debian) im Container gebaut und frisch installiert getestet; optional AUR-PKGBUILD | release-paketierer | fertig (lokal; deb Ubuntu 24.04 + Debian 12 getestet, PKGBUILD ok) |
+| R-4 | Frischer-System-Test pipx-Weg (Ubuntu 24.04, optional Fedora/Arch: Paketnamen belegen) | release-paketierer | fertig (Ubuntu, Fedora, Arch) |
+| R-5 | CI: `.github/workflows/ci.yml` (ruff, mypy, pytest, deb-Bau) und `release.yml` (Tag v* → deb als Release-Asset) | release-paketierer | fertig (actionlint ok, auf GitHub ungeprüft) |
+| R-6 | README/INSTALL: .deb, `pipx install …@v0.1.0`, `make install`, Deinstallation je Weg | release-paketierer + doku-ux | fertig |
+| R-7 | Store-Recherche mit Plan: PPA, AUR, COPR/OBS, Flathub (Store-Variante), Snap (strict vs. classic), Cinnamon Spices, PyPI → `docs/VERTEILUNG-STORES.md` | architekt (Recherche) | fertig |
+| R-8 | Fehler aus R-1 beheben | gui-entwickler/backend-entwickler (GUI-Sitzung) | offen |
+| R-9 | Push, Tag `v0.1.0`, GitHub-Release mit .deb – **nur nach Julians OK** | Koordinator | offen |
+
 ## Sprint 2 – „Es läuft“ (gestartet 05.12.2026 abends)
 **Ziel (Julian: „Ich will, dass das läuft“):** `make install` richtet den eigenen Suchdienst ein und startet ihn
 sofort; alle AirPlay-Lautsprecher inkl. Music Assistant (repariert auf die LAN-Adresse) sind als Ausgänge da,

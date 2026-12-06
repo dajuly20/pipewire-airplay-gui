@@ -1,0 +1,32 @@
+# Vorbereitet, in 0.1.0 nicht im Paket.
+# Systempaket-Fassung von src/pwairplay/data/pipewire-airplay-gui-discover.service.in
+# (liegt unter /usr/lib/systemd/user/, wird vom Paket NICHT global eingeschaltet).
+# Eigener PipeWire-Client-Prozess mit raop-discover; das Haupt-PipeWire wird nie angefasst (ADR-0005).
+# Die Config %S/pipewire-airplay-gui/discover.conf (= ~/.local/state/…) schreibt erst
+# `airplayctl install --yes` bzw. `airplayctl apply --yes`; bis dahin startet der Dienst nicht.
+# airplayctl install legt eine gleichnamige Unit unter ~/.config/systemd/user/ an, die diese hier überdeckt
+# (gleicher Name = eine Unit, kein zweiter Prozess).
+[Unit]
+Description=PipeWire AirPlay GUI (RAOP): AirPlay-Ausgänge (raop-discover im eigenen Prozess)
+Documentation=https://github.com/dajuly20/pipewire-airplay-gui
+After=pipewire.service pipewire-session-manager.service
+BindsTo=pipewire.service
+ConditionPathExists=%S/pipewire-airplay-gui/discover.conf
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+Type=simple
+ExecStart=/usr/bin/pipewire -c %S/pipewire-airplay-gui/discover.conf
+Restart=on-failure
+RestartSec=5
+Slice=session.slice
+
+[Install]
+WantedBy=default.target pipewire.service

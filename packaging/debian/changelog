@@ -1,0 +1,7 @@
+pipewire-airplay-gui (0.1.0) unstable; urgency=medium
+
+  * Erste installierbare Version (Alpha), Einzelheiten in CHANGELOG.md:
+    eigener Suchdienst, Adressen reparieren, airplayctl, erster Tray
+    mit Fenster.
+
+ -- Julian Wiche <7774238+dajuly20@users.noreply.github.com>  Sun, 06 Dec 2026 12:00:00 +0100

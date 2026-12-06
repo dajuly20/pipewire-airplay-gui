@@ -1,12 +1,17 @@
 # Installation – PipeWire AirPlay GUI (RAOP)
 
-Es gibt zwei Stände:
+Version 0.1.0 (Alpha) lässt sich auf drei Wegen installieren, dazu kommen später weitere Pakete:
 
-- **[A] Jetzt:** klonen, `make install` (prüft, entfernt Altlasten, installiert, richtet den Suchdienst ein und
-  startet ihn). Die AirPlay-Lautsprecher erscheinen als Ausgänge; Bedienung über `airplayctl`.
-- **[B] Wenn es fertig ist:** zusätzlich Tray und Fenster sowie normale Pakete (PPA, AUR, COPR, Flathub, Snap).
+- **[A] `.deb`** aus den GitHub-Releases (Debian 12, Ubuntu 24.04, Linux Mint 22): `apt` zieht alle Abhängigkeiten.
+- **[B] pipx** aus dem Git-Tag (alle Distributionen): nur für deinen Benutzer, Systempakete vorher selbst installieren.
+- **[C] Klonen und `make install`** (Entwicklungsstand): prüft, entfernt Altlasten, installiert, richtet den
+  Suchdienst ein und startet ihn.
+- **[D] Später:** PPA, AUR, COPR, Flathub, Snap (geplant).
 
-Voraussetzung in beiden Fällen: Linux mit **PipeWire ab 1.0** und **Avahi**. Prüfen:
+Bei A und B richtet danach jeder Benutzer einmal `airplayctl install --yes` ein (Suchdienst, Tray-Autostart); bei C
+macht das `make install`. PipeWire wird bei keinem Weg neu gestartet.
+
+Voraussetzung in allen Fällen: Linux mit **PipeWire ab 1.0** und **Avahi**. Prüfen:
 
 ```bash
 pactl info | grep -i "server name\|Name des Servers"
@@ -16,7 +21,85 @@ Erwartet: `PulseAudio (on PipeWire 1.x.y)`.
 
 ---
 
-## A) Jetzt (Stand 05.12.2026)
+## A) `.deb` (Debian, Ubuntu, Linux Mint)
+
+**1. Paket laden und installieren** (aus den [GitHub-Releases](https://github.com/dajuly20/pipewire-airplay-gui/releases)):
+
+```bash
+wget https://github.com/dajuly20/pipewire-airplay-gui/releases/download/v0.1.0/pipewire-airplay-gui_0.1.0_all.deb
+sudo apt install ./pipewire-airplay-gui_0.1.0_all.deb
+```
+
+`apt` installiert die Abhängigkeiten mit (PipeWire-Werkzeuge und RAOP-Module, `pactl`, WirePlumber, Avahi,
+Python-GObject, PyYAML; empfohlen: GTK 3 und AppIndicator bzw. XApp für den Tray). Das Paket legt ab:
+Programme `/usr/bin/airplayctl` und `/usr/bin/pipewire-airplay-gui`, Starter im Menü, Symbol, AppStream-Daten und
+den Tray-Autostart `/etc/xdg/autostart/io.github.dajuly20.PipewireAirplayGui.desktop`.
+
+**2. Einrichten, einmal je Benutzer, ohne sudo:**
+
+```bash
+airplayctl check          # prüft alles, ändert nichts
+airplayctl install --yes  # Suchdienst einrichten und starten, alte Einrichtung entfernen, Tray starten
+```
+
+Der Suchdienst läuft für deinen Benutzer (`~/.config/systemd/user/pipewire-airplay-gui-discover.service`), nicht
+systemweit. Solange du `airplayctl install` nicht ausgeführt hast, startet der Tray zwar, zeigt aber „Suchdienst
+nicht eingerichtet“.
+
+**3. Aktualisieren:** neues `.deb` laden und `sudo apt install ./pipewire-airplay-gui_<version>_all.deb`. Meldet
+`airplayctl status` danach „Config veraltet“, einmal `airplayctl apply --yes`.
+
+**4. Entfernen:**
+
+```bash
+airplayctl uninstall --yes             # je Benutzer: Tray beenden, AirPlay-Ausgänge und eigene Dateien entfernen (mit Sicherung)
+sudo apt remove pipewire-airplay-gui   # Programm entfernen; `apt purge` entfernt auch den Tray-Autostart in /etc
+```
+
+**Pflicht: erst `airplayctl uninstall --yes`, dann `apt remove`.** Der Suchdienst ist ein eigener
+`/usr/bin/pipewire`-Prozess; `apt remove` allein beendet ihn nicht, er läuft weiter und legt weiter
+AirPlay-Ausgänge an. Schon ohne uninstall entfernt? Paket wieder installieren, `airplayctl uninstall --yes`,
+dann erneut `sudo apt remove pipewire-airplay-gui`. Ohne Paket geht es von Hand:
+`systemctl --user disable --now pipewire-airplay-gui-discover.service`, die Unit unter
+`~/.config/systemd/user/` löschen, `systemctl --user daemon-reload`.
+
+Nach `airplayctl uninstall` bei noch installiertem Paket startet der Tray beim nächsten Anmelden aus
+`/etc/xdg/autostart/` und zeigt „nicht eingerichtet“, bis das Paket entfernt ist.
+
+---
+
+## B) pipx (alle Distributionen)
+
+**1. Systempakete** (Linux Mint 22 / Ubuntu 24.04 / Debian 12; andere Distributionen: Tabelle in
+[packaging/README.md](packaging/README.md)):
+
+```bash
+sudo apt install pipx python3-gi python3-yaml gir1.2-glib-2.0 gir1.2-gtk-3.0 gir1.2-xapp-1.0 gir1.2-ayatanaappindicator3-0.1 avahi-daemon pulseaudio-utils pipewire-bin libpipewire-0.3-modules wireplumber
+```
+
+**2. Installieren und einrichten:**
+
+```bash
+pipx install --system-site-packages git+https://github.com/dajuly20/pipewire-airplay-gui@v0.1.0
+airplayctl install --yes
+```
+
+`--system-site-packages` ist nötig, damit das Programm PyGObject (`gi`) aus der Distribution sieht. Meldet die
+Shell `command not found`, einmal `pipx ensurepath` ausführen und ein neues Terminal öffnen.
+
+**3. Aktualisieren:** `pipx install --force --system-site-packages git+https://github.com/dajuly20/pipewire-airplay-gui@v<neue-version>`,
+danach bei „Config veraltet“ `airplayctl apply --yes`.
+
+**4. Entfernen:**
+
+```bash
+airplayctl uninstall --yes
+pipx uninstall pipewire-airplay-gui
+```
+
+---
+
+## C) Klonen und `make install` (Entwicklungsstand)
 
 Der heutige Stand richtet den eigenen **Suchdienst** ein und startet ihn sofort: Die AirPlay-Lautsprecher erscheinen
 als Ausgänge (Namen `airplay.<id>`, kaputte Adressen repariert, Start mit 30 % Lautstärke). Er startet danach bei
@@ -28,7 +111,7 @@ grafische Sitzung da ist. PipeWire wird bei keinem dieser Schritte neu gestartet
 und Mikro laufen weiter.
 Ein Hörtest über den neuen Suchdienst steht noch aus.
 
-### A1. Klonen und `make install`
+### C1. Klonen und `make install`
 
 **1. Voraussetzungen** (Linux Mint 22 / Ubuntu 24.04; meist schon vorhanden):
 
@@ -58,7 +141,7 @@ make install
    `setup-airplay.sh` (`raop-discover.conf`, alter Music-Assistant-Dienst) wird gesichert und entfernt; nichts da →
    nichts passiert. Dann wird der eigene Suchdienst `pipewire-airplay-gui-discover.service` (nur für deinen
    Benutzer) angelegt, eingeschaltet und über `airplayctl apply` gestartet. Neue Ausgänge starten mit 30 %.
-   PipeWire wird **nicht** neu gestartet; alte Ausgänge bleiben bis zum nächsten Rechnerstart (siehe A2).
+   PipeWire wird **nicht** neu gestartet; alte Ausgänge bleiben bis zum nächsten Rechnerstart (siehe C2).
    Ein erneutes `make install` ist harmlos: der laufende eigene Dienst bleibt, nur Änderungen werden übernommen.
 
 **4. Ausprobieren:**
@@ -68,7 +151,7 @@ airplayctl --version
 airplayctl status
 ```
 
-Erwartet: `airplayctl 0.1.0.dev0`, danach eine Liste der AirPlay-Lautsprecher im Netz mit Adresse, Zustand und
+Erwartet: `airplayctl 0.1.0` (oder neuer), danach eine Liste der AirPlay-Lautsprecher im Netz mit Adresse, Zustand und
 Ausgang, unten `Suchdienst: läuft, PID …, Config aktuell`. Die Lautsprecher stehen auch in den Toneinstellungen des
 Desktops als Ausgänge. Meldet die Shell `command not found`, fehlt `~/.local/bin` im Pfad: einmal `pipx ensurepath` ausführen und ein
 neues Terminal öffnen.
@@ -112,7 +195,7 @@ airplayctl install --yes                                   # einrichten und star
 
 </details>
 
-### A2. Übergang bis zum nächsten Rechnerstart
+### C2. Übergang bis zum nächsten Rechnerstart
 
 War vorher die alte Lösung aus `setup-airplay.sh` aktiv, läuft deren Suche im Haupt-PipeWire weiter, bis der
 Rechner neu startet (PipeWire wird absichtlich nicht neu gestartet). Bis dahin legt der neue Suchdienst nur die
@@ -128,7 +211,7 @@ Lautsprecher doppelt. `airplayctl apply` zeigt das so:
 Nach dem nächsten Rechnerstart ist die alte Suche weg, und der neue Suchdienst legt alle Lautsprecher an
 (Namen `airplay.<id>`).
 
-### A3. Befehle im Überblick
+### C3. Befehle im Überblick
 
 | Befehl | Was es tut | Ändert etwas? |
 |---|---|---|
@@ -148,7 +231,7 @@ den Suchdienst neu und wartet, solange irgendwo hörbarer Ton über AirPlay läu
 Ohne `--yes` ist jeder ändernde Befehl ein Probelauf. `--force` heißt: auch dann, wenn gerade Ton über einen
 betroffenen AirPlay-Ausgang läuft (der bricht dann kurz ab). Ausführlich mit Beispielausgaben: [README.md](README.md).
 
-### A4. Aktualisieren und entfernen
+### C4. Aktualisieren und entfernen
 
 ```bash
 git -C ~/git/pipewire-airplay-gui pull      # neue Version, wirkt sofort
@@ -156,7 +239,7 @@ airplayctl apply --yes                      # nur nötig, wenn status „Config 
 cd ~/git/pipewire-airplay-gui && make uninstall   # Einrichtung + Programm entfernen
 ```
 
-### A5. Alte Übergangslösung (nur noch zum Nachlesen)
+### C5. Alte Übergangslösung (nur noch zum Nachlesen)
 
 Bis zum 05.12.2026 liefen die Lautsprecher über `setup-airplay.sh` aus
 `~/BashScripts/claudeProjects/musicAssistantStreamToByAirPLay` (nicht in diesem Repo). Diese Lösung nimmt je
@@ -165,13 +248,13 @@ Docker-Adresse meldet. `make install` entfernt sie automatisch, der neue Suchdie
 
 ---
 
-## B) Wenn es fertig ist (geplant)
+## D) Weitere Pakete (geplant)
 
-> **Noch nicht verfügbar:** die Pakete unten (Phase 3–4). `airplayctl check`, `install`, `apply`, `status`,
-> `uninstall`, `hide`/`show` und ein erster Tray mit Fenster gibt es schon (siehe Teil A); `install` richtet
-> Suchdienst und Tray-Autostart ein, installiert aber keine fehlenden Systempakete.
+> **Noch nicht verfügbar:** PPA, AUR, COPR, Flathub und Snap (Phase 3–4). Heute gibt es `.deb`, pipx und
+> `make install` (Teil A–C). `airplayctl install` richtet Suchdienst und Tray-Autostart ein, installiert aber keine
+> fehlenden Systempakete.
 
-### B1. Paket installieren
+### D1. Paket installieren
 
 Die Paketverwaltung zieht alle Abhängigkeiten (PipeWire-Module, Avahi, Python-GObject, Tray-Bibliothek) selbst nach.
 
@@ -182,14 +265,15 @@ Die Paketverwaltung zieht alle Abhängigkeiten (PipeWire-Module, Avahi, Python-G
 | Fedora | `sudo dnf copr enable dajuly20/pipewire-airplay-gui && sudo dnf install pipewire-airplay-gui` |
 | alle mit Flatpak | Flathub: `io.github.dajuly20.PipewireAirplayGui` (Store-Variante) |
 | Ubuntu u. a. mit Snap | Snap Store (Store-Variante) |
-| alle anderen | `pipx install --system-site-packages pipewire-airplay-gui` |
+| alle anderen | heute schon: pipx aus dem Git-Tag (Teil B); später auch `pipx install --system-site-packages pipewire-airplay-gui` von PyPI |
 
 Die Store-Varianten (Flatpak, Snap) können AirPlay genauso, aber die Reparieren-Knöpfe für andere Programme
 fehlen dort, weil die Sandbox das nicht erlaubt.
 
-### B2. Einrichten
+### D2. Einrichten
 
-Mit einem Distributionspaket startet alles von selbst bei der nächsten Anmeldung. Sonst, oder zum Prüfen:
+Wie beim `.deb` (Teil A) richtet jeder Benutzer einmal ein (geplant: mit einem Distributionspaket startet alles
+von selbst bei der nächsten Anmeldung):
 
 ```bash
 airplayctl check          # prüft alles, ändert nichts (PipeWire, Avahi, Module, Firewall, alte Einrichtung)
@@ -198,9 +282,9 @@ airplayctl install --yes  # richtet Suchdienst und Tray-Autostart ein, startet b
 
 `airplayctl install` startet PipeWire nicht neu. Danach **läuft alles sofort** (Suchdienst und Tray, ohne Ab- und
 Anmelden) und startet bei jeder Anmeldung von selbst. Ist noch eine alte Einrichtung im
-Haupt-PipeWire aktiv, gilt bis zum nächsten Rechnerstart der Übergang aus A2.
+Haupt-PipeWire aktiv, gilt bis zum nächsten Rechnerstart der Übergang aus C2.
 
-### B3. Benutzen
+### D3. Benutzen
 
 - **Cinnamon:** Symbol in der Leiste anklicken → kleines Fenster mit „Jetzt läuft“, ⏸, Trennen, Lautstärke und
   der Liste der Lautsprecher.
@@ -209,7 +293,7 @@ Haupt-PipeWire aktiv, gilt bis zum nächsten Rechnerstart der Übergang aus A2.
 - Ein gewählter Lautsprecher wird Standardausgang. Neue Lautsprecher starten mit 30 % Lautstärke, mehr als 100 %
   gibt es nicht.
 
-### B4. Entfernen
+### D4. Entfernen
 
 ```bash
 airplayctl uninstall --yes      # Tray beenden, AirPlay-Module entladen, Dateien entfernen (mit Sicherung)

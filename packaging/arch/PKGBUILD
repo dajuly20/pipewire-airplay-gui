@@ -1,0 +1,41 @@
+# Maintainer: Julian Wiche <7774238+dajuly20@users.noreply.github.com>
+# Entwurf für das AUR. Lokal testen: packaging/arch/build.sh (archlinux-Container, makepkg als Nicht-root).
+pkgname=pipewire-airplay-gui
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="AirPlay speakers (RAOP) as PipeWire outputs, with tray and CLI"
+arch=('any')
+url="https://github.com/dajuly20/pipewire-airplay-gui"
+license=('GPL-3.0-or-later')
+depends=('python' 'python-yaml' 'python-gobject' 'pipewire' 'pipewire-zeroconf' 'libpulse' 'wireplumber' 'avahi' 'systemd')
+makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
+checkdepends=('python-pytest')
+optdepends=('gtk3: Tray und Fenster'
+            'libayatana-appindicator: Tray-Symbol (KDE, XFCE, GNOME mit Erweiterung)'
+            'xapp: Tray-Symbol auf Cinnamon'
+            'pipewire-pulse: pactl braucht den PulseAudio-Server von PipeWire')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')  # vor dem AUR-Upload durch die echte Prüfsumme des Tag-Archivs ersetzen (updpkgsums)
+
+_appid=io.github.dajuly20.PipewireAirplayGui
+
+build() {
+  cd "$pkgname-$pkgver"
+  python -m build --wheel --no-isolation
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  PYTHONPATH=src python -m pytest -q -m "not live"
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  python -m installer --destdir="$pkgdir" dist/*.whl
+  install -Dm644 packaging/share/$_appid.desktop "$pkgdir/usr/share/applications/$_appid.desktop"
+  install -Dm644 packaging/share/$_appid.metainfo.xml "$pkgdir/usr/share/metainfo/$_appid.metainfo.xml"
+  install -Dm644 packaging/share/autostart/$_appid.desktop "$pkgdir/etc/xdg/autostart/$_appid.desktop"
+  install -Dm644 src/pwairplay/data/icons/pipewire-airplay-gui-logo.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/$_appid.svg"
+  install -Dm644 README.md CHANGELOG.md -t "$pkgdir/usr/share/doc/$pkgname/"
+}

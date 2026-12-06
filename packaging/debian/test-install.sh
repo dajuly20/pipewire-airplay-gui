@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Frisch gebautes .deb in einem leeren Container installieren und prüfen (ohne PipeWire/systemd im Container).
+#
+#   packaging/debian/test-install.sh [IMAGE] [DEB]      Standard: ubuntu:24.04, dist/pipewire-airplay-gui_*_all.deb
+#   packaging/debian/test-install.sh --inside DEB       (nur im Container)
+#
+# Erwartet: Installation klappt, airplayctl --help/--version laufen, airplayctl check meldet sauber FEHLT
+# (Exit 1, kein Traceback), pwairplay.gui lässt sich importieren, .desktop und AppStream sind gültig,
+# remove/purge räumen auf.
+set -euo pipefail
+
+if [[ "${1:-}" == "--inside" ]]; then
+	deb=$2
+	export DEBIAN_FRONTEND=noninteractive
+	apt-get update -qq
+	apt-get install -y -qq "$deb" >/tmp/apt.log 2>&1 || { tail -20 /tmp/apt.log; exit 1; }
+	apt-get install -y -qq --no-install-recommends desktop-file-utils appstream >/dev/null 2>&1
+	useradd -m tester
+	as() { su tester -c "$1"; }
+	as 'airplayctl --help' >/dev/null
+	as 'airplayctl --version'
+	set +e
+	out=$(as 'airplayctl check' 2>&1); rc=$?
+	set -e
+	echo "$out"
+	if [[ $rc -gt 1 ]] || grep -q Traceback <<<"$out"; then echo "FEHLER: airplayctl check rc=$rc"; exit 1; fi
+	as 'airplayctl check --json' | python3 -c 'import json,sys; d=json.load(sys.stdin); assert "items" in d; print("check --json ok")' || true
+	as 'python3 -c "import pwairplay.gui, pwairplay; print(\"import pwairplay.gui ok\", pwairplay.__version__)"'
+	desktop-file-validate /usr/share/applications/io.github.dajuly20.PipewireAirplayGui.desktop
+	desktop-file-validate /etc/xdg/autostart/io.github.dajuly20.PipewireAirplayGui.desktop
+	appstreamcli validate --no-net /usr/share/metainfo/io.github.dajuly20.PipewireAirplayGui.metainfo.xml
+	apt-get purge -y -qq pipewire-airplay-gui >/dev/null
+	if [[ -e /etc/xdg/autostart/io.github.dajuly20.PipewireAirplayGui.desktop ]] || command -v airplayctl >/dev/null; then
+		echo "FEHLER: nach purge bleibt etwas übrig"; exit 1
+	fi
+	echo "OK: Installationstest bestanden"
+	exit 0
+fi
+
+image=${1:-ubuntu:24.04}
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+deb=${2:-$(ls "$repo"/dist/pipewire-airplay-gui_*_all.deb | tail -1)}
+deb=$(cd "$(dirname "$deb")" && pwd)/$(basename "$deb")
+name="pwairplay-debtest-$$"
+echo "Teste $(basename "$deb") in $image (Container $name)"
+docker run --rm --name "$name" \
+	-v "$deb:/tmp/$(basename "$deb"):ro" -v "$repo/packaging/debian/test-install.sh:/test-install.sh:ro" \
+	"$image" bash /test-install.sh --inside "/tmp/$(basename "$deb")"

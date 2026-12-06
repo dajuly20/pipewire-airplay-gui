@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=PipeWire AirPlay
+GenericName=AirPlay-Lautsprecher
+GenericName[en]=AirPlay speakers
+Comment=AirPlay-Lautsprecher (RAOP) unter PipeWire finden und umschalten
+Comment[en]=Find and switch AirPlay (RAOP) speakers with PipeWire
+TryExec=pipewire-airplay-gui
+Exec=pipewire-airplay-gui
+Icon=io.github.dajuly20.PipewireAirplayGui
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=AirPlay;RAOP;PipeWire;Lautsprecher;Speaker;
+StartupNotify=false

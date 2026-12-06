@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream-Metadaten für pipewire-airplay-gui. Ablage im Paket: /usr/share/metainfo/ -->
+<component type="desktop-application">
+  <id>io.github.dajuly20.PipewireAirplayGui</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>PipeWire AirPlay</name>
+  <summary>Use AirPlay speakers as PipeWire outputs</summary>
+  <summary xml:lang="de">AirPlay-Lautsprecher als PipeWire-Ausgänge nutzen</summary>
+
+  <developer id="io.github.dajuly20">
+    <name>Julian Wiche</name>
+  </developer>
+
+  <description>
+    <p>
+      PipeWire AirPlay finds AirPlay 1 (RAOP) speakers on the local network and turns them into ordinary
+      PipeWire outputs you can pick like the built-in speaker. It runs its own discovery service and never
+      restarts PipeWire, so sound and microphone of other programs keep running.
+    </p>
+    <p xml:lang="de">
+      PipeWire AirPlay findet AirPlay-1-Lautsprecher (RAOP) im Netz und macht sie zu ganz normalen
+      PipeWire-Ausgängen, die man wie den eingebauten Lautsprecher auswählt. Es nutzt einen eigenen Suchdienst und
+      startet PipeWire nie neu, Ton und Mikrofon anderer Programme laufen weiter.
+    </p>
+    <ul>
+      <li>Repairs unreachable addresses reported by devices (for example Docker addresses)</li>
+      <li xml:lang="de">Repariert unerreichbare Adressen, die Geräte melden (zum Beispiel Docker-Adressen)</li>
+      <li>New outputs start at 30 % volume, never above 100 %</li>
+      <li xml:lang="de">Neue Ausgänge starten mit 30 % Lautstärke, nie über 100 %</li>
+      <li>Tray icon with now playing, pause, disconnect, volume and speaker list</li>
+      <li xml:lang="de">Tray-Symbol mit „Jetzt läuft“, Pause, Trennen, Lautstärke und Lautsprecherliste</li>
+      <li>Hide speakers you do not need</li>
+      <li xml:lang="de">Nicht benötigte Lautsprecher ausblenden</li>
+      <li>Command line tool airplayctl for checking, setup and removal</li>
+      <li xml:lang="de">Kommandozeile airplayctl zum Prüfen, Einrichten und Entfernen</li>
+    </ul>
+    <p>
+      Only AirPlay 1 (RAOP) is supported, not AirPlay 2.
+    </p>
+    <p xml:lang="de">
+      Unterstützt wird nur AirPlay 1 (RAOP), kein AirPlay 2.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.dajuly20.PipewireAirplayGui.desktop</launchable>
+
+  <url type="homepage">https://github.com/dajuly20/pipewire-airplay-gui</url>
+  <url type="bugtracker">https://github.com/dajuly20/pipewire-airplay-gui/issues</url>
+  <url type="vcs-browser">https://github.com/dajuly20/pipewire-airplay-gui</url>
+
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+  </categories>
+
+  <keywords>
+    <keyword>AirPlay</keyword>
+    <keyword>RAOP</keyword>
+    <keyword>PipeWire</keyword>
+    <keyword>speaker</keyword>
+    <keyword xml:lang="de">Lautsprecher</keyword>
+  </keywords>
+
+  <provides>
+    <binary>pipewire-airplay-gui</binary>
+    <binary>airplayctl</binary>
+  </provides>
+
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.1.0" date="2026-12-06" type="development">
+      <url type="details">https://github.com/dajuly20/pipewire-airplay-gui/releases/tag/v0.1.0</url>
+      <description>
+        <p>First installable version (alpha): own discovery service, address repair, airplayctl, first tray and window.</p>
+      </description>
+    </release>
+  </releases>
+</component>

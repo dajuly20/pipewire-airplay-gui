@@ -1,0 +1,24 @@
+#!/usr/bin/make -f
+# Wird aus einer Kopie des Repos gebaut, in der packaging/debian nach debian/ kopiert wurde
+# (siehe packaging/debian/build.sh). Nie direkt im Repo bauen.
+
+export PYBUILD_NAME = pwairplay
+# Tests offline (Fixtures); "live"-Tests brauchen echtes PipeWire und sind ausgeschlossen.
+export PYBUILD_TEST_ARGS = -q -m "not live" {dir}/tests
+
+APP_ID := io.github.dajuly20.PipewireAirplayGui
+PKG    := debian/pipewire-airplay-gui
+
+%:
+	dh $@ --buildsystem=pybuild
+
+execute_after_dh_auto_install:
+	install -Dm644 packaging/share/$(APP_ID).desktop $(PKG)/usr/share/applications/$(APP_ID).desktop
+	install -Dm644 packaging/share/$(APP_ID).metainfo.xml $(PKG)/usr/share/metainfo/$(APP_ID).metainfo.xml
+	install -Dm644 packaging/share/autostart/$(APP_ID).desktop $(PKG)/etc/xdg/autostart/$(APP_ID).desktop
+	install -Dm644 src/pwairplay/data/icons/pipewire-airplay-gui-logo.svg \
+		$(PKG)/usr/share/icons/hicolor/scalable/apps/$(APP_ID).svg
+
+# CHANGELOG.md liegt als Doku bei; changelog.gz bleibt debian/changelog (natives Paket).
+override_dh_installchangelogs:
+	dh_installchangelogs -XCHANGELOG.md

@@ -1,0 +1,68 @@
+# CI: Lint, Typprüfung, Tests und .deb-Bau bei jedem Push und Pull Request.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ruff, mypy, pytest
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # PyGObject und die Typelibs kommen wie beim Nutzer aus der Distribution, nicht über pip.
+      - name: Systempakete
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            python3-venv python3-gi python3-yaml gir1.2-glib-2.0 gir1.2-gtk-3.0 \
+            gir1.2-ayatanaappindicator3-0.1 gir1.2-xapp-1.0
+
+      - name: venv mit Systempaketen
+        run: |
+          /usr/bin/python3 -m venv --system-site-packages .venv
+          # Linter nach oben begrenzen, damit neue Regeln/Prüfungen CI nicht unangekündigt rot machen.
+          .venv/bin/pip install -q -e '.[test]' 'ruff>=0.4,<0.18' 'mypy>=1.8,<2.5' types-PyYAML
+
+      - name: ruff
+        run: |
+          .venv/bin/ruff check src tests
+          .venv/bin/ruff format --check src tests
+
+      - name: mypy
+        run: .venv/bin/mypy
+
+      - name: pytest (ohne live)
+        run: .venv/bin/python -m pytest -q -m "not live"
+
+  deb:
+    name: .deb bauen und testen
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: .deb bauen (Container debian:bookworm)
+        run: packaging/debian/build.sh debian:bookworm dist
+
+      - name: Installationstest Ubuntu 24.04
+        run: packaging/debian/test-install.sh ubuntu:24.04
+
+      - name: Installationstest Debian 12
+        run: packaging/debian/test-install.sh debian:bookworm
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: dist/*.deb
+          if-no-files-found: error

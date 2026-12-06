@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pipewire-airplay-gui"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "AirPlay-Lautsprecher (RAOP) unter PipeWire finden, reparieren und umschalten: Tray-Programm und airplayctl"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -12,7 +12,7 @@ license = { text = "GPL-3.0-or-later" }
 authors = [{ name = "pipewire-airplay-gui contributors" }]
 keywords = ["pipewire", "airplay", "raop", "audio", "tray"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
     "Environment :: X11 Applications :: GTK",
     "Intended Audience :: End Users/Desktop",
     "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
@@ -24,6 +24,11 @@ classifiers = [
 # Einzige pip-Abhängigkeit. PyGObject (gi), GTK3, AppIndicator, PipeWire und Avahi kommen
 # als Systempakete der Distribution (siehe README und packaging/README.md), nicht über pip.
 dependencies = ["PyYAML>=5.4"]
+
+[project.urls]
+Homepage = "https://github.com/dajuly20/pipewire-airplay-gui"
+Issues = "https://github.com/dajuly20/pipewire-airplay-gui/issues"
+Changelog = "https://github.com/dajuly20/pipewire-airplay-gui/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 test = ["pytest>=7"]

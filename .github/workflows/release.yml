@@ -1,0 +1,65 @@
+# Release: bei einem Tag v* das .deb (plus Wheel und sdist) bauen, testen und an ein GitHub-Release hängen.
+# Die Release-Notizen kommen aus dem passenden Abschnitt in CHANGELOG.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version prüfen (Tag = pyproject.toml = debian/changelog)
+        id: version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          py=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
+          deb=$(head -1 packaging/debian/changelog | sed -E 's/.*\(([^)]+)\).*/\1/')
+          echo "Tag $tag · pyproject $py · debian $deb"
+          if [ "$tag" != "$py" ] || [ "$tag" != "$deb" ]; then
+            echo "::error::Versionen passen nicht zusammen"; exit 1
+          fi
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Release-Notizen aus CHANGELOG.md
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          awk -v v="$VERSION" '
+            /^## \[/ { if (found) exit; if (index($0, "## [" v "]") == 1) { found = 1; next } }
+            found && /^\[[^]]+\]: / { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::error::Kein Abschnitt ## [$VERSION] in CHANGELOG.md"; exit 1
+          fi
+          cat release-notes.md
+
+      - name: .deb bauen (Container debian:bookworm)
+        run: packaging/debian/build.sh debian:bookworm dist
+
+      - name: Installationstest Ubuntu 24.04
+        run: packaging/debian/test-install.sh ubuntu:24.04
+
+      - name: Wheel und sdist bauen
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -q build
+          .venv/bin/python -m build --outdir dist .
+
+      - name: GitHub-Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.deb dist/*.whl dist/*.tar.gz \
+            --title "pipewire-airplay-gui $VERSION" \
+            --notes-file release-notes.md \
+            --prerelease

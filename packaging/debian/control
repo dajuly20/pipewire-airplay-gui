@@ -1,0 +1,46 @@
+Source: pipewire-airplay-gui
+Section: sound
+Priority: optional
+Maintainer: Julian Wiche <7774238+dajuly20@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13),
+               dh-python,
+               dh-sequence-python3,
+               pybuild-plugin-pyproject,
+               python3-all,
+               python3-setuptools,
+               python3-yaml,
+               python3-pytest <!nocheck>,
+Standards-Version: 4.6.2
+Homepage: https://github.com/dajuly20/pipewire-airplay-gui
+Vcs-Browser: https://github.com/dajuly20/pipewire-airplay-gui
+Vcs-Git: https://github.com/dajuly20/pipewire-airplay-gui.git
+Rules-Requires-Root: no
+
+Package: pipewire-airplay-gui
+Architecture: all
+Depends: ${python3:Depends},
+         ${misc:Depends},
+         python3-gi,
+         python3-yaml,
+         gir1.2-glib-2.0,
+         pipewire-bin,
+         libpipewire-0.3-modules,
+         pulseaudio-utils,
+         wireplumber,
+         avahi-daemon,
+         systemd,
+Recommends: pipewire-pulse,
+            gir1.2-gtk-3.0,
+            gir1.2-ayatanaappindicator3-0.1 | gir1.2-xapp-1.0,
+Description: AirPlay speakers (RAOP) as PipeWire outputs, with tray and CLI
+ pipewire-airplay-gui finds AirPlay 1 (RAOP) speakers on the local network and
+ turns them into ordinary PipeWire outputs. It runs its own discovery process
+ (a separate PipeWire client), repairs unreachable addresses reported by
+ devices, starts new outputs at a low volume and never restarts PipeWire.
+ .
+ The package contains the command line tool airplayctl (check, install,
+ apply, status, hide/show, uninstall) and the tray program
+ pipewire-airplay-gui. After installing, every user runs
+ "airplayctl install --yes" once to set up the discovery service.
+ .
+ Only AirPlay 1 (RAOP) is supported, not AirPlay 2.

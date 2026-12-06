@@ -3,8 +3,8 @@
 **Code:** https://github.com/dajuly20/pipewire-airplay-gui · **Downloads:** [Releases](https://github.com/dajuly20/pipewire-airplay-gui/releases)
 
 ```bash
-wget https://github.com/dajuly20/pipewire-airplay-gui/releases/download/v0.1.0/pipewire-airplay-gui_0.1.0_all.deb
-sudo apt install ./pipewire-airplay-gui_0.1.0_all.deb
+wget https://github.com/dajuly20/pipewire-airplay-gui/releases/download/v0.1.1/pipewire-airplay-gui_0.1.1_all.deb
+sudo apt install ./pipewire-airplay-gui_0.1.1_all.deb
 ```
 
 Bei 0.1.0 danach einmal `airplayctl install --yes` (ohne sudo). Ab 0.1.1 startet alles nach der Installation von
@@ -92,8 +92,8 @@ Das Paket aus den [GitHub-Releases](https://github.com/dajuly20/pipewire-airplay
 `apt` installieren; `apt` zieht PipeWire-Module, Avahi, Python-GObject und die Tray-Bibliotheken selbst nach:
 
 ```bash
-wget https://github.com/dajuly20/pipewire-airplay-gui/releases/download/v0.1.0/pipewire-airplay-gui_0.1.0_all.deb
-sudo apt install ./pipewire-airplay-gui_0.1.0_all.deb
+wget https://github.com/dajuly20/pipewire-airplay-gui/releases/download/v0.1.1/pipewire-airplay-gui_0.1.1_all.deb
+sudo apt install ./pipewire-airplay-gui_0.1.1_all.deb
 airplayctl install --yes        # nur bei 0.1.0: einmal je Benutzer, ohne sudo
 ```
 
@@ -133,7 +133,7 @@ Erst die Systempakete (Python-GObject, PipeWire-Werkzeuge, Avahi; Namen je Distr
 
 ```bash
 sudo apt install pipx python3-gi python3-yaml gir1.2-glib-2.0 gir1.2-gtk-3.0 gir1.2-xapp-1.0 gir1.2-ayatanaappindicator3-0.1 avahi-daemon pulseaudio-utils pipewire-bin libpipewire-0.3-modules wireplumber
-pipx install --system-site-packages git+https://github.com/dajuly20/pipewire-airplay-gui@v0.1.0
+pipx install --system-site-packages git+https://github.com/dajuly20/pipewire-airplay-gui@v0.1.1
 airplayctl install --yes        # Suchdienst einrichten und starten, Tray-Autostart anlegen und Tray starten
 ```
 

@@ -32,7 +32,7 @@ Ziel (Julian): „eine Version 0.1 veröffentlichen, dass man die installieren k
 | R-6 | README/INSTALL: .deb, `pipx install …@v0.1.0`, `make install`, Deinstallation je Weg | release-paketierer + doku-ux | fertig |
 | R-7 | Store-Recherche mit Plan: PPA, AUR, COPR/OBS, Flathub (Store-Variante), Snap (strict vs. classic), Cinnamon Spices, PyPI → `docs/VERTEILUNG-STORES.md` | architekt (Recherche) | fertig |
 | R-8 | Fehler aus R-1 beheben | gui-entwickler/backend-entwickler (GUI-Sitzung) | offen |
-| R-10 | **0.1.1 – Julian 06.12.:** nach `apt install` startet alles von selbst (Paket-Unit global, Einrichtung beim ersten Start, kein `airplayctl install` nötig) + Befunde Paketbau (__version__, Paketnamen je Distro in check, .desktop Categories/TryExec, Auffangregel-Namen, Fixtures anonymisieren) | backend + gui (GUI-Sitzung) | offen |
+| R-10 | **0.1.1 – Julian 06.12.:** nach `apt install` startet alles von selbst (Paket-Unit global, Einrichtung beim ersten Start, kein `airplayctl install` nötig) + Befunde Paketbau (__version__, Paketnamen je Distro in check, .desktop Categories/TryExec, Auffangregel-Namen, Fixtures anonymisieren) | backend + gui (GUI-Sitzung) | fertig: v0.1.1 am 06.12. veröffentlicht (80a5a6b) |
 | R-9 | Push, Tag `v0.1.0`, GitHub-Release mit .deb – **nur nach Julians OK** | Koordinator | fertig: v0.1.0 am 06.12. veröffentlicht (Vorabversion), deb + Wheel + sdist |
 
 ## Sprint 2 – „Es läuft“ (gestartet 05.12.2026 abends)

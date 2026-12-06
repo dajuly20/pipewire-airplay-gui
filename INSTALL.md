@@ -88,8 +88,9 @@ dann erneut `sudo apt remove pipewire-airplay-gui`. Ohne Paket geht es von Hand:
 Nach `airplayctl uninstall` bei noch installiertem Paket startet der Tray beim nächsten Anmelden aus
 `/etc/xdg/autostart/` und zeigt „nicht eingerichtet“, bis das Paket entfernt ist.
 
-Ab 0.1.2: Nach `apt remove/purge` und späterer Neuinstallation einmal `airplayctl install --yes` ausführen oder den
-Tray starten; der Tray schaltet die Abschaltung aus `uninstall` dann selbst wieder ein (Knopf „Wieder einschalten“).
+Ab 0.1.2: Nach einer **frischen** Neuinstallation (nicht nach einem Upgrade) schalten der Tray bzw. `airplayctl ensure`
+die Abschaltung aus `airplayctl uninstall` selbst wieder ein; sonst hilft der Knopf „Wieder einschalten“ im Tray oder
+`airplayctl install --yes`. `apt purge` entfernt auch `/var/lib/pipewire-airplay-gui`.
 
 ---
 

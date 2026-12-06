@@ -79,6 +79,18 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.1.2" date="2026-12-06" type="development">
+      <url type="details">https://github.com/dajuly20/pipewire-airplay-gui/releases/tag/v0.1.2</url>
+      <description>
+        <p>Repair button for microphone and sound that keeps the audio stack running; emergency button for the audio stack only after confirmation; re-enable after reinstall.</p>
+      </description>
+    </release>
+    <release version="0.1.1" date="2026-12-06" type="development">
+      <url type="details">https://github.com/dajuly20/pipewire-airplay-gui/releases/tag/v0.1.1</url>
+      <description>
+        <p>Starts by itself after package installation; setup on first start; package names per distribution in airplayctl check.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-06" type="development">
       <url type="details">https://github.com/dajuly20/pipewire-airplay-gui/releases/tag/v0.1.0</url>
       <description>

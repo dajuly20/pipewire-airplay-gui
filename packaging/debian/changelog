@@ -1,3 +1,17 @@
+pipewire-airplay-gui (0.1.2) unstable; urgency=medium
+
+  * airplayctl repair und Knopf „Mikro/Ton reparieren“: Mikrofone messen,
+    Kartenprofil aus/ein bei 0 Samples, hängende Audio-Dienste von
+    Chrome/Claude genau per PID beenden; der Audio-Stapel läuft weiter.
+  * Notfall-Knopf für den Audio-Stapel (nur nach Rückfrage, einziger
+    Codepfad laut ADR-0005), danach automatisch repair; Details in
+    CHANGELOG.md.
+  * Wieder-Einschalten nach frischer Neuinstallation: postinst schreibt
+    /var/lib/pipewire-airplay-gui/installed-at, postrm entfernt es bei purge.
+  * Pegelmessung wartet auf echte Daten.
+
+ -- Julian Wiche <7774238+dajuly20@users.noreply.github.com>  Sun, 06 Dec 2026 21:00:00 +0100
+
 pipewire-airplay-gui (0.1.1) unstable; urgency=medium
 
   * Startet nach der Installation von selbst (R-10): User-Unit

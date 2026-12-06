@@ -5,6 +5,8 @@ Alle nennenswerten Änderungen an pipewire-airplay-gui. Format nach
 
 ## [Unveröffentlicht]
 
+## [0.1.2] – 2026-12-06
+
 ### Neu
 - `airplayctl repair` und Tray/Fenster „Mikro/Ton reparieren“: misst alle Mikrofone; liefert eines keine Samples,
   wird das Kartenprofil aus- und wieder eingeschaltet; hängende Audio-Dienste von Chrome/Claude werden genau per PID

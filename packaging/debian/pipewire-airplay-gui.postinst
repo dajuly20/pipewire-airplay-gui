@@ -32,7 +32,18 @@ start_in_sessions() {
 
 #DEBHELPER#
 
+# 0.1.2: Zeitpunkt einer *frischen* Installation (configure ohne alte Version in $2; nicht bei Upgrade).
+# airplayctl ensure hebt eine Abschaltung aus "airplayctl uninstall" nur auf, wenn diese Datei neuer ist.
+mark_fresh_install() {
+	dir="${DPKG_ROOT:-}/var/lib/pipewire-airplay-gui"
+	mkdir -p "$dir" || return 0
+	date +%s >"$dir/installed-at.tmp" && mv -f "$dir/installed-at.tmp" "$dir/installed-at" || true
+}
+
 if [ "$1" = "configure" ]; then
+	if [ -z "${2:-}" ]; then
+		mark_fresh_install || true
+	fi
 	start_in_sessions || true
 fi
 

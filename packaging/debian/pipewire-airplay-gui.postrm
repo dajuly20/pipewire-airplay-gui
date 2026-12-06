@@ -1,0 +1,13 @@
+#!/bin/sh
+# 0.1.2: Bei "apt purge" den eigenen Statusordner entfernen (nur dieser feste Pfad; enthält nur installed-at
+# aus postinst). Benutzerordner fasst das Paket nie an (die Abschaltung aus "airplayctl uninstall" hebt
+# airplayctl ensure nach einer Neuinstallation selbst auf).
+set -e
+
+if [ "$1" = "purge" ]; then
+	rm -rf -- "${DPKG_ROOT:-}/var/lib/pipewire-airplay-gui" || true
+fi
+
+#DEBHELPER#
+
+exit 0

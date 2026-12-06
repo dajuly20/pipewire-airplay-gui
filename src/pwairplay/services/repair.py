@@ -21,8 +21,12 @@ als Rückfrage.
 
 from __future__ import annotations
 
+import contextlib
 import os
-from collections.abc import Callable, Iterable, Mapping, Sequence
+import shlex
+import signal
+import threading
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -68,6 +72,8 @@ class MicResult:
     name: str
     card: str | None
     profile: str | None
+    card_has_output: bool = False
+    card_name: str | None = None
     before_state: str = "unmeasured"  # ok | zero | no_samples | unmeasured
     before_peak: float | None = None
     after_state: str | None = None
@@ -82,6 +88,8 @@ class MicResult:
             "name": self.name,
             "card": self.card,
             "profile": self.profile,
+            "card_has_output": self.card_has_output,
+            "card_name": self.card_name,
             "before_state": self.before_state,
             "before_peak": _round(self.before_peak),
             "after_state": self.after_state,
@@ -184,6 +192,8 @@ class InputSource:
     name: str  # node.description
     card: str | None  # device.name (alsa_card.*)
     profile: str | None  # aktives Profil der Karte
+    card_has_output: bool = False  # Karte hat auch einen Ausgang (Ton setzt beim Zurücksetzen kurz aus)
+    card_name: str | None = None  # device.description
 
 
 def _props(obj: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -206,6 +216,11 @@ def input_sources(objects: Iterable[Mapping[str, Any]]) -> list[InputSource]:
     """ALSA-Eingangsquellen (``alsa_input.*``, Audio/Source, kein Monitor) mit Karte und aktivem Profil."""
     objs = list(objects)
     devices = {o.get("id"): o for o in objs if str(o.get("type", "")).endswith(":Device")}
+    sink_devices = {
+        _props(o).get("device.id")
+        for o in objs
+        if str(o.get("type", "")).endswith(":Node") and _props(o).get("media.class") == "Audio/Sink"
+    }
     out: list[InputSource] = []
     for o in objs:
         if not str(o.get("type", "")).endswith(":Node"):
@@ -221,7 +236,17 @@ def input_sources(objects: Iterable[Mapping[str, Any]]) -> list[InputSource]:
         dev = devices.get(p.get("device.id"))
         card = str(_props(dev).get("device.name") or "") or None if dev else None
         profile = _active_profile(dev) if dev else None
-        out.append(InputSource(name, str(p.get("node.description") or name), card, profile))
+        card_name = str(_props(dev).get("device.description") or "") or card if dev else None
+        out.append(
+            InputSource(
+                name,
+                str(p.get("node.description") or name),
+                card,
+                profile,
+                p.get("device.id") in sink_devices,
+                card_name,
+            )
+        )
     return sorted(out, key=lambda s: s.source)
 
 
@@ -272,21 +297,59 @@ def measure_mics(ctx: SystemContext, sources: Sequence[str]) -> dict[str, levels
     return levels.measure(ctx, jobs, max_s=MIC_MAX_S, need_bytes=MIC_NEED_BYTES, stop_peak=1e-9)
 
 
+@contextlib.contextmanager
+def hold_interrupts(pending: list[int]) -> Iterator[None]:
+    """SIGINT/SIGTERM zurückstellen, solange eine Karte auf ``off`` steht (sonst bliebe sie ohne Profil).
+
+    Nur im Hauptthread möglich (sonst ohne Wirkung). Die zurückgestellten Signale stellt der Aufrufer danach
+    mit :func:`signal.raise_signal` an sich selbst zu (Strg+C wirkt also, nur 1–2 s später)."""
+    old: dict[int, Any] = {}
+    if threading.current_thread() is threading.main_thread():
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with contextlib.suppress(ValueError, OSError):
+                old[sig] = signal.signal(sig, lambda signum, _frame: pending.append(signum))
+    try:
+        yield
+    finally:
+        for old_sig, handler in old.items():
+            with contextlib.suppress(ValueError, OSError):
+                signal.signal(old_sig, handler)
+
+
+def restore_command(card: str, profile: str) -> str:
+    """Kopierbarer Befehl, falls das Zurücksetzen scheitert."""
+    return shlex.join(["pactl", "set-card-profile", card, profile])
+
+
 def _reset_card(ctx: SystemContext, card: str, profile: str) -> str | None:
-    """Profil ``off`` und zurück. Fehlertext oder None."""
+    """Profil ``off`` und zurück. Fehlertext oder None.
+
+    Das Zurücksetzen steht in ``finally`` (auch bei Zeitlimit oder Strg+C) und wird einmal wiederholt;
+    SIGINT/SIGTERM werden in diesem Fenster zurückgestellt (:func:`hold_interrupts`)."""
     grant = CardProfileGrant(card, frozenset({"off", profile}))
-    ok, why = run_quiet(ctx, ["pactl", "set-card-profile", card, "off"], grant=grant)
-    if not ok:
-        return _("Profil „off“ ließ sich nicht setzen: {why}").format(why=why)
-    sleep(ctx, PROFILE_OFF_S)
-    ok, why = run_quiet(ctx, ["pactl", "set-card-profile", card, profile], grant=grant)
-    if not ok:
-        # Einmal wiederholen: eine Karte ohne Profil wäre schlimmer als vorher.
-        sleep(ctx, PROFILE_OFF_S)
-        ok, why = run_quiet(ctx, ["pactl", "set-card-profile", card, profile], grant=grant)
-        if not ok:
-            return _("Profil {profile} ließ sich nicht wieder setzen: {why}").format(profile=profile, why=why)
-    return None
+    back = ["pactl", "set-card-profile", card, profile]
+    pending: list[int] = []
+    err: str | None = None
+    with hold_interrupts(pending):
+        try:
+            ok, why = run_quiet(ctx, ["pactl", "set-card-profile", card, "off"], grant=grant)
+            if not ok:
+                err = _("Profil „off“ ließ sich nicht setzen: {why}").format(why=why)
+            else:
+                sleep(ctx, PROFILE_OFF_S)
+        finally:
+            ok, why = run_quiet(ctx, back, grant=grant)
+            if not ok:
+                with contextlib.suppress(PwairplayError):
+                    sleep(ctx, PROFILE_OFF_S)
+                ok, why = run_quiet(ctx, back, grant=grant)
+            if not ok:
+                err = _(
+                    "Profil {profile} ließ sich nicht wieder setzen ({why}). Bitte von Hand ausführen: {cmd}"
+                ).format(profile=profile, why=why, cmd=restore_command(card, profile))
+    for sig in pending:
+        signal.raise_signal(sig)
+    return err
 
 
 def repair_mics(
@@ -300,7 +363,7 @@ def repair_mics(
     before = measure_mics(ctx, [s.source for s in srcs])
     by_card: dict[str, list[MicResult]] = {}
     for s in srcs:
-        m = MicResult(s.source, s.name, s.card, s.profile)
+        m = MicResult(s.source, s.name, s.card, s.profile, s.card_has_output, s.card_name)
         r = before.get(s.source)
         if r is not None:
             m.before_state, m.before_peak = r.state, r.peak
@@ -396,15 +459,39 @@ def _iso(ticks: int, root: Path) -> str | None:
     )
 
 
-def stale_helpers(root: Path, ref_ticks: int, uid: int) -> list[signals.ProcIdentity]:
+def client_pids(objects: Iterable[Mapping[str, Any]]) -> set[int]:
+    """PIDs aller Clients im pw-dump: ``application.process.id`` (auch Programme über pipewire-pulse) und
+    ``pipewire.sec.pid`` (native Clients)."""
+    out: set[int] = set()
+    for o in objects:
+        if not str(o.get("type", "")).endswith(":Client"):
+            continue
+        p = _props(o)
+        for key in ("application.process.id", "pipewire.sec.pid"):
+            v = p.get(key)
+            with contextlib.suppress(TypeError, ValueError):
+                if v is not None and not isinstance(v, bool) and int(v) > 0:
+                    out.add(int(v))
+    return out
+
+
+def stale_helpers(
+    root: Path, ref_ticks: int, uid: int, connected: set[int] | frozenset[int] = frozenset()
+) -> list[signals.ProcIdentity]:
+    """Audio-Dienste, die älter sind als der Audio-Daemon **und** nicht als Client verbunden (sonst hat sich der
+    Helfer z. B. bei Socket-Aktivierung Millisekunden vor pipewire-pulse gestartet und funktioniert)."""
     out = []
     for pid in signals.list_pids(root):
         ident = signals.read_identity(pid, root)
         if ident is None or ident.uid != uid or not is_audio_helper(ident):
             continue
-        if ident.starttime < ref_ticks:
+        if ident.starttime < ref_ticks and ident.pid not in connected:
             out.append(ident)
     return out
+
+
+def _dump(ctx: SystemContext) -> list[dict[str, Any]]:
+    return run_sync(_pw.dump(ctx, timeout=PW_DUMP_TIMEOUT_S), ctx.loop, timeout=PW_DUMP_TIMEOUT_S + 5)
 
 
 def repair_processes(
@@ -415,7 +502,11 @@ def repair_processes(
     root: Path,
     uid: int,
     send: Callable[[int, int], None] | None,
+    connected: set[int] | None,
 ) -> None:
+    if connected is None:
+        rep.messages.append(_("pw-dump nicht lesbar – keine Audio-Dienste beendet."))
+        return
     ref = audio_start_ticks(ctx, root)
     if ref is None:
         rep.messages.append(
@@ -423,12 +514,19 @@ def repair_processes(
         )
         return
     rep.audio_started = _iso(ref, root)
-    helpers = stale_helpers(root, ref, uid)
+    helpers = stale_helpers(root, ref, uid, connected)
     for ident in helpers:
         rep.processes.append(
             ProcResult(ident.pid, AUDIO_APPS.get(ident.exe, ident.exe), _iso(ident.starttime, root))
         )
     if not yes or not helpers:
+        return
+    # Unmittelbar vorher noch einmal: wer inzwischen verbunden ist, bleibt.
+    try:
+        now_connected = client_pids(_dump(ctx))
+    except PwairplayError:
+        for pr in rep.processes[-len(helpers) :]:
+            pr.action, pr.error = "none", _("pw-dump nicht lesbar – nicht beendet")
         return
     kw = {} if send is None else {"send": send}
     sent: list[tuple[signals.ProcIdentity, ProcResult]] = []
@@ -437,6 +535,10 @@ def repair_processes(
         fresh = signals.read_identity(ident.pid, root)
         if fresh is None:
             pr.ended = True
+            continue
+        if fresh.pid in now_connected:
+            pr.action, pr.ended = "none", None
+            pr.error = _("inzwischen mit dem Audio-Daemon verbunden – nicht beendet")
             continue
         if not (
             signals.same_process(ident, fresh)
@@ -476,18 +578,27 @@ def repair(
 ) -> RepairReport:
     """Mikros und Audio-Dienste prüfen und (mit ``yes``) reparieren. Startet nie etwas am Audio-Stapel neu."""
     rep = RepairReport(dry_run=not yes)
-    if mics:
-        try:
-            objects: list[dict[str, Any]] = run_sync(
-                _pw.dump(ctx, timeout=PW_DUMP_TIMEOUT_S), ctx.loop, timeout=PW_DUMP_TIMEOUT_S + 5
-            )
-        except PwairplayError as err:
+    levels.cleanup_stale(ctx.paths.runtime_dir or ctx.paths.state_dir)
+    objects: list[dict[str, Any]] | None = None
+    try:
+        objects = _dump(ctx)
+    except PwairplayError as err:
+        if mics:
             rep.error = (err.code, str(err)[:300])
             return rep
+    if mics and objects is not None:
         repair_mics(ctx, objects, rep, yes=yes)
     if processes:
         root = signals.PROC if proc_root is None else proc_root
-        repair_processes(ctx, rep, yes=yes, root=root, uid=os.getuid() if uid is None else uid, send=send)
+        repair_processes(
+            ctx,
+            rep,
+            yes=yes,
+            root=root,
+            uid=os.getuid() if uid is None else uid,
+            send=send,
+            connected=None if objects is None else client_pids(objects),
+        )
     return rep
 
 
@@ -523,6 +634,11 @@ def format_text(rep: RepairReport) -> str:
         if m.action == "reset_profile":
             plan = (
                 _("Profil {profile} aus/an").format(profile=m.profile)
+                + (
+                    " " + _("(Ton auf {card} setzt kurz aus)").format(card=m.card_name or m.card)
+                    if m.card_has_output
+                    else ""
+                )
                 if rep.dry_run
                 else _("Profil aus/an → {after} ({peak}) {verdict}").format(
                     after=_state_text(m.after_state),

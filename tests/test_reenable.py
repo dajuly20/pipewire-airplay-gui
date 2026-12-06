@@ -2,7 +2,8 @@
 
 uninstall maskiert die Paket-Unit (Link nach /dev/null) und sperrt den Tray-Autostart; beides liegt im Benutzerordner
 und überlebt ``apt purge``. Lösung: uninstall schreibt eine Markierung, ``ensure`` hebt Maske und Sperre auf, wenn die
-dpkg-Dateien des Pakets neuer sind als die Markierung. Fremde Masken (ohne Markierung) bleiben unangetastet.
+postinst bei einer frischen Installation (nicht bei Upgrade)
+``/var/lib/pipewire-airplay-gui/installed-at`` neuer als die Markierung schreibt. Fremde Masken (ohne Markierung) bleiben unangetastet.
 """
 
 from __future__ import annotations
@@ -29,12 +30,11 @@ def _mask_link(ctx: object) -> Path:
     return link
 
 
-def _dpkg(root: Path, mtime: float) -> None:
-    for name in ("pipewire-airplay-gui.list", "pipewire-airplay-gui.md5sums"):
-        f = root / "var" / "lib" / "dpkg" / "info" / name
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text("/usr/bin/airplayctl\n", encoding="utf-8")
-        os.utime(f, (mtime, mtime))
+def _installed_at(root: Path, when: float) -> None:
+    """postinst bei frischer Installation: /var/lib/pipewire-airplay-gui/installed-at mit Unix-Zeit."""
+    f = root / "var" / "lib" / "pipewire-airplay-gui" / "installed-at"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(f"{int(when)}\n", encoding="ascii")
 
 
 def _uninstalled(tmp_path: Path) -> tuple[object, object, Path, Path]:
@@ -54,7 +54,7 @@ def _uninstalled(tmp_path: Path) -> tuple[object, object, Path, Path]:
 
 def test_reinstalled_package_unmasks_and_unblocks(tmp_path: Path) -> None:
     ctx, sim, root, marker = _uninstalled(tmp_path)
-    _dpkg(root, marker.stat().st_mtime + 60)  # apt install danach
+    _installed_at(root, marker.stat().st_mtime + 60)  # apt install danach
     block = ctx.paths.config_dir.parent / "autostart" / f"{un.APP_ID}.desktop"  # type: ignore[attr-defined]
     assert block.exists()
     sim.calls.clear()  # type: ignore[attr-defined]
@@ -68,7 +68,7 @@ def test_reinstalled_package_unmasks_and_unblocks(tmp_path: Path) -> None:
 
 def test_same_install_stays_off_with_hint(tmp_path: Path) -> None:
     ctx, sim, root, marker = _uninstalled(tmp_path)
-    _dpkg(root, marker.stat().st_mtime - 3600)  # Paket älter als das uninstall
+    _installed_at(root, marker.stat().st_mtime - 3600)  # frische Installation vor dem uninstall
     sim.calls.clear()  # type: ignore[attr-defined]
     res = ens.ensure(ctx, fs_root=root)  # type: ignore[arg-type]
     assert not res.ok and res.error is not None and res.error[0] == "masked_by_uninstall"
@@ -77,7 +77,7 @@ def test_same_install_stays_off_with_hint(tmp_path: Path) -> None:
     assert ens.to_json(res)["reenabled"] is False
 
 
-def test_no_dpkg_counts_as_same_install(tmp_path: Path) -> None:
+def test_missing_installed_at_counts_as_same_install(tmp_path: Path) -> None:
     ctx, sim, root, _marker = _uninstalled(tmp_path)
     sim.calls.clear()  # type: ignore[attr-defined]
     res = ens.ensure(ctx, fs_root=root)  # type: ignore[arg-type]
@@ -88,7 +88,7 @@ def test_foreign_mask_without_marker_is_never_touched(tmp_path: Path) -> None:
     ctx, sim = make(tmp_path, masked=True)
     _mask_link(ctx)
     root = tmp_path / "root"
-    _dpkg(root, 4102444800)  # sehr neu
+    _installed_at(root, 4102444800)  # sehr neu
     res = ens.ensure(ctx, fs_root=root)
     assert res.error is not None and res.error[0] == "masked" and not res.reenabled
     assert sim.verbs() == []
@@ -100,7 +100,7 @@ def test_marker_but_unit_not_linked_to_devnull_is_not_ours(tmp_path: Path) -> No
     marker.parent.mkdir(parents=True)
     marker.write_text("{}", encoding="utf-8")
     root = tmp_path / "root"
-    _dpkg(root, marker.stat().st_mtime + 60)
+    _installed_at(root, marker.stat().st_mtime + 60)
     res = ens.ensure(ctx, fs_root=root)
     assert res.error is not None and res.error[0] == "masked" and sim.verbs() == []
 
@@ -112,3 +112,40 @@ def test_install_clears_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     res = install(ctx, yes=True, fs_root=root)  # type: ignore[arg-type]
     assert res.ok, res.errors
     assert ("unmask", DISCOVER_UNIT) in sim.verbs() and not marker.exists()  # type: ignore[attr-defined]
+
+
+def test_upgrade_does_not_reenable(tmp_path: Path) -> None:
+    """Upgrade: dpkg-Dateien neu, installed-at bleibt alt → weiter abgeschaltet."""
+    ctx, sim, root, marker = _uninstalled(tmp_path)
+    _installed_at(root, marker.stat().st_mtime - 3600)
+    lst = root / "var" / "lib" / "dpkg" / "info" / "pipewire-airplay-gui.list"
+    lst.parent.mkdir(parents=True)
+    lst.write_text("/usr/bin/airplayctl\n", encoding="utf-8")
+    os.utime(lst, (marker.stat().st_mtime + 60, marker.stat().st_mtime + 60))
+    res = ens.ensure(ctx, fs_root=root)  # type: ignore[arg-type]
+    assert res.error is not None and res.error[0] == "masked_by_uninstall" and not res.reenabled
+
+
+DEB = Path(__file__).resolve().parent.parent / "packaging" / "debian"
+
+
+def test_postinst_writes_installed_at_only_on_fresh_install() -> None:
+    text = (DEB / "pipewire-airplay-gui.postinst").read_text(encoding="utf-8")
+    assert 'if [ -z "${2:-}" ]; then' in text and "mark_fresh_install" in text
+    assert '"${DPKG_ROOT:-}/var/lib/pipewire-airplay-gui"' in text
+    assert text.count("installed-at") >= 1 and "rm " not in text
+
+
+def test_postrm_purges_only_own_state_dir() -> None:
+    path = DEB / "pipewire-airplay-gui.postrm"
+    assert os.access(path, os.X_OK)
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    assert lines[0] == "#!/bin/sh" and "set -e" in lines
+    assert lines.count("#DEBHELPER#") == 1 and sum("#DEBHELPER#" in x for x in lines) == 1
+    code = [x.strip() for x in lines if x.strip() and not x.lstrip().startswith("#")]
+    rms = [x for x in code if "rm " in x]
+    assert rms == ['rm -rf -- "${DPKG_ROOT:-}/var/lib/pipewire-airplay-gui" || true']
+    assert 'if [ "$1" = "purge" ]; then' in code
+    for word in ("systemctl", "restart", "pipewire.service", "wireplumber", "pipewire-pulse", "/home", "~"):
+        assert not any(word in x for x in code), word

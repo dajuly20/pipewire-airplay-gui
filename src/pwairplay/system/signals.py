@@ -11,6 +11,7 @@ Lesen aus ``/proc`` ist hier gekapselt, damit Tests mit einem Fake-/proc (Ordner
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 from collections.abc import Callable
@@ -128,17 +129,40 @@ def terminate(
     ident: ProcIdentity,
     *,
     root: Path = PROC,
-    send: Callable[[int, int], None] = os.kill,
+    send: Callable[[int, int], None] | None = None,
 ) -> None:
     """``SIGTERM`` an genau ``ident.pid``, wenn die frisch gelesene Identität noch übereinstimmt.
 
-    :class:`ProcessChanged`, wenn nicht (dann wird nichts gesendet). ``ProcessLookupError`` (gerade beendet)
-    zählt als erledigt. PID ≤ 1 und die eigene PID werden nie angefasst."""
+    Live (``root`` = /proc, kein ``send``): über ein **pidfd** – erst ``os.pidfd_open``, dann die Identität erneut
+    prüfen, dann ``signal.pidfd_send_signal``. Das pidfd hängt am Prozess, nicht an der Nummer; zwischen Prüfung
+    und Signal kann die PID also nicht wiederverwendet werden. Ohne pidfd-Unterstützung (älterer Kernel/Python)
+    bzw. mit ``send`` (Tests): Prüfung, dann ``os.kill``.
+
+    :class:`ProcessChanged`, wenn die Identität nicht passt (dann wird nichts gesendet). ``ProcessLookupError``
+    (gerade beendet) zählt als erledigt. PID ≤ 1 und die eigene PID werden nie angefasst."""
     if ident.pid <= 1 or ident.pid == os.getpid():
         raise ProcessChanged(f"PID {ident.pid} wird nie beendet")
+    pidfd_open = getattr(os, "pidfd_open", None)
+    pidfd_send = getattr(signal, "pidfd_send_signal", None)
+    if send is None and root == PROC and pidfd_open is not None and pidfd_send is not None:
+        try:
+            fd = pidfd_open(ident.pid)
+        except ProcessLookupError:
+            return
+        except OSError:
+            fd = None  # z. B. ENOSYS: unten ohne pidfd
+        if fd is not None:
+            try:
+                if not same_process(ident, read_identity(ident.pid, root)):
+                    raise ProcessChanged(f"PID {ident.pid} gehört nicht mehr zum geprüften Prozess")
+                with contextlib.suppress(ProcessLookupError):
+                    pidfd_send(fd, signal.SIGTERM)
+                return
+            finally:
+                os.close(fd)
     if not same_process(ident, read_identity(ident.pid, root)):
         raise ProcessChanged(f"PID {ident.pid} gehört nicht mehr zum geprüften Prozess")
     try:
-        send(ident.pid, signal.SIGTERM)
+        (send or os.kill)(ident.pid, signal.SIGTERM)
     except ProcessLookupError:
         return

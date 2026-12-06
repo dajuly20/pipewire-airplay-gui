@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import array
 import contextlib
+import re
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -105,6 +106,29 @@ class _Run:
     early: bool = False
     result: LevelResult | None = None
     detail: str = field(default="")
+
+
+_OWN_FILE_RE = re.compile(r"^(?:mic|level)-[0-9]{1,10}-([0-9]{1,10})\.raw$")
+
+
+def cleanup_stale(directory: Path, proc_root: Path = Path("/proc")) -> int:
+    """Liegengebliebene eigene Messdateien (``mic-*.raw``, ``level-*.raw``) löschen, deren Prozess nicht mehr
+    läuft (Absturz, SIGKILL). Dateien laufender Messungen (andere PID lebt) bleiben. Anzahl gelöschter Dateien."""
+    n = 0
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return 0
+    for f in entries:
+        m = _OWN_FILE_RE.match(f.name)
+        if m is None or f.is_symlink() or not f.is_file():
+            continue
+        if (proc_root / m.group(1)).exists():
+            continue
+        with contextlib.suppress(OSError):
+            f.unlink()
+            n += 1
+    return n
 
 
 def _bind(fn: Callable[[_Run, Op[CommandResult]], None], r: _Run) -> Callable[[Op[CommandResult]], None]:

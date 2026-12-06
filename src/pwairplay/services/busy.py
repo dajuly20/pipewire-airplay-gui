@@ -119,6 +119,7 @@ def measure_peaks(ctx: SystemContext, sinks: Iterable[PwNode]) -> dict[int, floa
     ]  # fmt: skip
     if not jobs:
         return {}
+    levels.cleanup_stale(jobs[0].path.parent)
     res = levels.measure(ctx, jobs, max_s=LEVEL_MAX_S, need_bytes=LEVEL_NEED_BYTES, stop_peak=LEVEL_THRESHOLD)
     out: dict[int, float | None] = {}
     for job in jobs:

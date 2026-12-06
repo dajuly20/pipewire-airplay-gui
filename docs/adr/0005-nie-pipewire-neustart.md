@@ -339,3 +339,15 @@ Ausnahme von Abschnitt 1 („auch kein Notfallknopf“), keine Aufweichung für 
 **Folgen:** Live-Test R1/R2 werden mit dem Knopf möglich (Julian entscheidet). Offen: automatische
 Reparatur-Benachrichtigung nach fremdem Neustart (Abschnitt 5, Rückfrage) – Sache des Trays.
 
+
+**Nachbesserung nach Review (a7a81ad):** Profil-Rücksetzen steht in `finally`, SIGINT/SIGTERM werden im 1–2-s-Fenster
+zurückgestellt und danach zugestellt; scheitert das Zurücksetzen zweimal, nennt die Meldung den Befehl zum Kopieren
+(`pactl set-card-profile <karte> <profil>`). Hat die Karte auch einen Ausgang, sagt der Plan „Ton auf <Karte> setzt
+kurz aus“. Ein Audio-Dienst wird nur beendet, wenn seine PID im aktuellen pw-dump **nicht** als Client auftaucht
+(`application.process.id`/`pipewire.sec.pid`; vor dem Signal erneut geprüft) – sonst träfe es bei Socket-Aktivierung
+einen funktionierenden Helfer, der Millisekunden vor pipewire-pulse startete. Ohne lesbares pw-dump wird nichts
+beendet. Signal live über pidfd (`os.pidfd_open` → Identität erneut prüfen → `signal.pidfd_send_signal`).
+Liegengebliebene eigene `mic-*.raw`/`level-*.raw` (Prozess tot) werden beim Start gelöscht.
+Wieder-Einschalten nach uninstall nur nach **frischer Installation**: postinst schreibt bei `configure` ohne alte
+Version `/var/lib/pipewire-airplay-gui/installed-at`, postrm entfernt den Ordner bei `purge`; `ensure` vergleicht
+mit dieser Datei (fehlt sie oder ist sie älter als die Markierung → gleiche Installation, `masked_by_uninstall`).

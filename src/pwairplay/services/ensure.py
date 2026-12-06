@@ -13,8 +13,9 @@ Zwei Aufrufer:
 * **Tray/Mensch** (``airplayctl ensure [--json] [--refresh]``): Unit vorhanden (Paket oder ~/.config)?
 
   1. maskiert: hat **uninstall** maskiert (Markierung ``~/.local/state/pipewire-airplay-gui/uninstalled`` und
-     ``~/.config/systemd/user/<unit>`` → ``/dev/null``) **und** ist das Paket seitdem neu installiert worden
-     (``/var/lib/dpkg/info/pipewire-airplay-gui.list``/``.md5sums`` neuer als die Markierung, 0.1.2) →
+     ``~/.config/systemd/user/<unit>`` → ``/dev/null``) **und** ist das Paket seitdem frisch installiert worden
+     (``/var/lib/pipewire-airplay-gui/installed-at`` aus postinst – nur bei Neuinstallation, nicht bei Upgrade –
+     neuer als die Markierung; fehlt sie → gleiche Installation, 0.1.2) →
      ``systemctl --user unmask`` (nur die eigene Unit), eigene Autostart-Sperre entfernen, Markierung löschen,
      ``reenabled``, weiter wie 3. Sonst (gleiche Installation, bewusst deinstalliert) → nichts tun, Fehler
      ``masked_by_uninstall`` mit Hinweis ``airplayctl install --yes``; fremde Maske ohne Markierung → ``masked``,
@@ -341,8 +342,9 @@ def prestart(
 # ---------------------------------------------------------------- ensure (Tray/Mensch)
 
 
-#: dpkg-Dateien des Pakets; ihre Änderungszeit = letzte (Neu-)Installation.
-DPKG_INFO = ("var/lib/dpkg/info/pipewire-airplay-gui.list", "var/lib/dpkg/info/pipewire-airplay-gui.md5sums")
+#: Von postinst nur bei einer frischen Installation geschrieben (``configure`` ohne alte Version), Inhalt: Unix-Zeit.
+#: Ein Upgrade ändert sie nicht; ``apt purge`` entfernt den Ordner (postrm).
+INSTALLED_AT = "var/lib/pipewire-airplay-gui/installed-at"
 
 
 def _user_unit_link(paths: Paths) -> Path:
@@ -350,17 +352,22 @@ def _user_unit_link(paths: Paths) -> Path:
 
 
 def package_installed_at(fs_root: Path = Path("/")) -> float | None:
-    """Jüngste Änderungszeit der dpkg-Dateien des Pakets (None = kein dpkg-Paket)."""
-    times = []
-    for rel in DPKG_INFO:
-        with contextlib.suppress(OSError):
-            times.append((fs_root / rel).stat().st_mtime)
-    return max(times) if times else None
+    """Zeit der letzten frischen Paketinstallation (None = Datei fehlt → als gleiche Installation behandeln)."""
+    path = fs_root / INSTALLED_AT
+    try:
+        text = path.read_text(encoding="ascii", errors="replace").strip()
+        mtime = path.stat().st_mtime
+    except OSError:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return mtime
 
 
 def uninstall_mask_state(paths: Paths, fs_root: Path = Path("/")) -> str:
     """``none`` (keine Maske von uns: keine Markierung oder kein Link nach /dev/null), ``same_install``
-    (von uninstall maskiert, Paket seitdem nicht neu installiert) oder ``reinstalled``."""
+    (von uninstall maskiert, Paket seitdem nicht frisch installiert) oder ``reinstalled``."""
     marker = uninstalled_marker(paths.state_dir)
     link = _user_unit_link(paths)
     try:

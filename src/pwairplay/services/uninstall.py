@@ -129,7 +129,7 @@ AUTOSTART_BLOCK = (
 )
 #: 0.1.2: Markierung, dass **uninstall** die Paket-Unit maskiert bzw. den Tray-Autostart gesperrt hat (unter
 #: ``~/.local/state/pipewire-airplay-gui/``). ``ensure`` hebt beides nach einer späteren Neuinstallation des Pakets
-#: wieder auf (dpkg-Liste neuer als die Markierung); eine fremde Maske ohne Markierung bleibt unangetastet.
+#: wieder auf (``/var/lib/pipewire-airplay-gui/installed-at`` aus postinst neuer als die Markierung); eine fremde Maske ohne Markierung bleibt unangetastet.
 UNINSTALLED_FILE = "uninstalled"
 SYSTEMCTL_TIMEOUT_S = 20.0
 LOGINCTL_TIMEOUT_S = 5.0

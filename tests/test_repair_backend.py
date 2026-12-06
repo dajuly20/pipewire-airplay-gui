@@ -10,6 +10,7 @@ import array
 import ast
 import io
 import json
+import os
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -614,3 +615,147 @@ def test_busy_too_few_bytes_is_unmeasured(tmp_path: Path) -> None:
         CommandResult(key, 124, "", ""),
     )[1]  # type: ignore[method-assign]
     assert busy.measure_peak(ctx, "airplay.x", 7) == 0.0
+
+
+# ---------------------------------------------------------------- Folge-Review (0.1.2)
+
+
+def test_connected_helper_is_not_terminated(tmp_path: Path) -> None:
+    """Socket-Aktivierung: Helfer startet Millisekunden vor pipewire-pulse, ist aber verbunden → bleibt."""
+    root = proc_tree(tmp_path / "proc")
+    add_proc(root, 193625, CHROME, [CHROME, *HELPER], 5099)  # 1 Takt vor pipewire-pulse
+    kill = Killer(root)
+    sim = Sim()
+    orig = sim.handle
+    client = {"id": 80, "type": "PipeWire:Interface:Client",
+              "info": {"props": {"application.process.id": 193625, "pipewire.sec.pid": 2625}}}  # fmt: skip
+
+    def handle(key: tuple[str, ...]) -> CommandResult | None:
+        if key == ("pw-dump",):
+            return CommandResult(key, 0, json.dumps([*json.loads(pw_dump(sim.profiles)), client]), "")
+        return orig(key)
+
+    sim.handle = handle  # type: ignore[method-assign]
+    rep = rp.repair(make_ctx(tmp_path, sim), yes=True, mics=False, proc_root=root, uid=UID, send=kill)
+    assert [p for p, _s in kill.sent] == [192283]  # nur der unverbundene Claude-Helfer
+    assert 193625 not in {p.pid for p in rep.processes}
+
+
+def test_no_pw_dump_kills_nothing(tmp_path: Path) -> None:
+    root = proc_tree(tmp_path / "proc")
+    kill = Killer(root)
+    sim = Sim()
+    orig = sim.handle
+    sim.handle = lambda key: CommandResult(key, 1, "", "x") if key == ("pw-dump",) else orig(key)  # type: ignore[method-assign]
+    rep = rp.repair(make_ctx(tmp_path, sim), yes=True, mics=False, proc_root=root, uid=UID, send=kill)
+    assert kill.sent == [] and rep.messages
+
+
+def test_restore_fails_twice_gives_copyable_command(tmp_path: Path) -> None:
+    sim = Sim(levels={RESPEAKER: b""})
+    orig = sim.handle
+
+    def handle(key: tuple[str, ...]) -> CommandResult | None:
+        if key == ("pactl", "set-card-profile", CARD, PROFILE):
+            return CommandResult(key, 1, "", "Failure: No such entity")
+        return orig(key)
+
+    sim.handle = handle  # type: ignore[method-assign]
+    rep = rp.repair(make_ctx(tmp_path, sim), yes=True, processes=False)
+    m = next(x for x in rep.mics if x.source == RESPEAKER)
+    assert m.fixed is False and m.error and f"pactl set-card-profile {CARD} {PROFILE}" in m.error
+    assert sim.pactl_calls().count(("pactl", "set-card-profile", CARD, PROFILE)) == 2
+
+
+def test_profile_restored_even_on_interrupt(tmp_path: Path) -> None:
+    sim = Sim(levels={RESPEAKER: b""})
+    ctx = make_ctx(tmp_path, sim)
+    calls = {"n": 0}
+    orig_sleep = rp.sleep
+
+    def boom(c: SystemContext, s: float) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise KeyboardInterrupt
+        orig_sleep(c, s)
+
+    import pwairplay.services.repair as mod
+
+    mod.sleep = boom  # type: ignore[assignment]
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            rp.repair(ctx, yes=True, processes=False)
+    finally:
+        mod.sleep = orig_sleep  # type: ignore[assignment]
+    assert sim.pactl_calls()[-1] == ("pactl", "set-card-profile", CARD, PROFILE)
+    assert sim.profiles[CARD] == PROFILE
+
+
+def test_sigint_is_deferred_while_card_is_off(tmp_path: Path) -> None:
+    import signal as sg
+
+    sim = Sim(levels={RESPEAKER: b""}, after={RESPEAKER: VOICE})
+    orig = sim.handle
+
+    def handle(key: tuple[str, ...]) -> CommandResult | None:
+        if key == ("pactl", "set-card-profile", CARD, "off"):
+            sg.raise_signal(sg.SIGINT)  # Strg+C genau im Fenster
+        return orig(key)
+
+    sim.handle = handle  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        rp.repair(make_ctx(tmp_path, sim), yes=True, processes=False)
+    assert sim.pactl_calls()[:2] == [("pactl", "set-card-profile", CARD, "off"),
+                                     ("pactl", "set-card-profile", CARD, PROFILE)]  # fmt: skip
+    assert sg.getsignal(sg.SIGINT) is sg.default_int_handler
+
+
+def test_plan_mentions_output_on_same_card(tmp_path: Path) -> None:
+    sim = Sim(levels={RESPEAKER: b""})
+    orig = sim.handle
+    sink = {"id": 175, "type": "PipeWire:Interface:Node",
+            "info": {"props": {"node.name": "alsa_output.usb-SEEED", "media.class": "Audio/Sink", "device.id": 65}}}  # fmt: skip
+
+    def handle(key: tuple[str, ...]) -> CommandResult | None:
+        if key == ("pw-dump",):
+            return CommandResult(key, 0, json.dumps([*json.loads(pw_dump(sim.profiles)), sink]), "")
+        return orig(key)
+
+    sim.handle = handle  # type: ignore[method-assign]
+    rep = rp.repair(make_ctx(tmp_path, sim), yes=False, processes=False)
+    m = next(x for x in rep.mics if x.source == RESPEAKER)
+    assert m.card_has_output and "setzt kurz aus" in rp.format_text(rep)
+    assert next(x for x in rep.mics if x.source == INTERNAL).card_has_output is False
+
+
+def test_cleanup_stale_measure_files(tmp_path: Path) -> None:
+    proc = tmp_path / "proc"
+    (proc / "4242").mkdir(parents=True)
+    d = tmp_path / "run"
+    d.mkdir()
+    for name in ("mic-0-999999.raw", "level-3-999999.raw", "mic-0-4242.raw", "andere.raw", "mic-x-1.raw"):
+        (d / name).write_bytes(b"x")
+    assert levels.cleanup_stale(d, proc) == 2
+    assert sorted(p.name for p in d.iterdir()) == ["andere.raw", "mic-0-4242.raw", "mic-x-1.raw"]
+
+
+def test_terminate_via_pidfd_on_own_child() -> None:
+    """Echter Kindprozess des Tests (sleep): pidfd-Weg mit Identitätsprüfung, danach ist er beendet."""
+    import subprocess
+
+    if not hasattr(os, "pidfd_open"):
+        pytest.skip("kein pidfd")
+    child = subprocess.Popen(["sleep", "30"])
+    try:
+        ident = None
+        for _ in range(100):
+            ident = signals.read_identity(child.pid)
+            if ident is not None and ident.argv[:1] == ("sleep",):
+                break
+        assert ident is not None
+        signals.terminate(ident)
+        assert child.wait(timeout=5) == -15
+        signals.terminate(ident)  # Prozess weg: zählt als erledigt, kein Signal an eine fremde PID
+    finally:
+        if child.poll() is None:
+            child.kill()

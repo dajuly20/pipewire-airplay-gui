@@ -169,3 +169,58 @@ def test_apply_json_for_gui_button(tmp_path: Path) -> None:
     a = data["apply"]
     assert rc == 0 and data["ok"] and a["restarted"] and not a["busy"] and not a["deferred"]  # type: ignore[index]
     assert a["busy_outputs"][0]["name"]  # type: ignore[index]  # mit --force trotzdem genannt
+
+
+# ---------------------------------------------------------------- Review S2-16
+
+
+def test_collateral_loss_is_reported_loudly(tmp_path: Path) -> None:
+    ctx, sim = started(tmp_path)
+    orig = sim.handle  # type: ignore[attr-defined]
+    victims = ["airplay.sony-wohnzimmer", "airplay.speaker-lars-boxen-music-assistant"]
+
+    def handle(key: tuple[str, ...]) -> object:
+        res = orig(key)
+        if key[:2] == (
+            "pw-cli",
+            "destroy",
+        ):  # simuliert: ID war neu vergeben, ein anderer Node verschwindet mit
+            gone = victims.pop(0)
+            sim.nodes = [n for n in sim.nodes if n != gone]  # type: ignore[attr-defined]
+        return res
+
+    sim.handle = handle  # type: ignore[attr-defined]
+    rc, out, _err = run(ctx, "hide", "kueche", "--yes")
+    assert rc == 0 and "ACHTUNG" in out and "airplay.sony-wohnzimmer" in out
+    rc, out, _err = run(ctx, "hide", ONKYO, "--yes", "--json")
+    a = json.loads(out)["apply"]
+    assert a["removed_outputs"] == [f"airplay.{ONKYO}"]
+    assert any("speaker-lars-boxen" in c for c in a["collateral"])
+
+
+def test_pending_marker_only_for_same_pid(tmp_path: Path) -> None:
+    ctx, sim = started(tmp_path)
+    run(ctx, "hide", "kueche", "--yes")
+    pid = sim.pid  # type: ignore[attr-defined]
+    assert hide_now.apply_pending(ctx, pid)  # type: ignore[arg-type]
+    assert not hide_now.apply_pending(ctx, pid + 1)  # type: ignore[arg-type]  # anders neu gestartet
+    assert not hide_now.apply_pending(ctx, 0)  # type: ignore[arg-type]  # Dienst läuft nicht
+    # Fremder Neustart (andere MainPID): apply sieht keinen ausstehenden Neustart mehr.
+    sim.pid += 7  # type: ignore[attr-defined]
+    sim.calls.clear()  # type: ignore[attr-defined]
+    res = apply(ctx, yes=True)  # type: ignore[arg-type]
+    assert res.ok and not res.restarted and sim.verbs() == []  # type: ignore[attr-defined]
+
+
+def test_already_hidden_id_does_not_force_restart(tmp_path: Path) -> None:
+    ctx, sim = started(tmp_path)
+    run(ctx, "hide", "kueche", "--yes")
+    apply(ctx, yes=True)  # type: ignore[arg-type]  # Neustart nachgeholt, kueche in discover.conf ausgeblendet
+    sim.calls.clear()  # type: ignore[attr-defined]
+    rc, out, _err = run(ctx, "hide", "kueche", ONKYO, "--yes", "--json")
+    a = json.loads(out)["apply"]
+    assert rc == 0 and a["deferred"] and a["removed_outputs"] == [f"airplay.{ONKYO}"]
+    assert sim.verbs() == []  # type: ignore[attr-defined]
+    rc, out, _err = run(ctx, "hide", "--direct", "--yes", "--json")
+    a = json.loads(out)["apply"]
+    assert rc == 0 and a["deferred"] and sim.verbs() == []  # type: ignore[attr-defined]

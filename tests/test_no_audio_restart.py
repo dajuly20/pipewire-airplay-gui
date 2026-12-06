@@ -933,16 +933,30 @@ def test_own_node_grant_created_only_in_hide_now() -> None:
     assert found == []
 
 
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ["timeout", "-s", "INT", "0.3", "parec", "-d", "airplay.x.monitor", "--raw", "/run/x"],
-        ["parec", "--device=airplay.x.monitor", "--raw"],
-        ["pacat", "-p", "datei.raw"],
-    ],
-)
-def test_level_measurement_allowed(argv: list[str]) -> None:
-    guard_argv(argv)
+LEVEL_OK = [
+    "parec", "-d", "airplay.onkyo.monitor", "--raw", "--format=s16le", "--channels=2", "--rate=8000",
+    "--latency-msec=50", "/run/user/1000/pipewire-airplay-gui/level-160-4242.raw",
+]  # fmt: skip
+
+
+def test_level_measurement_exact_form_allowed() -> None:
+    from pwairplay.services.busy import level_argv
+
+    guard_argv(LEVEL_OK)
+    guard_argv(["timeout", "-s", "INT", "0.3", *LEVEL_OK])
+    guard_argv(
+        level_argv("airplay.x.monitor", Path("/home/u/.local/state/pipewire-airplay-gui/level-1-2.raw"))
+    )
+    guard_argv(LEVEL_OK[:7] + LEVEL_OK[8:])  # ohne --latency-msec
+
+
+def _with(i: int, value: str | None) -> list[str]:
+    out = list(LEVEL_OK)
+    if value is None:
+        del out[i]
+    else:
+        out[i] = value
+    return out
 
 
 @pytest.mark.parametrize(
@@ -950,12 +964,35 @@ def test_level_measurement_allowed(argv: list[str]) -> None:
     [
         ["parec", "--raw", "x"],  # Standardquelle = Mikrofon
         ["timeout", "0.3", "parec", "-d", "alsa_input.usb-ReSpeaker", "x"],
-        ["pacat", "-r", "-d", "alsa_input.x"],
+        [*LEVEL_OK[:3], "-dalsa_input.mic", *LEVEL_OK[3:]],  # zweites, gebündeltes Gerät
+        _with(1, "--dev=alsa_input.mic.monitor"),
+        _with(1, "--device"),
+        _with(2, "alsa_input.mic"),
+        _with(2, "-x.monitor"),
+        _with(3, "--rawx"),
+        _with(4, "--format=float32le"),
+        _with(5, "--channels=8"),
+        _with(6, "--rate=1"),
+        _with(7, "--latency-msec=999999"),
+        _with(8, "/home/julian/.bashrc"),  # freies Ausgabeziel
+        _with(8, "/run/user/1000/pipewire-airplay-gui/../../../home/julian/.bashrc"),
+        _with(8, "/tmp/pipewire-airplay-gui/level-1-2.raw.sh"),
+        _with(8, "relativ/pipewire-airplay-gui/level-1-2.raw"),
+        [*LEVEL_OK, "--file-format=wav"],
+        [*LEVEL_OK[:-1], "--file-format=wav", "/home/julian/.bashrc"],
+        ["pacat", "--rec", "f"],
+        ["pacat", "-rv", "f"],
+        ["pacat", "-r", "-d", "airplay.x.monitor"],
+        ["pacat", "-p", "datei.raw"],  # pacat ganz gesperrt (kann aufnehmen)
+        ["parecord", "-d", "x.monitor", "f.wav"],
         ["pw-record", "--target", "airplay.x", "x.wav"],
         ["pw-cat", "--record", "x.wav"],
+        ["pw-cat", "--rec", "f"],
+        ["/usr/bin/pw-cat", "-r", "f"],
+        ["env", "pw-record", "f"],
     ],
 )
-def test_recording_microphone_forbidden(argv: list[str]) -> None:
+def test_recording_forbidden(argv: list[str]) -> None:
     with pytest.raises(ForbiddenAudioAction):
         guard_argv(argv)
 

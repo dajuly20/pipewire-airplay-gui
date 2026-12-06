@@ -373,27 +373,35 @@ class OwnNodeDestroyGrant:
 Grant = RaopUnloadGrant | OwnNodeDestroyGrant
 
 
-#: Aufnahme-Programme (S2-16 Pegelmessung): nur vom **Monitor** eines Ausgangs, nie vom Mikrofon.
-_RECORD_PROGRAMS = frozenset({"parec", "parecord", "pacat", "pw-record", "pw-cat", "pw-play"})
+#: Aufnahme-Programme. ``parec`` nur in genau der Form der Pegelmessung (S2-16, ``services.busy.level_argv``);
+#: alles andere, was aufnehmen kann, ist ganz gesperrt (nie das Mikrofon, nie ein freies Ausgabeziel).
+_RECORD_FORBIDDEN = frozenset({"pacat", "parecord", "pw-cat", "pw-record", "pw-midirecord"})
+_LEVEL_FILE_RE = re.compile(r"^/(?:[^/\x00]+/)*pipewire-airplay-gui/level-[0-9]{1,10}-[0-9]{1,10}\.raw$")
+_LEVEL_DEVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,200}\.monitor$")
 
 
-def _check_record(prog: str, args: Sequence[str]) -> str | None:
-    """``parec``/``pacat -r`` nur mit ``-d|--device <…>.monitor``; ``pw-record``/``pw-cat --record`` gesperrt
-    (Ziel nicht eng prüfbar). Abspielen (``pacat`` ohne ``-r``, ``pw-play``) ist kein Eingriff in den Stapel."""
-    rest = list(args[1:])
-    recording = prog in ("parec", "parecord", "pw-record") or any(a in ("-r", "--record") for a in rest)
-    if not recording:
-        return None
-    if prog in ("pw-record", "pw-cat"):
-        return f"{prog} (Aufnahme nur über parec vom Monitor)"
-    device: str | None = None
-    for i, a in enumerate(rest):
-        if a in ("-d", "--device") and i + 1 < len(rest):
-            device = rest[i + 1]
-        elif a.startswith("--device="):
-            device = a.split("=", 1)[1]
-    if device is None or not device.endswith(".monitor"):
-        return f"{prog} ohne -d <ausgang>.monitor (würde das Mikrofon aufnehmen)"
+def _check_parec(args: Sequence[str]) -> str | None:
+    """``parec`` nur exakt so (Positivliste, keine gebündelten/abgekürzten/zusätzlichen Argumente)::
+
+    parec -d <ausgang>.monitor --raw --format=s16le --channels=1|2 --rate=<8000..48000>
+          [--latency-msec=<1..1000>] /…/pipewire-airplay-gui/level-<n>-<pid>.raw
+    """
+    a = list(args[1:])
+    bad = "parec nur in der Form der Pegelmessung (Monitor eines Ausgangs, eigene Datei)"
+    if len(a) not in (7, 8) or a[0] != "-d" or not _LEVEL_DEVICE_RE.match(a[1]):
+        return bad
+    if a[2] != "--raw" or a[3] != "--format=s16le" or a[4] not in ("--channels=1", "--channels=2"):
+        return bad
+    rate = a[5].removeprefix("--rate=")
+    if not a[5].startswith("--rate=") or not rate.isdigit() or not 8000 <= int(rate) <= 48000:
+        return bad
+    if len(a) == 8:
+        lat = a[6].removeprefix("--latency-msec=")
+        if not a[6].startswith("--latency-msec=") or not lat.isdigit() or not 1 <= int(lat) <= 1000:
+            return bad
+    path = a[-1]
+    if not _LEVEL_FILE_RE.match(path) or "/../" in path or "/./" in path:
+        return bad
     return None
 
 
@@ -651,8 +659,10 @@ def _check_one(
     if prog == "fuser":
         _o, _p = _parse_options(args[1:], frozenset("n"), frozenset({"--namespace"}))
         return "fuser -k" if any(o in ("-k", "--kill") for o, _v in _o) else None
-    if prog in _RECORD_PROGRAMS:
-        return _check_record(prog, args)
+    if prog in _RECORD_FORBIDDEN:
+        return f"{prog} (Aufnahme gesperrt; Pegel nur über parec vom Monitor)"
+    if prog == "parec":
+        return _check_parec(args)
     if prog == "pw-metadata":
         _o, _p = _parse_options(args[1:], frozenset("rn"), frozenset({"--remote", "--name"}))
         return "pw-metadata -d" if any(o in ("-d", "--delete") for o, _v in _o) else None

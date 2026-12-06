@@ -617,6 +617,7 @@ def apply_json(
         "deferred": bool(applied and applied.deferred),
         "removed_outputs": list(applied.removed_outputs) if applied else [],
         "not_removed": list(applied.not_removed) if applied else [],
+        "collateral": list(getattr(applied, "collateral", ())) if applied else [],
         "need_restart": bool(applied and applied.need_restart),
         "restarted": bool(applied and applied.restarted),
         "started": bool(applied and applied.started),
@@ -769,8 +770,9 @@ def cmd_visibility(
                     prepared=p2,
                     on_step=lambda t: print(safe_text(t), file=err, flush=True),
                     # Nur ausgeblendet → ohne Neustart, nur diese Ausgänge entfernen (S2-16)
-                    # (hide <id>: die genannten IDs, auch wenn sie schon gespeichert waren, z. B. nach „belegt“)
-                    hide_now=(frozenset(args.ids) if hide and not args.direct else change.hidden_now)
+                    # (die genannten bzw. alle ausgeblendeten IDs, auch wenn schon gespeichert, z. B. nach „belegt“;
+                    # apply rechnet nur die heraus, die in der benutzten discover.conf noch einen Ausgang haben)
+                    hide_now=(frozenset(args.ids) if hide and not args.direct else change.after)
                     if hide and not change.shown_now
                     else (),
                 )

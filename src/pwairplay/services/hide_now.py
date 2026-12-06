@@ -10,15 +10,21 @@ Grant eng (eigener Typ ``OwnNodeDestroyGrant``, genau eine Node-ID), unmittelbar
 - ``node.name == "airplay.<id>"`` für eine ausgeblendete ID, ``media.class == "Audio/Sink"``,
 - Client-PID == MainPID von ``pipewire-airplay-gui-discover.service`` (unser eigener Prozess, nie der
   Haupt-Daemon),
-- Rechte ``w`` und ``x`` (live 05.12.: eigene Nodes ``rwxm``),
+- Rechte: ``pw-dump`` zeigt die Rechte **des lesenden Clients** (pw-dump), nicht die von ``pw-cli``; ``w`` + ``x``
+  ist deshalb nur eine Plausibilitätsprüfung (live 05.12.: eigene Nodes ``rwxm``).
 
-danach erneut gelesen: nur was wirklich weg ist, gilt als entfernt.
+**ID-Wiederverwendung:** ``pw-cli`` (PipeWire 1.0.5) zerstört nur per Objekt-ID, nicht per ``object.serial``.
+Zwischen Lesen und ``destroy`` könnte die ID theoretisch frei und neu vergeben werden (Fenster wenige ms).
+Nachkontrolle: die Serial des Ausgangs muss danach fehlen, und kein anderer vorher vorhandener Node darf
+verschwunden sein (Links an den zerstörten Node verschwinden erwartungsgemäß mit). Sonst laute Warnung
+(``RemoveResult.collateral``) – Restrisiko steht im ADR-0006-Nachtrag.
 
 Grenze: Das raop-sink-Modul im eigenen Prozess bleibt als Leiche bis zum nächsten Neustart (harmlos, nur eigener
 Prozess). Meldet sich das Gerät per mDNS neu (Standby/zurück), legt raop-discover den Ausgang mit den **alten**
-Regeln wieder an. Deshalb bleibt ``apply-pending`` gesetzt, bis ein ``apply`` den Suchdienst in einem ruhigen
-Moment neu gestartet hat (Tray: automatisch, sobald nichts Hörbares über AirPlay läuft; sonst ``airplayctl
-apply --yes``).
+Regeln wieder an. Deshalb bleibt ``apply-pending`` (mit der MainPID des Suchdienstes; gilt nur für genau diesen
+Prozess) gesetzt, bis ein ``apply`` den Suchdienst neu gestartet hat. Ein automatisches ``apply`` im Tray gibt es
+noch nicht (Vorschlag im ADR-0005-Nachtrag S2-16); bis dahin ``airplayctl apply --yes`` bzw. der Knopf
+„Jetzt anwenden“ im Fenster.
 """
 
 from __future__ import annotations
@@ -50,6 +56,8 @@ class RemoveResult:
     removed: list[str] = field(default_factory=list)  # node.name
     not_removed: list[str] = field(default_factory=list)  # "node.name: Grund"
     absent: list[str] = field(default_factory=list)  # Ziel-IDs ohne eigenen Ausgang (schon weg)
+    #: Nachkontrolle: andere Nodes, die mit verschwunden sind (ID-Wiederverwendung?) – laut melden
+    collateral: list[str] = field(default_factory=list)
 
 
 def _read(ctx: SystemContext) -> PwGraph | None:
@@ -60,6 +68,11 @@ def _read(ctx: SystemContext) -> PwGraph | None:
     except PwairplayError:
         return None
     return parse_graph(objects)
+
+
+def _serial(node: PwNode) -> str:
+    v = node.props.get("object.serial")
+    return str(v) if v is not None else f"id:{node.id}"
 
 
 def own_node(graph: PwGraph, target_id: str, main_pid: int | None) -> PwNode | None:
@@ -95,6 +108,8 @@ def remove_own_outputs(ctx: SystemContext, target_ids: Iterable[str], main_pid: 
         if _perm(node.permissions) is False:
             res.not_removed.append(f"{node.name}: keine Rechte ({''.join(node.permissions or ())})")
             continue
+        serial = _serial(node)
+        before = {_serial(n): n.name for n in graph.nodes.values()}
         argv = ["pw-cli", "destroy", str(node.id)]
         try:
             run_sync(
@@ -108,7 +123,16 @@ def remove_own_outputs(ctx: SystemContext, target_ids: Iterable[str], main_pid: 
             res.not_removed.append(f"{node.name}: {exc}")
             continue
         after = _read(ctx)
-        if after is None or node.id in after.nodes:
+        if after is None:
+            res.not_removed.append(f"{node.name}: nach pw-cli destroy nicht prüfbar")
+            continue
+        after_serials = {_serial(n) for n in after.nodes.values()}
+        gone = [
+            f"{name} (serial {s})" for s, name in before.items() if s != serial and s not in after_serials
+        ]
+        if gone:
+            res.collateral += gone
+        if serial in after_serials:
             res.not_removed.append(f"{node.name}: nach pw-cli destroy noch da")
         else:
             res.removed.append(node.name)
@@ -119,16 +143,28 @@ def pending_path(ctx: SystemContext) -> Path | None:
     return ctx.paths.runtime_dir / PENDING_NAME if ctx.paths.runtime_dir else None
 
 
-def apply_pending(ctx: SystemContext) -> bool:
-    """Wartet ein Neustart des Suchdienstes (nach Ausblenden ohne Neustart)? Für Tray/Status."""
+def apply_pending(ctx: SystemContext, main_pid: int | None = None) -> bool:
+    """Wartet ein Neustart des Suchdienstes (nach Ausblenden ohne Neustart)? Für Tray/Status.
+
+    Der Marker trägt die MainPID des Suchdienstes beim Ausblenden. Mit ``main_pid`` (aktuelle MainPID, 0 = läuft
+    nicht) gilt er nur bei gleicher PID: ist der Dienst inzwischen anders neu gestartet worden, hat er die neuen
+    Regeln schon geladen. Ohne ``main_pid``: nur „Marker vorhanden“."""
     p = pending_path(ctx)
-    return bool(p and p.exists())
+    if p is None:
+        return False
+    try:
+        first = p.read_text(encoding="utf-8").splitlines()[:1]
+    except OSError:
+        return False
+    if main_pid is None:
+        return True
+    return bool(first) and first[0] == f"pid={main_pid}" and main_pid > 0
 
 
-def mark_pending(ctx: SystemContext, reason: str) -> None:
+def mark_pending(ctx: SystemContext, main_pid: int | None, reason: str) -> None:
     p = pending_path(ctx)
     if p is not None:
-        atomic_write_bytes(p, (reason + "\n").encode(), mode=0o600)
+        atomic_write_bytes(p, f"pid={main_pid or 0}\n{reason}\n".encode(), mode=0o600)
 
 
 def clear_pending(ctx: SystemContext) -> None:

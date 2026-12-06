@@ -207,6 +207,11 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
                 self.vol_text.set_text("–")
             self.pending_text.set_text(model.pending_apply or "")
             self.pending.set_visible(bool(model.pending_apply))
+            self.apply_now.set_label(
+                _("Jetzt anwenden (Ton setzt kurz aus)")
+                if model.pending_force
+                else _("Suchdienst neu starten")
+            )
             self.problems.set_text("\n".join(model.problems))
             self.problems.set_visible(bool(model.problems))
             if model.items != self._items:

@@ -781,6 +781,9 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
         self.infobox.set_visible(bool(model.infobox))
         self.pending_text.set_text(model.pending_apply or "")
         self.pending.set_visible(bool(model.pending_apply))
+        self.apply_now.set_label(
+            _("Jetzt anwenden (Ton setzt kurz aus)") if model.pending_force else _("Suchdienst neu starten")
+        )
         if model.hints != self._hints_key:
             self._hints_key = model.hints
             _clear(self.hints)

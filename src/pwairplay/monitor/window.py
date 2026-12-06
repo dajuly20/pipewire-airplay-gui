@@ -129,6 +129,8 @@ class WindowModel:
     events: tuple[str, ...] = ()
     #: S2-16: Aus-/Einblenden ausstehend → orange Leiste mit „Jetzt anwenden“ (None = nichts aussteht)
     pending_apply: str | None = None
+    #: True = Knopf „Jetzt anwenden (Ton setzt kurz aus)“ (apply --force), False = „Suchdienst neu starten“
+    pending_force: bool = True
 
 
 def _summary(targets: Sequence[Target]) -> str:
@@ -312,13 +314,17 @@ def pending_visibility(state: TrayState) -> tuple[str, ...]:
     return tuple(out)
 
 
-def pending_text(state: TrayState, busy_outputs: Sequence[str] = ()) -> str | None:
+def pending_text(state: TrayState, busy_outputs: Sequence[str] = (), wait: str | None = None) -> str | None:
+    """Text der Leiste: „wartet, weil über … Ton läuft“ nur nach einer Belegt-Meldung (``wait="busy"``), sonst
+    „wartet auf einen Neustart des Suchdienstes“ (z. B. Gerät per mDNS wiedergekehrt, Entfernen fehlgeschlagen)."""
     from pwairplay.monitor.tray import waiting_text
 
-    return waiting_text(busy_outputs) if pending_visibility(state) else None
+    if not pending_visibility(state):
+        return None
+    return waiting_text(busy_outputs, "busy" if wait == "busy" else "restart")
 
 
-def build_window(state: TrayState, busy_outputs: Sequence[str] = ()) -> WindowModel:
+def build_window(state: TrayState, busy_outputs: Sequence[str] = (), wait: str | None = None) -> WindowModel:
     menu = build_menu(state)
     report = state.report
     targets = report.targets if report is not None else ()
@@ -394,7 +400,8 @@ def build_window(state: TrayState, busy_outputs: Sequence[str] = ()) -> WindowMo
         hide_ids=state.hide_ids,
         hide_patterns=state.hide_patterns,
         events=state.events,
-        pending_apply=pending_text(state, busy_outputs),
+        pending_apply=pending_text(state, busy_outputs, wait),
+        pending_force=wait == "busy",
     )
 
 
@@ -618,10 +625,14 @@ class PopupModel:
     items: tuple[PopupItem, ...]
     problems: tuple[str, ...]
     pending_apply: str | None = None  # S2-16, wie im Fenster
+    pending_force: bool = True
 
 
 def build_popup(
-    state: TrayState, menu: MenuModel | None = None, busy_outputs: Sequence[str] = ()
+    state: TrayState,
+    menu: MenuModel | None = None,
+    busy_outputs: Sequence[str] = (),
+    wait: str | None = None,
 ) -> PopupModel:
     from pwairplay.monitor.tray import IconState, now_playing, output_entries
 
@@ -704,7 +715,8 @@ def build_popup(
         volume_node=m.volume_node,
         items=tuple(items),
         problems=m.problems,
-        pending_apply=pending_text(state, busy_outputs),
+        pending_apply=pending_text(state, busy_outputs, wait),
+        pending_force=wait == "busy",
     )
 
 

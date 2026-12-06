@@ -659,31 +659,73 @@ class VisibilityOutcome:
     written: bool
     busy: bool
     message: str | None  # Hinweis im Fenster (None = alles gut)
-    #: S2-16: Ausgänge, über die gerade Ton läuft (``apply.busy_outputs``); leer = unbekannt/keine
+    #: S2-16: Anzeigenamen der Ausgänge, über die gerade Ton läuft (``apply.busy_outputs[].name``)
     busy_outputs: tuple[str, ...] = ()
+    #: S2-16: warum es wartet: "busy" (hörbarer Ton, nicht angewendet) | "restart" (Neustart des Suchdienstes
+    #: nötig, z. B. Entfernen fehlgeschlagen) | None (nichts wartet)
+    wait: str | None = None
 
 
-def waiting_text(outputs: Sequence[str] = ()) -> str:
-    """S2-16: sichtbarer Hinweis, wenn Aus-/Einblenden wegen laufendem Ton noch nicht angewendet ist."""
+def output_names(raw: object) -> tuple[str, ...]:
+    """``apply.busy_outputs`` (Liste von ``{node_id, node_name, target_id, name, reason, peak, streams}``) →
+    Anzeigenamen; ältere Fassungen mit bloßen Texten gehen auch."""
+    if not isinstance(raw, list):
+        return ()
+    out: list[str] = []
+    for item in raw:
+        if isinstance(item, dict):
+            name = item.get("name") or item.get("node_name") or item.get("target_id")
+        else:
+            name = item
+        if name:
+            out.append(clean_text(str(name), 60))
+    return tuple(dict.fromkeys(out))
+
+
+def waiting_text(outputs: Sequence[str] = (), reason: str = "busy") -> str:
+    """S2-16: sichtbarer Hinweis, wenn Aus-/Einblenden noch nicht angewendet ist (laufender Ton bzw. Neustart)."""
+    if reason == "restart":
+        return _("Ausblenden/Einblenden wartet auf einen Neustart des Suchdienstes.")
     if outputs:
         return _("Ausblenden/Einblenden wartet, weil über {outs} Ton läuft.").format(outs=", ".join(outputs))
     return _("Ausblenden/Einblenden wartet, weil gerade Ton über AirPlay läuft.")
 
 
-def apply_force_outcome(res: CommandResult) -> tuple[bool, str | None]:
-    """Ergebnis von ``airplayctl apply --yes --force [--json]``: (ok, Fehlertext)."""
+@dataclass(frozen=True, slots=True)
+class ApplyNowResult:
+    ok: bool
+    error: str | None = None
+    busy_outputs: tuple[str, ...] = ()  # belegt (nur ohne --force möglich)
+    not_removed: tuple[str, ...] = ()
+
+
+def _error_text(err: object) -> str | None:
+    if isinstance(err, dict):
+        err = err.get("message") or err.get("code")
+    return clean_text(str(err), 200) if err else None
+
+
+def apply_force_outcome(res: CommandResult) -> ApplyNowResult:
+    """Ergebnis von ``airplayctl apply --yes [--force] [--json]`` (Schema: ``ok``, ``error`` {code, message},
+    ``apply`` {busy, busy_outputs, not_removed, error …})."""
     try:
         data = json.loads(res.stdout) if res.stdout.strip().startswith("{") else None
     except ValueError:
         data = None
     if isinstance(data, dict):
-        if data.get("ok", res.returncode == 0) and not data.get("error"):
-            return True, None
-        return False, clean_text(str(data.get("error") or f"Exit {res.returncode}"), 200)
+        raw = data.get("apply")
+        applied: dict[str, Any] = raw if isinstance(raw, dict) else {}
+        outs = output_names(applied.get("busy_outputs")) if applied.get("busy") else ()
+        not_removed = tuple(clean_text(str(x), 120) for x in applied.get("not_removed") or ())
+        err = _error_text(data.get("error")) or _error_text(applied.get("error"))
+        ok = bool(data.get("ok", res.returncode == 0)) and not err and not not_removed
+        if not_removed and not err:
+            err = _("Nicht entfernt: {list}").format(list="; ".join(not_removed))
+        return ApplyNowResult(ok, None if ok else (err or f"Exit {res.returncode}"), outs, not_removed)
     if res.ok:
-        return True, None
+        return ApplyNowResult(True)
     tail = " / ".join((res.stderr or res.stdout).strip().splitlines()[-3:]) or f"Exit {res.returncode}"
-    return False, clean_text(tail, 200)
+    return ApplyNowResult(False, clean_text(tail, 200))
 
 
 def visibility_outcome(res: CommandResult) -> VisibilityOutcome:
@@ -699,14 +741,26 @@ def visibility_outcome(res: CommandResult) -> VisibilityOutcome:
     written = bool(data.get("written"))
     applied = data.get("apply") if isinstance(data.get("apply"), dict) else None
     error = data.get("error")
-    busy = bool((applied or {}).get("busy") or (applied or {}).get("deferred") or data.get("busy"))
-    raw_outs = (applied or {}).get("busy_outputs")
-    outs = tuple(clean_text(str(x), 60) for x in raw_outs) if isinstance(raw_outs, list) else ()
+    # deferred = ausgeblendete Ausgänge sind schon direkt entfernt, nur der Neustart kommt später: kein Warten.
+    busy = bool((applied or {}).get("busy") or data.get("busy"))
+    outs = output_names((applied or {}).get("busy_outputs"))
+    not_removed = tuple(clean_text(str(x), 120) for x in (applied or {}).get("not_removed") or ())
     if not busy and written and applied is None and error:
         busy = True  # gespeichert, apply wegen laufendem Ton nicht gestartet (BusyStreaming)
     locked = data.get("locked") if isinstance(data.get("locked"), dict) else {}
     if busy:
-        return VisibilityOutcome(False, written, True, waiting_text(outs), outs)
+        return VisibilityOutcome(False, written, True, waiting_text(outs), outs, "busy")
+    if not_removed:
+        return VisibilityOutcome(
+            False,
+            written,
+            False,
+            _("Ausgang nicht entfernt: {list} – „Suchdienst neu starten“ wendet es an.").format(
+                list="; ".join(not_removed)
+            ),
+            (),
+            "restart",
+        )
     if applied is not None and not applied.get("ok", True):
         detail = clean_text(str(applied.get("error") or "?"), 200)
         msg = (
@@ -973,28 +1027,32 @@ class TrayMonitor:
         self._recently_shown |= set(ids)
         self.state = replace(self.state, recently_shown=frozenset(self._recently_shown))
 
-    def apply_force(self) -> Op[tuple[bool, str | None]]:
-        """„Jetzt anwenden (Ton setzt kurz aus)“: ``airplayctl apply --yes --force --json``. Kennt ein älteres
-        airplayctl ``--json`` noch nicht (Exit 2), wird ohne ``--json`` wiederholt."""
+    def apply_now(self, *, force: bool) -> Op[ApplyNowResult]:
+        """S2-16: ausstehendes Aus-/Einblenden anwenden: ``airplayctl apply --yes [--force] --json``
+        („Jetzt anwenden (Ton setzt kurz aus)“ = mit ``--force``, „Suchdienst neu starten“ = ohne). Kennt ein
+        älteres airplayctl ``--json`` noch nicht (Exit 2), wird ohne ``--json`` wiederholt."""
         cmd = self.airplayctl
         if not cmd:
             return Op.failed(PwairplayError(_("airplayctl nicht gefunden")))
+        base = [cmd, "apply", "--yes", *(["--force"] if force else [])]
 
-        def flow() -> Generator[Op[Any], Any, tuple[bool, str | None]]:
-            res: CommandResult = yield self.ctx.runner.run(
-                [cmd, "apply", "--yes", "--force", "--json"], timeout=APPLY_TIMEOUT_S
-            )
+        def flow() -> Generator[Op[Any], Any, ApplyNowResult]:
+            res: CommandResult = yield self.ctx.runner.run([*base, "--json"], timeout=APPLY_TIMEOUT_S)
             if res.returncode == 2 and "--json" in res.stderr:
-                res = yield self.ctx.runner.run(
-                    [cmd, "apply", "--yes", "--force", "--quiet"], timeout=APPLY_TIMEOUT_S
-                )
-            ok, err = apply_force_outcome(res)
+                res = yield self.ctx.runner.run([*base, "--quiet"], timeout=APPLY_TIMEOUT_S)
+            out = apply_force_outcome(res)
             self.log_event(
-                "apply", _("Jetzt angewendet – ok") if ok else _("Anwenden fehlgeschlagen: {e}").format(e=err)
+                "apply",
+                _("Jetzt angewendet – ok")
+                if out.ok
+                else _("Anwenden fehlgeschlagen: {e}").format(e=out.error),
             )
-            return ok, err
+            return out
 
         return spawn(flow(), self.ctx.loop)
+
+    def apply_force(self) -> Op[ApplyNowResult]:
+        return self.apply_now(force=True)
 
     def change_visibility(self, args: Sequence[str]) -> Op[CommandResult]:
         """Ziele aus-/einblenden (S2-9) als Prozess: ``airplayctl hide|show … --yes`` (speichert in settings.yaml,

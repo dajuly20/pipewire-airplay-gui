@@ -210,6 +210,7 @@ class ApplyResult:
     deferred: bool = False
     removed_outputs: list[str] = field(default_factory=list)
     not_removed: list[str] = field(default_factory=list)
+    collateral: list[str] = field(default_factory=list)  # Nachkontrolle hide_now (ID-Wiederverwendung?)
 
     @property
     def ok(self) -> bool:
@@ -457,7 +458,11 @@ def _current_without(ctx: SystemContext, p: Prepared, hide_ids: frozenset[str], 
     richtig; sonst stecken noch andere Änderungen drin (z. B. reparierte Adresse, erste Einrichtung)."""
     if cur is None:
         return False
-    rules = replace(p.cfg.rules, hide_ids=tuple(i for i in p.cfg.rules.hide_ids if i not in hide_ids))
+    # Nur IDs herausrechnen, die in der benutzten Config noch einen eigenen Ausgang haben (Regel 1 mit
+    # ``airplay.target.id``); schon vorher ausgeblendete (oder adresslose) bleiben drin → kein unnötiger Neustart.
+    text_now = cur.decode("utf-8", errors="replace")
+    visible = {i for i in hide_ids if f'airplay.target.id = "{i}"' in text_now}
+    rules = replace(p.cfg.rules, hide_ids=tuple(i for i in p.cfg.rules.hide_ids if i not in visible))
     old_cfg = replace(p.cfg, rules=rules)
     report = report_from_snapshot(p.snap, old_cfg)
     try:
@@ -526,7 +531,8 @@ def apply(
     want_dropin = p.dropin_text.encode("utf-8") if p.dropin_text is not None else None
     dropin_changed = cur_dropin != want_dropin
     info = unit_info(ctx)
-    pending = apply_pending(ctx)  # Ausblenden ohne Neustart: Neustart steht noch aus (S2-16)
+    # Ausblenden ohne Neustart: Neustart steht noch aus (S2-16); gilt nur für denselben Suchdienst-Prozess.
+    pending = apply_pending(ctx, info.main_pid if info.active else 0)
     need_restart = (
         active_changed or dropin_changed or (info.loaded and not info.active) or (pending and info.active)
     )
@@ -552,6 +558,8 @@ def apply(
         and info.loaded
         and info.active
         and not dropin_changed
+        # Steht schon ein Neustart aus, darf ein weiteres Ausblenden ihn erneut verschieben (der Prozess hat
+        # ohnehin noch die alten Regeln; ADR-0005 Nachtrag S2-16, Punkt 2).
         and (pending or _current_without(ctx, p, hide_ids, cur_active))
     )
     if defer:
@@ -622,7 +630,15 @@ def apply(
             result.not_removed = rr.not_removed
             for line in rr.not_removed:
                 result.warnings.append(_("Ausgang nicht entfernt: {detail}").format(detail=line))
-            mark_pending(ctx, "hide " + " ".join(sorted(hide_ids)))
+            for line in rr.collateral:
+                result.warnings.append(
+                    _(
+                        "ACHTUNG: nach pw-cli destroy fehlt zusätzlich {node} – möglicherweise wurde eine Objekt-ID "
+                        "neu vergeben. Bitte prüfen (airplayctl status, pavucontrol)."
+                    ).format(node=line)
+                )
+            result.collateral = list(rr.collateral)
+            mark_pending(ctx, info.main_pid, "hide " + " ".join(sorted(hide_ids)))
             result.pid = info.main_pid
         elif restart:
             marker = _marker(ctx)
@@ -691,7 +707,8 @@ def discover_status(
         current = (
             _read(path) == text.encode("utf-8")
             and _read(files.dropin) == (dropin.encode("utf-8") if dropin is not None else None)
-            and not apply_pending(ctx)  # Ausblenden ohne Neustart: der Prozess kennt die Regeln noch nicht
+            # Ausblenden ohne Neustart: der Prozess kennt die Regeln noch nicht
+            and not apply_pending(ctx, info.main_pid if info.active else 0)
         )
     except PwairplayError:
         path, current = files.discover_conf, False

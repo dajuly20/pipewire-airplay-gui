@@ -455,7 +455,6 @@ def test_popup_model_states(tmp_path: Path) -> None:
 
 
 def test_pending_visibility_and_banner_text(tmp_path: Path) -> None:
-    import json
 
     from pwairplay.monitor.window import build_popup, pending_visibility
 
@@ -468,12 +467,16 @@ def test_pending_visibility_and_banner_text(tmp_path: Path) -> None:
     rep = replace(st.report, targets=tuple(hid if t.id == kueche.id else t for t in st.report.targets))
     pend = replace(st, report=rep)  # ausgeblendet, aber airplay.kueche gibt es noch
     assert pending_visibility(pend) == (kueche.name,)
-    wm = build_window(pend, ("Onkyo | Music Assistant",))
+    wm = build_window(pend, ("Onkyo | Music Assistant",), "busy")
     assert wm.pending_apply == "Ausblenden/Einblenden wartet, weil über Onkyo | Music Assistant Ton läuft."
-    assert (
-        build_window(pend).pending_apply
-        == "Ausblenden/Einblenden wartet, weil gerade Ton über AirPlay läuft."
+    assert wm.pending_force
+    assert build_window(pend, (), "busy").pending_apply == (
+        "Ausblenden/Einblenden wartet, weil gerade Ton über AirPlay läuft."
     )
+    # ohne Belegt-Meldung (z. B. Gerät per mDNS wiedergekehrt): Neustart des Suchdienstes
+    re = build_window(pend)
+    assert re.pending_apply == "Ausblenden/Einblenden wartet auf einen Neustart des Suchdienstes."
+    assert not re.pending_force
     assert build_popup(pend).pending_apply is not None
     # eingeblendet, aber ohne Ausgang (Suchdienst läuft) → ebenfalls ausstehend
     nosink = replace(st, sinks=tuple(x for x in st.sinks if x.target_id != kueche.id))
@@ -481,16 +484,61 @@ def test_pending_visibility_and_banner_text(tmp_path: Path) -> None:
     shown = replace(nosink, recently_shown=frozenset({str(kueche.id)}))
     assert pending_visibility(shown) == (kueche.name,)
     assert pending_visibility(replace(shown, service_running=False)) == ()
-    vo = T.visibility_outcome(
-        _res(
-            json.dumps(
-                {"written": True, "apply": {"ok": False, "deferred": True, "busy_outputs": ["A", "B"]}}
-            ),
-            1,
-        )
+
+
+# ---------------------------------------------------------------- Vertragstests mit der echten CLI-JSON-Ausgabe
+
+
+def _busy(name: str, node: int) -> Any:
+    from pwairplay.services.busy import BusyOutput
+
+    return BusyOutput(node, f"airplay.{name.lower()}", name.lower(), name, "audible", 0.2, ("Google Chrome",))
+
+
+def _applied(**kw: Any) -> Any:
+    """Echtes ApplyResult (Pflichtfelder mit leeren Werten) für ``cli.apply_json``."""
+    from pathlib import Path as _P
+
+    from pwairplay.services.apply import ApplyResult
+    from pwairplay.services.discover import RulePlan, UnitInfo
+
+    plan = RulePlan((), False, (), (), ())
+    res = ApplyResult(False, False, plan, plan, _P("/x"), "", False, False, False, UnitInfo(), False)
+    for k, v in kw.items():
+        setattr(res, k, v)
+    return res
+
+
+def test_visibility_outcome_contract_with_cli_json() -> None:
+    import json
+
+    from pwairplay import cli
+
+    # Belegt (BusyStreaming): apply = apply_json(None, busy_outputs=…) mit Dicts → Anzeigenamen, kein Dict-Text
+    data = cli.visibility_json(
+        "hide", 1, None, None, True, ("busy_streaming", "läuft Ton"), (_busy("Onkyo", 5), _busy("Küche", 7))
     )
-    assert (
-        vo.busy and vo.busy_outputs == ("A", "B") and vo.message is not None and "über A, B Ton" in vo.message
+    vo = T.visibility_outcome(_res(json.dumps(data), 1))
+    assert vo.busy and vo.wait == "busy" and vo.busy_outputs == ("Onkyo", "Küche")
+    assert vo.message == "Ausblenden/Einblenden wartet, weil über Onkyo, Küche Ton läuft."
+    assert "{" not in vo.message and "node_id" not in vo.message
+    # deferred: ausgeblendete Ausgänge schon entfernt, Neustart später → kein Warten, kein Fehler
+    ok = cli.visibility_json(
+        "hide", 0, None, _applied(deferred=True, removed_outputs=["airplay.x"]), False, None
+    )
+    vo = T.visibility_outcome(_res(json.dumps(ok), 0))
+    assert vo.ok and not vo.busy and vo.wait is None and vo.message is None
+    # not_removed → Hinweis + „Suchdienst neu starten“
+    nr = cli.visibility_json(
+        "hide", 0, None, _applied(deferred=True, not_removed=["airplay.x: Rechte r--m-"]), False, None
+    )
+    vo = T.visibility_outcome(_res(json.dumps(nr), 0))
+    assert not vo.ok and vo.wait == "restart" and vo.message is not None
+    assert "airplay.x: Rechte r--m-" in vo.message and "Suchdienst neu starten" in vo.message
+    assert T.output_names(["alt", {"node_name": "airplay.y"}, {"name": "<b>Z</b>\u202e"}]) == (
+        "alt",
+        "airplay.y",
+        "<b>Z</b>",
     )
 
 
@@ -504,26 +552,59 @@ def test_mark_shown_clears_when_output_appears(tmp_path: Path) -> None:
     assert mon.state.recently_shown == frozenset({"gibt-es-nicht"})
 
 
-def test_apply_force_json_text_and_fallback(tmp_path: Path) -> None:
+def test_apply_now_contract_with_cmd_apply_json(tmp_path: Path) -> None:
+    """Echte JSON-Ausgabe von ``airplayctl apply --yes [--force] --json`` (Simulator aus test_busy)."""
+    import io
+    import json
+
+    from pwairplay.cli import build_parser, cmd_apply
+    from test_busy import ONKYO_MA, started
+
+    ctx, sim = started(tmp_path)
+    ctx.paths.discover_conf.write_text("# veraltet\n", encoding="utf-8")  # type: ignore[attr-defined]
+    sim.streams = {ONKYO_MA: [("Google Chrome", False, 0.2)]}  # type: ignore[attr-defined]
+
+    def call(*argv: str) -> Any:
+        out = io.StringIO()
+        rc = cmd_apply(
+            build_parser().parse_args(list(argv)),
+            out,
+            io.StringIO(),
+            make_ctx=lambda: ctx,
+            geteuid=lambda: 1000,
+        )  # type: ignore[arg-type]
+        return _res(out.getvalue(), rc)
+
+    busy = T.apply_force_outcome(call("apply", "--yes", "--json"))
+    assert not busy.ok and busy.busy_outputs and "{" not in busy.busy_outputs[0]
+    assert busy.error is not None
+    json.loads(call("apply", "--yes", "--force", "--json").stdout)
+    forced = T.apply_force_outcome(call("apply", "--yes", "--force", "--json"))
+    assert forced.ok and forced.error is None
+
+
+def test_apply_now_runner_and_fallback(tmp_path: Path) -> None:
     import json
 
     ctx = tray_ctx(tmp_path)
     mon = T.TrayMonitor(ctx, airplayctl="/opt/bin/airplayctl")
     r: Any = ctx.runner
     with_json = ["/opt/bin/airplayctl", "apply", "--yes", "--force", "--json"]
-    r.add(with_json, json.dumps({"ok": True, "error": None}))
-    assert run_sync(mon.apply_force(), ctx.loop, timeout=5) == (True, None)
+    r.add(with_json, json.dumps({"ok": True, "error": None, "apply": {"ok": True}}))
+    assert run_sync(mon.apply_force(), ctx.loop, timeout=5).ok
     assert "Jetzt angewendet" in mon.state.events[-1]
-    r.add(with_json, json.dumps({"ok": False, "error": "Unit\u202e kaputt"}), returncode=1)
-    ok, err = run_sync(mon.apply_force(), ctx.loop, timeout=5)
-    assert not ok and err is not None and "\u202e" not in err and "kaputt" in err
+    restart = ["/opt/bin/airplayctl", "apply", "--yes", "--json"]
+    r.add(restart, json.dumps({"ok": True, "apply": {"ok": True, "not_removed": ["airplay.x: kaputt"]}}))
+    res = run_sync(mon.apply_now(force=False), ctx.loop, timeout=5)
+    assert not res.ok and res.not_removed == ("airplay.x: kaputt",) and "Nicht entfernt" in (res.error or "")
+    err = {"ok": False, "error": {"code": "apply_failed", "message": "Unit\u202e kaputt"}}
+    r.add(with_json, json.dumps(err), returncode=1)
+    res = run_sync(mon.apply_force(), ctx.loop, timeout=5)
+    assert not res.ok and res.error is not None and "\u202e" not in res.error and "kaputt" in res.error
     r.add(with_json, "", returncode=2, stderr="airplayctl: error: unrecognized arguments: --json")
     r.add(["/opt/bin/airplayctl", "apply", "--yes", "--force", "--quiet"], "apply:\n  ok\n")
-    assert run_sync(mon.apply_force(), ctx.loop, timeout=5) == (True, None)
-    assert T.apply_force_outcome(_res("", 1, "Fehler: x\nletzte Zeile")) == (
-        False,
-        "Fehler: x / letzte Zeile",
-    )
+    assert run_sync(mon.apply_force(), ctx.loop, timeout=5).ok
+    assert T.apply_force_outcome(_res("", 1, "Fehler: x\nletzte Zeile")).error == "Fehler: x / letzte Zeile"
 
 
 def test_gtk_pending_banner(tmp_path: Path) -> None:
@@ -542,7 +623,9 @@ def test_gtk_pending_banner(tmp_path: Path) -> None:
     from pwairplay.monitor.window import build_popup
 
     wm = replace(
-        build_window(_state(tmp_path)), pending_apply="Ausblenden/Einblenden wartet, weil über X Ton läuft."
+        build_window(_state(tmp_path)),
+        pending_apply="Ausblenden/Einblenden wartet, weil über X Ton läuft.",
+        pending_force=True,
     )
     acts = _Actions()
     win = MainWindow(None, acts, no_tray=False)  # type: ignore[arg-type]
@@ -553,6 +636,9 @@ def test_gtk_pending_banner(tmp_path: Path) -> None:
     win.set_applying(True)
     assert not win.apply_now.get_sensitive() and win.pending_spinner.get_visible()
     win.set_applying(False)
+    assert win.apply_now.get_label() == "Jetzt anwenden (Ton setzt kurz aus)"
+    win.update(replace(wm, pending_force=False))
+    assert win.apply_now.get_label() == "Suchdienst neu starten"
     win.update(replace(wm, pending_apply=None))
     assert not win.pending.get_visible()
     panel = PopupPanel(acts)  # type: ignore[arg-type]

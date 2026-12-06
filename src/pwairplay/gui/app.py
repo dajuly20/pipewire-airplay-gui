@@ -60,6 +60,7 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
         self._vis_running = False
         self._busy_outputs: tuple[str, ...] = ()  # S2-16: Ausgänge mit laufendem Ton (aus hide/show --json)
         self._applying = False
+        self._wait: str | None = None  # S2-16: "busy" | "restart" | None (Grund aus der letzten Meldung)
         self._vis_pending: dict[str, bool] = {}
         self._vis_all = False
 
@@ -153,14 +154,16 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
         if model is None:
             return
         if self.frontend is not None and self.monitor is not None:
-            self.frontend.update(model, build_popup(self.monitor.state, model, self._busy_outputs))
+            self.frontend.update(
+                model, build_popup(self.monitor.state, model, self._busy_outputs, self._wait)
+            )
         if self.window is not None and self.monitor is not None and self.window.get_visible():
             state = self.monitor.state
             wm = with_pending(
-                build_window(state, self._busy_outputs), self._vis_pending, all_rows=self._vis_all
+                build_window(state, self._busy_outputs, self._wait), self._vis_pending, all_rows=self._vis_all
             )
             if wm.pending_apply is None:
-                self._busy_outputs = ()  # nichts steht mehr aus
+                self._busy_outputs, self._wait = (), None  # nichts steht mehr aus
             extra = tuple(Check("warn", t) for t in (self._busy_text, self._error) if t)
             self.window.update(replace(wm, menu=model, hints=extra + wm.hints))
 
@@ -274,8 +277,9 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
                 self._error = _("Anzeigen/Ausblenden fehlgeschlagen: {detail}").format(detail=exc)
             else:
                 outcome = visibility_outcome(o.result())
-                self._busy_outputs = outcome.busy_outputs
-                # Wartet es wegen laufendem Ton, zeigt die orange Leiste das (mit „Jetzt anwenden“), kein Fehler.
+                self._busy_outputs, self._wait = outcome.busy_outputs, outcome.wait
+                # Wartet es wegen laufendem Ton, zeigt die orange Leiste das (mit „Jetzt anwenden“), kein Fehler;
+                # „nicht entfernt“ (Grund restart) steht als Hinweis da und die Leiste bietet „Suchdienst neu starten“.
                 self._error = None if outcome.busy else outcome.message
             mon.log_event(
                 " ".join(args[:1]) or "hide/show",
@@ -311,7 +315,8 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
         mon.open_mixer().add_done(done)
 
     def apply_now(self) -> None:
-        """S2-16: ausstehendes Aus-/Einblenden sofort anwenden (``airplayctl apply --yes --force``)."""
+        """S2-16: ausstehendes Aus-/Einblenden anwenden: belegt → ``apply --yes --force`` („Jetzt anwenden (Ton
+        setzt kurz aus)“), sonst ``apply --yes`` („Suchdienst neu starten“)."""
         mon = self.monitor
         if mon is None or self._applying:
             return
@@ -324,13 +329,21 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
             if self.window is not None:
                 self.window.set_applying(False)
             exc = o.exception()
-            ok, err = (False, str(exc)) if exc is not None else o.result()
-            self._error = None if ok else _("Anwenden fehlgeschlagen: {detail}").format(detail=err)
-            if ok:
-                self._busy_outputs = ()
+            if exc is not None:
+                self._error = _("Anwenden fehlgeschlagen: {detail}").format(detail=exc)
+            else:
+                res = o.result()
+                if res.ok:
+                    self._error, self._busy_outputs, self._wait = None, (), None
+                elif res.busy_outputs:  # Neustart war belegt → jetzt „Jetzt anwenden (Ton setzt kurz aus)“
+                    self._error, self._busy_outputs, self._wait = None, res.busy_outputs, "busy"
+                else:
+                    self._error = _("Anwenden fehlgeschlagen: {detail}").format(detail=res.error)
+                    if res.not_removed:
+                        self._wait = "restart"
             self.refresh(full=True)
 
-        mon.apply_force().add_done(done)
+        mon.apply_now(force=self._wait == "busy").add_done(done)
 
     def set_target_shown(self, target_id: str, shown: bool) -> None:
         if shown and self.monitor is not None:

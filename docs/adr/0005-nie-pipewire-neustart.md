@@ -258,17 +258,24 @@ Suchdienstes haben `rwxm` (Client = MainPID der Unit), Chrome-Stream läuft unst
 **Entscheidung:**
 1. **Ausblenden = Ausgänge gezielt zerstören, kein Neustart.** Für neu ausgeblendete IDs zerstört
    `services/hide_now.py` genau die Nodes `airplay.<id>` (`pw-cli destroy <node-id>`) – nur nach frischer Prüfung:
-   Name, Audio/Sink, Client-PID == MainPID von `pipewire-airplay-gui-discover.service`, Rechte w+x; danach neu
-   gelesen, nur Weggefallenes gilt als entfernt. Eigener Grant `OwnNodeDestroyGrant` (eine Node-ID, nur Namen
+   Name, Audio/Sink, Client-PID == MainPID von `pipewire-airplay-gui-discover.service`, Rechte w+x (nur
+   plausibel: `pw-dump` zeigt die Rechte des Lesers); danach neu gelesen, nur Weggefallenes gilt als entfernt
+   (Nachkontrolle per `object.serial`, Restrisiko ID-Wiederverwendung: ADR-0006, Nachtrag S2-16). Eigener Grant `OwnNodeDestroyGrant` (eine Node-ID, nur Namen
    `airplay.*`, nur `pw-cli destroy|d`), erzeugt nur in `hide_now.py` (statischer Test). Das betrifft nur den
    eigenen Prozess; Haupt-PipeWire, pipewire-pulse, WirePlumber bleiben unberührt.
 2. **Config trotzdem schreiben, Neustart nachholen.** Der laufende Suchdienst hat noch die alten Regeln; meldet sich
    ein ausgeblendetes Gerät per mDNS neu (Standby/zurück), legt raop-discover den Ausgang wieder an. Deshalb Marker
    `$XDG_RUNTIME_DIR/pipewire-airplay-gui/apply-pending`: `apply` startet dann neu (Busy-Prüfung wie unten),
-   `status` zeigt „Config veraltet“. **Vorschlag für den Tray:** `apply --yes` automatisch, sobald
+   `status` zeigt „Config veraltet“. Ein automatisches `apply` im Tray gibt es noch nicht. **Vorschlag für den Tray:** `apply --yes` automatisch, sobald
    `hide_now.apply_pending()` und keine hörbare AirPlay-Wiedergabe (Konzept 0 „Adresswechsel“: selbst neu starten,
    wenn nichts spielt), außerdem einen wiedergekehrten ausgeblendeten Ausgang sofort erneut per hide_now entfernen.
    Die raop-sink-Modul-Leiche im eigenen Prozess bleibt bis zum Neustart (harmlos).
+   Der Marker trägt die MainPID des Suchdienstes (`pid=<N>`) und gilt nur für genau diesen Prozess; ist der Dienst
+   anders neu gestartet worden, hat er die neuen Regeln schon. **Verschiebung:** Steht schon ein Neustart aus,
+   darf ein weiteres Ausblenden ihn erneut verschieben (der Prozess hat ohnehin die alten Regeln); so kann der
+   Neustart bei häufigem Ausblenden länger ausbleiben – bis zum nächsten ruhigen `apply`.
+   „Schon vorher aktuell“ wird ohne die IDs geprüft, die in der benutzten `discover.conf` noch eine eigene Regel
+   haben; bereits ausgeblendete IDs erzwingen keinen Neustart.
    Ohne Abkürzung (normaler Neustart) bleibt es, wenn die Config schon vor dem Ausblenden veraltet war, sich das
    Drop-in ändert oder etwas eingeblendet wird.
 3. **Busy nur auf betroffenen Ausgängen:** beim Ausblenden nur die zu entfernenden, beim Neustart (Einblenden,
@@ -277,8 +284,9 @@ Suchdienstes haben `rwxm` (Client = MainPID der Unit), Chrome-Stream läuft unst
    Lautstärke > 0 (corked = nicht running), **und** Spitzenpegel am Monitor ≥ **0,001 (≈ −60 dBFS)** in **0,3 s**
    (`timeout -s INT 0.3 parec -d <sink>.monitor --raw --format=s16le --channels=2 --rate=8000` in eine Datei unter
    `$XDG_RUNTIME_DIR`). Gemessen wird nur an bereits laufenden Ausgängen (weckt nichts, anders als Pegelanzeigen
-   für alle Ausgänge, S2-7). Nicht messbar → belegt (sicherer Fehler). `guard_argv`: `parec`/`pacat -r` nur mit
-   `-d <…>.monitor` (nie das Mikrofon), `pw-record`/`pw-cat --record` gesperrt. Live-Messung 05.12. 23:33: Chrome
+   für alle Ausgänge, S2-7). Nicht messbar → belegt (sicherer Fehler). `guard_argv`: `parec` nur exakt in dieser
+   Form (Positivliste, Datei unter `…/pipewire-airplay-gui/`), `pacat`/`parecord`/`pw-cat`/`pw-record` ganz
+   gesperrt (ADR-0006, Nachtrag S2-16). Live-Messung 05.12. 23:33: Chrome
    auf Onkyo|MA lieferte 0,02–0,22 (Musik lief), stille Streams liefern 0.
 5. **`uninstall`** nutzt weiter die alte, strengere Prüfung (running = belegt); bewusst nicht geändert.
 

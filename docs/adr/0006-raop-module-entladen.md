@@ -70,3 +70,21 @@ Core, Clients, Nodes oder Protokoll-Module abräumen (Ton weg wie bei einem Neus
 (`system/command.py`): genau **eine** Node-ID, Name muss mit `airplay.` beginnen, nur `pw-cli destroy|d <id>`.
 Erzeugt nur `services/hide_now.py` nach Prüfung (Client = MainPID des eigenen Suchdienstes, Audio/Sink, w+x);
 statischer Test und Grant-Tests in `tests/test_no_audio_restart.py`. Details: ADR-0005, Nachtrag S2-16.
+
+### Nachtrag S2-16 nach Review (2026-12-06)
+- **Rechte nur plausibel:** `pw-dump` zeigt die Rechte des *lesenden* Clients (pw-dump), nicht die von `pw-cli`.
+  „w+x“ ist deshalb nur eine Plausibilitätsprüfung; maßgeblich ist die Nachkontrolle.
+- **ID-Wiederverwendung (Restrisiko):** `pw-cli` in PipeWire 1.0.5 zerstört nur per Objekt-ID (`destroy
+  <object-id>`), nicht per `object.serial`. Zwischen dem frischen Lesen und dem `destroy` liegen wenige
+  Millisekunden; würde die ID in diesem Fenster frei und neu vergeben, träfe `destroy` ein fremdes Objekt. Das
+  Fenster lässt sich mit `pw-cli` nicht schließen. Nachkontrolle in `services/hide_now.py`: danach muss die
+  Serial des Ausgangs fehlen, und kein anderer vorher vorhandener Node darf verschwunden sein (Links an den
+  zerstörten Node verschwinden erwartungsgemäß). Sonst laute Warnung („ACHTUNG …“, JSON `apply.collateral`).
+  Dasselbe Restrisiko hat `uninstall` (Abschnitt „Node-Destroy“). Abhilfe später: Destroy über eine eigene
+  Verbindung mit Registry-Ereignissen (Serial prüfen und im selben Client zerstören), sobald es eine
+  gi-freie Bindung gibt.
+- **Aufnahme-Positivliste:** `parec` nur exakt in der Form der Pegelmessung
+  (`parec -d <ausgang>.monitor --raw --format=s16le --channels=1|2 --rate=… [--latency-msec=…]
+  /…/pipewire-airplay-gui/level-<n>-<pid>.raw`); `pacat`, `parecord`, `pw-cat`, `pw-record`, `pw-midirecord`
+  sind ganz gesperrt. Umgehungsfälle (`-dalsa_input…`, `--dev=`, `pacat --rec/-rv`, `pw-cat --rec`,
+  `--file-format=wav ~/.bashrc`, `..` im Pfad) sind Tests in `tests/test_no_audio_restart.py`.

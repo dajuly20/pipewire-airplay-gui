@@ -207,6 +207,21 @@ springt der Standard auf den Laptop-Lautsprecher.
 
 ---
 
+## 9 Neue Geräte ohne Tonabbruch (S3-1, 0.1.3) – ca. 6 Min
+
+Vorher Prozessnummern wie in Block 0 notieren. Lautstärke am Onkyo leise (20 %).
+1. Onkyo als Standardausgang, Musik läuft. Ein neues Gerät erscheint (z. B. AirCast-Brücke einschalten) oder ohne
+   Klick abwarten, bis der Tray neu einliest. Erwartet: **kein** Abbruch, Musik spielt weiter, blaue Leiste
+   „Neue Geräte gefunden … Jetzt übernehmen“. `[ ] ok  [ ] Fehler: ____`
+2. Während die Musik läuft, „Jetzt übernehmen“ klicken. Erwartet: Ton setzt kurz aus und kommt auf **demselben**
+   Ausgang zurück; der Onkyo spielt (Display nicht auf Pause). `[ ] ok  [ ] Fehler: ____`  Aussetzer: ____ s
+3. Musik stoppen. Erwartet: spätestens etwa 60 s später ist das neue Gerät von selbst übernommen, die Leiste ist weg.
+   `[ ] ok  [ ] Fehler: ____`
+4. Ein AirCast-Duplikat (Name mit „+“) erscheint nicht als eigenes Ziel bzw. ist ausgeblendet. `[ ] ok  [ ] Fehler: ____`
+5. Prozessnummern von pipewire, pipewire-pulse, wireplumber unverändert. `[ ] ok  [ ] Fehler: ____`
+
+---
+
 ## Ergebnis
 
 | Block | Backlog | ok | Fehler (Uhrzeit + Kurzbeschreibung) |
@@ -220,5 +235,6 @@ springt der Standard auf den Laptop-Lautsprecher.
 | 6 Küche-Hörtest | S2-4 | [ ] | |
 | 7 Autostart | A-1 | [ ] | |
 | 8 Abschluss (PIDs, Chrome, Claude) | harte Regel | [ ] | |
+| 9 Neue Geräte ohne Tonabbruch | S3-1 | [ ] | |
 
 Datum: ________  Beginn: ______  Ende: ______  Durchgeführt von: Julian + Koordinator

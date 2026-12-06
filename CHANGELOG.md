@@ -5,6 +5,27 @@ Alle nennenswerten Änderungen an pipewire-airplay-gui. Format nach
 
 ## [Unveröffentlicht]
 
+## [0.1.3] – 2026-12-06
+
+### Behoben
+- **Ton bricht nicht mehr weg, wenn ein neues Gerät auftaucht** (S3-1, Julians Fehlermeldung vom 06.12.): Der
+  Suchdienst startet nicht mehr von selbst neu, solange etwas über AirPlay verbunden ist (auch pausiert) oder der
+  Standardausgang ein AirPlay-Ziel ist. Neue Geräte werden übernommen, sobald Ruhe ist; im Tray erscheint bis dahin
+  die blaue Leiste „Neue Geräte gefunden … Jetzt übernehmen“.
+- Vor jedem Neustart des Suchdienstes werden die eigenen AirPlay-Ausgänge sauber getrennt (der Receiver bekommt ein
+  ordentliches Ende statt einer hängenden Verbindung). Danach holt das Programm Standardausgang und Streams auf
+  dieselben Ausgänge zurück; was nicht klappt, meldet das Tray.
+- AirCast-Brücken, die einen Receiver ein zweites Mal anbieten (Name mit „+“), werden erkannt und standardmäßig
+  ausgeblendet. Genau so ein Duplikat hatte den Neustart ausgelöst.
+
+### Geändert
+- „Neu einlesen“ im Tray läuft über `apply --json` und zeigt das Ergebnis.
+- `ensure --json` meldet zusätzlich `refresh_deferred`, `deferred_reason`, `new_devices`, `bridge_outputs`,
+  `bridge_hidden`, `in_use`, `routing_restored`, `routing_failed`, `routing_gone`; `apply --json` zusätzlich
+  `suspended` und `routing_saved`.
+- ADR-0005, Nachtrag S3-1: eng begrenzte Erlaubnis, nur die eigenen AirPlay-Ausgänge vor einem Neustart des
+  eigenen Suchdienstes zu trennen.
+
 ## [0.1.2] – 2026-12-06
 
 ### Neu

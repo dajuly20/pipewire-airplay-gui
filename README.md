@@ -492,7 +492,13 @@ Klick das Menü. Ohne Tray-Bereich öffnet sich ein Fenster.
   Ton dort stumm geschaltet, damit nichts laut aus dem Laptop kommt. Der Standardausgang bleibt. Mittelklick trennt
   **nicht** (auf Cinnamon heißt Mittelklick „stumm“).
 - **Lautstärke:** Regler im Popup oder Mausrad über dem Symbol, nur für AirPlay-Ziele, höchstens 100 %.
-- **Neu einlesen** (`airplayctl apply --yes`, nur der eigene Suchdienst), **Fenster öffnen …**, **Beenden**.
+- **Neu einlesen** (`airplayctl apply --yes --json`, nur der eigene Suchdienst), **Fenster öffnen …**, **Beenden**.
+- **Neue Geräte (ab 0.1.3):** Taucht ein neues Gerät auf, während etwas über AirPlay verbunden ist (auch pausiert)
+  oder ein AirPlay-Ziel Standardausgang ist, startet der Suchdienst **nicht** neu. Stattdessen erscheint die blaue
+  Leiste „Neue Geräte gefunden … Jetzt übernehmen“; ohne Klick wird übernommen, sobald Ruhe ist. Bei jedem Neustart
+  werden die eigenen Ausgänge vorher sauber getrennt und danach Standardausgang und Streams zurückgeholt; was nicht
+  zurückkommt, meldet das Tray. AirCast-Brücken, die einen Receiver doppelt anbieten (Name mit „+“), sind
+  standardmäßig ausgeblendet.
 - Geplant: **Kein Ton? Reparieren**, Bereiche „Programme“ und „Regeln“ im Fenster.
 - Variante erzwingen (Fehlersuche): `PIPEWIRE_AIRPLAY_GUI_TRAY=a|b|window pipewire-airplay-gui`.
 
@@ -534,7 +540,7 @@ nicht plötzlich aus dem Laptop.
 | `airplayctl check [--json]` | Voraussetzungen, Suchdienst, alte Einrichtung, Firewall prüfen | nein |
 | `airplayctl status [--json]` | Lautsprecher, Adressen, Ausgänge, Programme, Suchdienst anzeigen | nein |
 | `airplayctl install [--yes] [--force]` | einrichten und starten (nach dem `.deb` ab 0.1.1 optional) | nur mit `--yes` |
-| `airplayctl ensure [--refresh] [--json]` | Einrichtung sicherstellen: fehlende Config erzeugen, eigenen Dienst einschalten und starten (nie neu starten); ohne Unit wie `install --yes`; `--refresh` holt für neue Geräte eigene Ausgänge nach | ja, idempotent |
+| `airplayctl ensure [--refresh] [--json]` | Einrichtung sicherstellen: fehlende Config erzeugen, eigenen Dienst einschalten und starten (nie neu starten); ohne Unit wie `install --yes`; `--refresh` holt für neue Geräte eigene Ausgänge nach, aber nur in Ruhe (sonst `refresh_deferred`, ab 0.1.3) | ja, idempotent |
 | `airplayctl apply [--yes] [--force] [--quiet] [--json]` | Regeln neu erzeugen, nur den eigenen Suchdienst neu starten | nur mit `--yes` |
 | `airplayctl uninstall [--yes] [--force] [--restore …] [--json]` | Einrichtung entfernen bzw. zurückholen | nur mit `--yes` |
 | `airplayctl hide <id>… \| --direct [--yes] [--no-apply] [--force] [--json]` | Ziele ausblenden (kein Ausgang); `--direct` = nur Ziele über Music Assistant behalten | nur mit `--yes` |

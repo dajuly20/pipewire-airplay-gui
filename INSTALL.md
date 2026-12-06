@@ -92,6 +92,10 @@ Ab 0.1.2: Nach einer **frischen** Neuinstallation (nicht nach einem Upgrade) sch
 die Abschaltung aus `airplayctl uninstall` selbst wieder ein; sonst hilft der Knopf „Wieder einschalten“ im Tray oder
 `airplayctl install --yes`. `apt purge` entfernt auch `/var/lib/pipewire-airplay-gui`.
 
+Ab 0.1.3: Neue Geräte werden nicht mehr mitten im Abspielen übernommen. Läuft etwas über AirPlay (auch pausiert),
+zeigt der Tray die Leiste „Neue Geräte gefunden … Jetzt übernehmen“; sonst wird in Ruhe übernommen. Vor jedem
+Neustart des Suchdienstes werden die eigenen Ausgänge getrennt und danach Standardausgang und Streams zurückgeholt.
+
 ---
 
 ## B) pipx (alle Distributionen)

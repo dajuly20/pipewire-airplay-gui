@@ -57,7 +57,7 @@ class Runner(Protocol):
         *,
         timeout: float,
         env: Mapping[str, str] | None = None,
-        grant: RaopUnloadGrant | None = None,
+        grant: Grant | None = None,
     ) -> Op[CommandResult]: ...
 
 
@@ -354,9 +354,59 @@ class RaopUnloadGrant:
     pw_nodes: frozenset[int] = frozenset()
 
 
-def _granted(args: Sequence[str], prog: str, grant: RaopUnloadGrant | None) -> bool:
+@dataclass(frozen=True, slots=True)
+class OwnNodeDestroyGrant:
+    """Erlaubnis, **genau einen** Ausgang ``airplay.<id>`` des **eigenen** Suchdienstes zu zerstören
+    (``pw-cli destroy <node-id>``, S2-16: Ausblenden ohne Neustart, ADR-0005 Nachtrag S2-16).
+
+    Erzeugt nur ``pwairplay/services/hide_now.py``, nachdem es unmittelbar vorher geprüft hat: Node mit
+    ``node.name == airplay.<ausgeblendete id>``, Audio/Sink, Client-PID == MainPID von
+    ``pipewire-airplay-gui-discover.service``, Rechte w+x (statischer Test in ``tests/test_no_audio_restart.py``).
+    Erlaubt nur ``pw-cli destroy|d <genau diese ID>``; keine Module, kein pactl, nichts im Haupt-Daemon.
+    """
+
+    pw_node: int
+    node_name: str
+
+
+#: Ein Grant für ``Runner.run``: Module/Nodes bei uninstall (ADR-0006) oder ein eigener Ausgang (S2-16).
+Grant = RaopUnloadGrant | OwnNodeDestroyGrant
+
+
+#: Aufnahme-Programme (S2-16 Pegelmessung): nur vom **Monitor** eines Ausgangs, nie vom Mikrofon.
+_RECORD_PROGRAMS = frozenset({"parec", "parecord", "pacat", "pw-record", "pw-cat", "pw-play"})
+
+
+def _check_record(prog: str, args: Sequence[str]) -> str | None:
+    """``parec``/``pacat -r`` nur mit ``-d|--device <…>.monitor``; ``pw-record``/``pw-cat --record`` gesperrt
+    (Ziel nicht eng prüfbar). Abspielen (``pacat`` ohne ``-r``, ``pw-play``) ist kein Eingriff in den Stapel."""
+    rest = list(args[1:])
+    recording = prog in ("parec", "parecord", "pw-record") or any(a in ("-r", "--record") for a in rest)
+    if not recording:
+        return None
+    if prog in ("pw-record", "pw-cat"):
+        return f"{prog} (Aufnahme nur über parec vom Monitor)"
+    device: str | None = None
+    for i, a in enumerate(rest):
+        if a in ("-d", "--device") and i + 1 < len(rest):
+            device = rest[i + 1]
+        elif a.startswith("--device="):
+            device = a.split("=", 1)[1]
+    if device is None or not device.endswith(".monitor"):
+        return f"{prog} ohne -d <ausgang>.monitor (würde das Mikrofon aufnehmen)"
+    return None
+
+
+def _granted(args: Sequence[str], prog: str, grant: Grant | None) -> bool:
     if grant is None or len(args) != 3 or not args[2].isdigit() or int(args[2]) <= 0:
         return False
+    if isinstance(grant, OwnNodeDestroyGrant):
+        return (
+            prog == "pw-cli"
+            and args[1] in ("destroy", "d")
+            and int(args[2]) == grant.pw_node
+            and grant.node_name.startswith("airplay.")
+        )
     if prog == "pw-cli" and args[1] in ("destroy", "d"):
         return int(args[2]) in grant.pw_modules or int(args[2]) in grant.pw_nodes
     if prog == "pactl" and args[1] == "unload-module":
@@ -586,7 +636,7 @@ def _check_dbus(prog: str, args: Sequence[str]) -> str | None:
 
 
 def _check_one(
-    args: Sequence[str], permit: AudioRestartPermit | None, grant: RaopUnloadGrant | None = None
+    args: Sequence[str], permit: AudioRestartPermit | None, grant: Grant | None = None
 ) -> str | None:
     prog = _basename(args[0])
     if prog == "env":
@@ -601,6 +651,8 @@ def _check_one(
     if prog == "fuser":
         _o, _p = _parse_options(args[1:], frozenset("n"), frozenset({"--namespace"}))
         return "fuser -k" if any(o in ("-k", "--kill") for o, _v in _o) else None
+    if prog in _RECORD_PROGRAMS:
+        return _check_record(prog, args)
     if prog == "pw-metadata":
         _o, _p = _parse_options(args[1:], frozenset("rn"), frozenset({"--remote", "--name"}))
         return "pw-metadata -d" if any(o in ("-d", "--delete") for o, _v in _o) else None
@@ -649,7 +701,7 @@ def guard_argv(
     argv: Sequence[str],
     *,
     permit: AudioRestartPermit | None = None,
-    grant: RaopUnloadGrant | None = None,
+    grant: Grant | None = None,
 ) -> None:
     """:class:`ForbiddenAudioAction`, wenn ``argv`` den Audio-Stapel anhalten, neu laden oder beenden könnte.
 
@@ -678,7 +730,7 @@ def validate_argv(
     argv: Sequence[str],
     *,
     permit: AudioRestartPermit | None = None,
-    grant: RaopUnloadGrant | None = None,
+    grant: Grant | None = None,
 ) -> tuple[str, ...]:
     """Argumentliste prüfen: nicht leer, nur Strings, kein einzelner String statt Liste, nichts gegen den
     Audio-Stapel (:func:`guard_argv`)."""

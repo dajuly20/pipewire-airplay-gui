@@ -127,6 +127,8 @@ class WindowModel:
     hide_ids: tuple[str, ...] = ()
     hide_patterns: tuple[str, ...] = ()
     events: tuple[str, ...] = ()
+    #: S2-16: Aus-/Einblenden ausstehend → orange Leiste mit „Jetzt anwenden“ (None = nichts aussteht)
+    pending_apply: str | None = None
 
 
 def _summary(targets: Sequence[Target]) -> str:
@@ -281,7 +283,42 @@ def _checks(state: TrayState, t: Target, sinks: Sequence[SinkInfo]) -> tuple[tup
     return tuple(out), final[0], final[1]
 
 
-def build_window(state: TrayState) -> WindowModel:
+def pending_visibility(state: TrayState) -> tuple[str, ...]:
+    """Ziele, deren Sichtbarkeit noch nicht angewendet ist: ausgeblendet, aber ``airplay.<id>`` existiert noch;
+    in dieser Sitzung eingeblendet (``recently_shown``), aber noch ohne Ausgang – solange der Suchdienst läuft.
+
+    „Eingeblendet ohne Ausgang“ allein reicht nicht: viele Ziele haben aus anderen Gründen keinen Ausgang
+    (Standby, im Übergang vom alten raop-discover bedient)."""
+    report = state.report
+    if report is None or state.pipewire_error is not None:
+        return ()
+    names = {s.name for s in state.sinks}
+    out: list[str] = []
+    for t in report.targets:
+        own = f"airplay.{t.id}" in names
+        if (
+            t.hidden
+            and own
+            or (
+                not t.hidden
+                and str(t.id) in state.recently_shown
+                and state.service_running
+                and t.found == Found.FOUND
+                and t.address.state in (AddressState.OK, AddressState.REPAIRED)
+                and not any(s.target_id == t.id for s in state.sinks)
+            )
+        ):
+            out.append(t.name)
+    return tuple(out)
+
+
+def pending_text(state: TrayState, busy_outputs: Sequence[str] = ()) -> str | None:
+    from pwairplay.monitor.tray import waiting_text
+
+    return waiting_text(busy_outputs) if pending_visibility(state) else None
+
+
+def build_window(state: TrayState, busy_outputs: Sequence[str] = ()) -> WindowModel:
     menu = build_menu(state)
     report = state.report
     targets = report.targets if report is not None else ()
@@ -357,6 +394,7 @@ def build_window(state: TrayState) -> WindowModel:
         hide_ids=state.hide_ids,
         hide_patterns=state.hide_patterns,
         events=state.events,
+        pending_apply=pending_text(state, busy_outputs),
     )
 
 
@@ -579,9 +617,12 @@ class PopupModel:
     volume_node: int | None
     items: tuple[PopupItem, ...]
     problems: tuple[str, ...]
+    pending_apply: str | None = None  # S2-16, wie im Fenster
 
 
-def build_popup(state: TrayState, menu: MenuModel | None = None) -> PopupModel:
+def build_popup(
+    state: TrayState, menu: MenuModel | None = None, busy_outputs: Sequence[str] = ()
+) -> PopupModel:
     from pwairplay.monitor.tray import IconState, now_playing, output_entries
 
     m = menu or build_menu(state)
@@ -663,6 +704,7 @@ def build_popup(state: TrayState, menu: MenuModel | None = None) -> PopupModel:
         volume_node=m.volume_node,
         items=tuple(items),
         problems=m.problems,
+        pending_apply=pending_text(state, busy_outputs),
     )
 
 

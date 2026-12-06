@@ -160,6 +160,8 @@ class TrayState:
     #: Regeln (nur lesend fürs Fenster): rules.hide (Muster) und rules.hide_ids
     hide_patterns: tuple[str, ...] = ()
     hide_ids: tuple[str, ...] = ()
+    #: S2-16: Ziel-IDs, die gerade (in dieser Sitzung) eingeblendet wurden und noch keinen Ausgang haben
+    recently_shown: frozenset[str] = frozenset()
     #: letzte Ereignisse (älteste zuerst), Zeilen „HH:MM:SS  art  text“
     events: tuple[str, ...] = ()
     #: Ausgang (Node-ID) → Programme, die ihn mitlesen (Stream/Input am Monitor, z. B. pavucontrol, S2-7)
@@ -657,6 +659,31 @@ class VisibilityOutcome:
     written: bool
     busy: bool
     message: str | None  # Hinweis im Fenster (None = alles gut)
+    #: S2-16: Ausgänge, über die gerade Ton läuft (``apply.busy_outputs``); leer = unbekannt/keine
+    busy_outputs: tuple[str, ...] = ()
+
+
+def waiting_text(outputs: Sequence[str] = ()) -> str:
+    """S2-16: sichtbarer Hinweis, wenn Aus-/Einblenden wegen laufendem Ton noch nicht angewendet ist."""
+    if outputs:
+        return _("Ausblenden/Einblenden wartet, weil über {outs} Ton läuft.").format(outs=", ".join(outputs))
+    return _("Ausblenden/Einblenden wartet, weil gerade Ton über AirPlay läuft.")
+
+
+def apply_force_outcome(res: CommandResult) -> tuple[bool, str | None]:
+    """Ergebnis von ``airplayctl apply --yes --force [--json]``: (ok, Fehlertext)."""
+    try:
+        data = json.loads(res.stdout) if res.stdout.strip().startswith("{") else None
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        if data.get("ok", res.returncode == 0) and not data.get("error"):
+            return True, None
+        return False, clean_text(str(data.get("error") or f"Exit {res.returncode}"), 200)
+    if res.ok:
+        return True, None
+    tail = " / ".join((res.stderr or res.stdout).strip().splitlines()[-3:]) or f"Exit {res.returncode}"
+    return False, clean_text(tail, 200)
 
 
 def visibility_outcome(res: CommandResult) -> VisibilityOutcome:
@@ -672,20 +699,14 @@ def visibility_outcome(res: CommandResult) -> VisibilityOutcome:
     written = bool(data.get("written"))
     applied = data.get("apply") if isinstance(data.get("apply"), dict) else None
     error = data.get("error")
-    busy = bool((applied or {}).get("busy") or data.get("busy"))
+    busy = bool((applied or {}).get("busy") or (applied or {}).get("deferred") or data.get("busy"))
+    raw_outs = (applied or {}).get("busy_outputs")
+    outs = tuple(clean_text(str(x), 60) for x in raw_outs) if isinstance(raw_outs, list) else ()
     if not busy and written and applied is None and error:
         busy = True  # gespeichert, apply wegen laufendem Ton nicht gestartet (BusyStreaming)
     locked = data.get("locked") if isinstance(data.get("locked"), dict) else {}
     if busy:
-        return VisibilityOutcome(
-            False,
-            written,
-            True,
-            _(
-                "Gespeichert; wird angewendet, sobald nichts mehr über AirPlay spielt („Neu einlesen“) "
-                "oder sofort mit: airplayctl apply --yes --force"
-            ),
-        )
+        return VisibilityOutcome(False, written, True, waiting_text(outs), outs)
     if applied is not None and not applied.get("ok", True):
         detail = clean_text(str(applied.get("error") or "?"), 200)
         msg = (
@@ -783,6 +804,7 @@ class TrayMonitor:
         #: Stream-ID → AirPlay-Ausgang, für den „streamt“ geloggt ist
         self._logged_streams: dict[int, int] = {}
         self._good: TrayState | None = None  # letzter Zustand mit lesbarem PipeWire
+        self._recently_shown: set[str] = set()
         self._visible_error = False
 
     # -- Einlesen
@@ -862,7 +884,11 @@ class TrayMonitor:
             local_hint=self._local_hint,
         )
         self._diff_events(self.state, new_state)
-        self.state = replace(new_state, events=tuple(self.events))
+        with_output = {str(s.target_id) for s in new_state.sinks if s.target_id is not None}
+        self._recently_shown -= with_output  # Ausgang ist da → nicht mehr ausstehend
+        self.state = replace(
+            new_state, events=tuple(self.events), recently_shown=frozenset(self._recently_shown)
+        )
         return self.state
 
     def _with_pending(self, sinks: Sequence[SinkInfo], now: float) -> tuple[SinkInfo, ...]:
@@ -941,6 +967,34 @@ class TrayMonitor:
         if not self.airplayctl:
             return Op.failed(PwairplayError(_("airplayctl nicht gefunden")))
         return self.ctx.runner.run([self.airplayctl, "apply", "--yes", "--quiet"], timeout=APPLY_TIMEOUT_S)
+
+    def mark_shown(self, ids: Sequence[str]) -> None:
+        """S2-16: diese Ziele wurden eingeblendet; bis ihr Ausgang da ist, gilt das als ausstehend."""
+        self._recently_shown |= set(ids)
+        self.state = replace(self.state, recently_shown=frozenset(self._recently_shown))
+
+    def apply_force(self) -> Op[tuple[bool, str | None]]:
+        """„Jetzt anwenden (Ton setzt kurz aus)“: ``airplayctl apply --yes --force --json``. Kennt ein älteres
+        airplayctl ``--json`` noch nicht (Exit 2), wird ohne ``--json`` wiederholt."""
+        cmd = self.airplayctl
+        if not cmd:
+            return Op.failed(PwairplayError(_("airplayctl nicht gefunden")))
+
+        def flow() -> Generator[Op[Any], Any, tuple[bool, str | None]]:
+            res: CommandResult = yield self.ctx.runner.run(
+                [cmd, "apply", "--yes", "--force", "--json"], timeout=APPLY_TIMEOUT_S
+            )
+            if res.returncode == 2 and "--json" in res.stderr:
+                res = yield self.ctx.runner.run(
+                    [cmd, "apply", "--yes", "--force", "--quiet"], timeout=APPLY_TIMEOUT_S
+                )
+            ok, err = apply_force_outcome(res)
+            self.log_event(
+                "apply", _("Jetzt angewendet – ok") if ok else _("Anwenden fehlgeschlagen: {e}").format(e=err)
+            )
+            return ok, err
+
+        return spawn(flow(), self.ctx.loop)
 
     def change_visibility(self, args: Sequence[str]) -> Op[CommandResult]:
         """Ziele aus-/einblenden (S2-9) als Prozess: ``airplayctl hide|show … --yes`` (speichert in settings.yaml,

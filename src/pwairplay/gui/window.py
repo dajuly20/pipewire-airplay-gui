@@ -368,6 +368,18 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
         link.connect("clicked", lambda _b: self.show_page("regeln"))
         self.infobox.pack_start(link, False, False, 0)
         page.pack_start(self.infobox, False, False, 0)
+        # S2-16: Aus-/Einblenden wartet (laufender Ton) → orange Leiste mit „Jetzt anwenden“
+        self.pending = add(_hbox(10), "pa-warnbox")
+        self.pending.pack_start(style.svg_image(style.SVG_WARN, 18), False, False, 0)
+        self.pending_text = _label("", wrap=True)
+        self.pending.pack_start(self.pending_text, True, True, 0)
+        self.pending_spinner = Gtk.Spinner()
+        self.pending_spinner.set_no_show_all(True)
+        self.pending.pack_start(self.pending_spinner, False, False, 0)
+        self.apply_now = _button(_("Jetzt anwenden (Ton setzt kurz aus)"), "pa-btn")
+        self.apply_now.connect("clicked", lambda _b: self._actions.apply_now())
+        self.pending.pack_start(self.apply_now, False, False, 0)
+        page.pack_start(self.pending, False, False, 0)
         self.hints = _vbox(4)
         page.pack_start(self.hints, False, False, 0)
 
@@ -767,6 +779,8 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
         self.now.set_text(model.menu.header)
         self.infobox_text.set_text(model.infobox or "")
         self.infobox.set_visible(bool(model.infobox))
+        self.pending_text.set_text(model.pending_apply or "")
+        self.pending.set_visible(bool(model.pending_apply))
         if model.hints != self._hints_key:
             self._hints_key = model.hints
             _clear(self.hints)
@@ -789,6 +803,15 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
             self._rows[r.id].update(r, play_bus=m.play_bus, playing=m.play_icon.endswith("pause-symbolic"))
         self._update_regeln(model)
         self._update_diagnose(model)
+
+    def set_applying(self, busy: bool) -> None:
+        """Spinner und gesperrter Knopf, solange „Jetzt anwenden“ läuft."""
+        self.apply_now.set_sensitive(not busy)
+        self.pending_spinner.set_visible(busy)
+        if busy:
+            self.pending_spinner.start()
+        else:
+            self.pending_spinner.stop()
 
     def _hint(self, c: Check) -> Any:
         box = add(_hbox(10), "pa-warnbox" if c.level in ("warn", "bad") else "pa-infobox")

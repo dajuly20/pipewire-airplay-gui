@@ -248,3 +248,40 @@ das Mikro von einem Programm aufgenommen wird **und** Pegel > 0 hat.
    (Vorschlag, weil fremde Prozesse beendet werden)?
 3. Migration: bis zum nächsten **Rechnerstart** mit den alten Ausgängen leben (Linger ist an)? Oder Linger ausschalten,
    damit Abmelden reicht?
+
+## Nachtrag S2-16 (Architekt/Backend, 2026-12-05): Ausblenden ohne Neustart, „belegt“ nur bei hörbarem Ton
+**Kontext (live, Julian):** `hide` schrieb `settings.yaml`, aber `apply` brach immer mit `BusyStreaming` ab: Auf
+„Onkyo | Music Assistant“ hielten die Claude-App und Chrome ihre Streams dauerhaft RUNNING (meist still). Die
+ausgeblendeten Ziele (Onkyo direkt, Küche) hatten gar keinen Stream. Lesend geprüft: eigene Nodes `airplay.*` des
+Suchdienstes haben `rwxm` (Client = MainPID der Unit), Chrome-Stream läuft unstumm (`Corked: no`).
+
+**Entscheidung:**
+1. **Ausblenden = Ausgänge gezielt zerstören, kein Neustart.** Für neu ausgeblendete IDs zerstört
+   `services/hide_now.py` genau die Nodes `airplay.<id>` (`pw-cli destroy <node-id>`) – nur nach frischer Prüfung:
+   Name, Audio/Sink, Client-PID == MainPID von `pipewire-airplay-gui-discover.service`, Rechte w+x; danach neu
+   gelesen, nur Weggefallenes gilt als entfernt. Eigener Grant `OwnNodeDestroyGrant` (eine Node-ID, nur Namen
+   `airplay.*`, nur `pw-cli destroy|d`), erzeugt nur in `hide_now.py` (statischer Test). Das betrifft nur den
+   eigenen Prozess; Haupt-PipeWire, pipewire-pulse, WirePlumber bleiben unberührt.
+2. **Config trotzdem schreiben, Neustart nachholen.** Der laufende Suchdienst hat noch die alten Regeln; meldet sich
+   ein ausgeblendetes Gerät per mDNS neu (Standby/zurück), legt raop-discover den Ausgang wieder an. Deshalb Marker
+   `$XDG_RUNTIME_DIR/pipewire-airplay-gui/apply-pending`: `apply` startet dann neu (Busy-Prüfung wie unten),
+   `status` zeigt „Config veraltet“. **Vorschlag für den Tray:** `apply --yes` automatisch, sobald
+   `hide_now.apply_pending()` und keine hörbare AirPlay-Wiedergabe (Konzept 0 „Adresswechsel“: selbst neu starten,
+   wenn nichts spielt), außerdem einen wiedergekehrten ausgeblendeten Ausgang sofort erneut per hide_now entfernen.
+   Die raop-sink-Modul-Leiche im eigenen Prozess bleibt bis zum Neustart (harmlos).
+   Ohne Abkürzung (normaler Neustart) bleibt es, wenn die Config schon vor dem Ausblenden veraltet war, sich das
+   Drop-in ändert oder etwas eingeblendet wird.
+3. **Busy nur auf betroffenen Ausgängen:** beim Ausblenden nur die zu entfernenden, beim Neustart (Einblenden,
+   Adressänderung) alle eigenen Ausgänge – der Neustart trennt alle kurz; das sagt die Meldung.
+4. **„Spielt“ = hörbar** (`services/busy.py`): Ausgang `running`, ein Stream darauf `running`, nicht `mute`,
+   Lautstärke > 0 (corked = nicht running), **und** Spitzenpegel am Monitor ≥ **0,001 (≈ −60 dBFS)** in **0,3 s**
+   (`timeout -s INT 0.3 parec -d <sink>.monitor --raw --format=s16le --channels=2 --rate=8000` in eine Datei unter
+   `$XDG_RUNTIME_DIR`). Gemessen wird nur an bereits laufenden Ausgängen (weckt nichts, anders als Pegelanzeigen
+   für alle Ausgänge, S2-7). Nicht messbar → belegt (sicherer Fehler). `guard_argv`: `parec`/`pacat -r` nur mit
+   `-d <…>.monitor` (nie das Mikrofon), `pw-record`/`pw-cat --record` gesperrt. Live-Messung 05.12. 23:33: Chrome
+   auf Onkyo|MA lieferte 0,02–0,22 (Musik lief), stille Streams liefern 0.
+5. **`uninstall`** nutzt weiter die alte, strengere Prüfung (running = belegt); bewusst nicht geändert.
+
+**Alternativen:** Neustart trotz stiller Streams (bricht Claude/Chrome-Streams kurz, verschiebt sie) – verworfen;
+nur `Corked`/`mute` werten – reicht nicht (Claude/Chrome laufen unstumm, aber still); WirePlumber-Regel zum
+Verstecken – braucht WirePlumber-Neustart, verboten.

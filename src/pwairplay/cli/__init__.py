@@ -32,6 +32,7 @@ from pwairplay.model import StatusReport, Target
 
 if TYPE_CHECKING:
     from pwairplay.services.apply import ApplyResult
+    from pwairplay.services.busy import BusyOutput
     from pwairplay.services.visibility import VisibilityChange
     from pwairplay.system.context import SystemContext
 
@@ -139,6 +140,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_apply.add_argument("--quiet", action="store_true", help=_("Probelauf ohne die vollständige Config"))
+    p_apply.add_argument("--json", action="store_true", help=_("Ergebnis als JSON (schema_version 1)"))
     p_inst = sub.add_parser(
         "install",
         help=_("prüfen, alte Einrichtung entfernen, Suchdienst einrichten und starten; ohne --yes Probelauf"),
@@ -435,8 +437,19 @@ def format_apply(res: ApplyResult, *, show_conf: bool = True) -> str:
                 else _("ausgeführt: systemctl --user {verb} {unit}")
             ).format(verb=verb, unit=DISCOVER_UNIT)
         )
+    elif res.deferred:
+        lines.append(
+            "  "
+            + (
+                _("würde nur die ausgeblendeten Ausgänge entfernen, ohne Neustart des Suchdienstes")
+                if res.dry_run
+                else _("ohne Neustart des Suchdienstes; Neustart wird in einem ruhigen Moment nachgeholt")
+            )
+        )
     elif res.unit.loaded:
         lines.append("  " + _("kein Neustart nötig"))
+    for name in res.removed_outputs:
+        lines.append("  " + _("Ausgang entfernt: {node}").format(node=name))
     if res.pid:
         lines.append("  " + _("Suchdienst läuft, PID {pid}").format(pid=res.pid))
     for v in res.volumes:
@@ -484,10 +497,39 @@ def cmd_apply(
             ctx, yes=args.yes, force=args.force, on_step=lambda t: print(safe_text(t), file=err, flush=True)
         )
     except PwairplayError as exc:
-        print(f"{PROG}: {safe_text(str(exc))}", file=err)
-        return _error_exit(exc)
+        code = _error_exit(exc)
+        if getattr(args, "json", False):
+            busy = tuple(getattr(exc, "busy_outputs", ()))
+            dump_json(
+                {
+                    "schema_version": VISIBILITY_SCHEMA,
+                    "command": "apply",
+                    "ok": False,
+                    "exit_code": code,
+                    "apply": apply_json(None, busy_outputs=busy, error=str(exc)),
+                    "error": {"code": exc.code, "message": str(exc)},
+                },
+                out,
+            )
+        else:
+            print(f"{PROG}: {safe_text(str(exc))}", file=err)
+        return code
+    code = EXIT_OK if res.ok else EXIT_ERROR
+    if getattr(args, "json", False):
+        dump_json(
+            {
+                "schema_version": VISIBILITY_SCHEMA,
+                "command": "apply",
+                "ok": code == EXIT_OK,
+                "exit_code": code,
+                "apply": apply_json(res),
+                "error": None if res.ok else {"code": "apply_failed", "message": res.error or ""},
+            },
+            out,
+        )
+        return code
     out.write(format_apply(res, show_conf=not args.quiet))
-    return EXIT_OK if res.ok else EXIT_ERROR
+    return code
 
 
 def cmd_install(
@@ -558,6 +600,32 @@ def cmd_install(
 VISIBILITY_SCHEMA = 1
 
 
+def apply_json(
+    applied: ApplyResult | None, *, busy_outputs: Sequence[BusyOutput] = (), error: str | None = None
+) -> dict[str, object]:
+    """``apply``-Objekt in JSON von hide/show/apply: ``dry_run``, ``ok``, ``busy`` (belegt → nicht angewendet),
+    ``busy_outputs`` (Liste ``{node_id, node_name, target_id, name, reason: audible|unmeasured, peak, streams}``),
+    ``deferred`` (Neustart wird nachgeholt; ausgeblendete Ausgänge direkt entfernt), ``removed_outputs``,
+    ``not_removed``, ``need_restart``, ``restarted``, ``started``, ``rolled_back``, ``missing_outputs``, ``error``."""
+    blocked = applied is None and bool(busy_outputs)  # BusyStreaming: nicht angewendet
+    outs = list(busy_outputs) if applied is None else list(applied.busy_outputs)  # mit --force: trotzdem
+    return {
+        "dry_run": applied.dry_run if applied else False,
+        "ok": bool(applied and applied.ok),
+        "busy": blocked,
+        "busy_outputs": [b.to_json() for b in outs],
+        "deferred": bool(applied and applied.deferred),
+        "removed_outputs": list(applied.removed_outputs) if applied else [],
+        "not_removed": list(applied.not_removed) if applied else [],
+        "need_restart": bool(applied and applied.need_restart),
+        "restarted": bool(applied and applied.restarted),
+        "started": bool(applied and applied.started),
+        "rolled_back": bool(applied and applied.rolled_back),
+        "missing_outputs": list(applied.missing_outputs) if applied else [],
+        "error": applied.error if applied else error,
+    }
+
+
 def visibility_json(
     command: str,
     code: int,
@@ -565,6 +633,7 @@ def visibility_json(
     applied: ApplyResult | None,
     busy: bool,
     error: tuple[str, str] | None,
+    busy_outputs: Sequence[BusyOutput] = (),
 ) -> dict[str, object]:
     """JSON von ``hide``/``show`` (``schema_version`` 1, stabile Felder für das Fenster):
 
@@ -591,17 +660,7 @@ def visibility_json(
         "unknown": list(ch.unknown) if ch else [],
         "apply": None
         if applied is None and not busy
-        else {
-            "dry_run": applied.dry_run if applied else False,
-            "ok": bool(applied and applied.ok),
-            "busy": busy,
-            "need_restart": bool(applied and applied.need_restart),
-            "restarted": bool(applied and applied.restarted),
-            "started": bool(applied and applied.started),
-            "rolled_back": bool(applied and applied.rolled_back),
-            "missing_outputs": list(applied.missing_outputs) if applied else [],
-            "error": applied.error if applied else (error[1] if error else None),
-        },
+        else apply_json(applied, busy_outputs=busy_outputs, error=error[1] if error else None),
         "error": None if error is None else {"code": error[0], "message": error[1]},
     }
 
@@ -686,6 +745,7 @@ def cmd_visibility(
     change: VisibilityChange | None = None
     error: tuple[str, str] | None = None
     busy = False
+    busy_outputs: tuple[BusyOutput, ...] = ()
     code = EXIT_OK
     targets: tuple[Target, ...] = ()
     try:
@@ -708,9 +768,15 @@ def cmd_visibility(
                     force=args.force,
                     prepared=p2,
                     on_step=lambda t: print(safe_text(t), file=err, flush=True),
+                    # Nur ausgeblendet → ohne Neustart, nur diese Ausgänge entfernen (S2-16)
+                    # (hide <id>: die genannten IDs, auch wenn sie schon gespeichert waren, z. B. nach „belegt“)
+                    hide_now=(frozenset(args.ids) if hide and not args.direct else change.hidden_now)
+                    if hide and not change.shown_now
+                    else (),
                 )
             except BusyStreaming as exc:
                 busy, code = True, EXIT_ERROR
+                busy_outputs = tuple(getattr(exc, "busy_outputs", ()))
                 error = (
                     exc.code,
                     str(exc) + " " + _("Gespeichert ist es; anwenden später mit: airplayctl apply --yes"),
@@ -720,7 +786,10 @@ def cmd_visibility(
         if not args.json:
             print(f"{PROG}: {safe_text(str(exc))}", file=err)
             return code
-        dump_json(visibility_json(args.command, code, change, applied, busy, (exc.code, str(exc))), out)
+        dump_json(
+            visibility_json(args.command, code, change, applied, busy, (exc.code, str(exc)), busy_outputs),
+            out,
+        )
         return code
     assert change is not None
     if applied is not None and not applied.ok:
@@ -733,7 +802,7 @@ def cmd_visibility(
             _("Einblenden gesperrt: {ids}").format(ids=", ".join(sorted(change.locked))),
         )
     if args.json:
-        dump_json(visibility_json(args.command, code, change, applied, busy, error), out)
+        dump_json(visibility_json(args.command, code, change, applied, busy, error, busy_outputs), out)
         return code
     out.write(format_visibility(change, {str(t.id): t.name for t in targets}))
     if applied is not None:

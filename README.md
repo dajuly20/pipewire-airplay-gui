@@ -293,8 +293,11 @@ Probelauf (nichts geändert, mit --yes ausführen):
   neue Dienste auf music.local → 192.168.188.197
 ```
 
-- Läuft gerade Ton über einen eigenen AirPlay-Ausgang, startet `apply --yes` den Suchdienst nicht neu, sonst würde
-  der Ton abbrechen. `--force` startet trotzdem neu (der Ton bricht kurz ab).
+- Läuft gerade **hörbarer** Ton über einen eigenen AirPlay-Ausgang, startet `apply --yes` den Suchdienst nicht neu,
+  sonst würde der Ton abbrechen (ein Neustart trennt alle AirPlay-Ausgänge kurz). `--force` startet trotzdem neu.
+  „Hörbar“ heißt: der Stream läuft, ist nicht stumm, und der Pegel am Ausgang erreicht in 0,3 s mindestens −60 dBFS
+  (gemessen nur an einem Ausgang, der ohnehin läuft). Programme, die ihren Stream nur offen halten (z. B. die
+  Claude-App, stumme Chrome-Tabs), zählen nicht. `apply --json` liefert `apply.busy_outputs` und `apply.busy`.
 - Klappt der Start nicht, stellt es die vorige Config wieder her und zeigt die letzten Zeilen aus dem Journal.
 - Neue Ausgänge werden einmal auf 30 % gestellt; über 100 % wird auf 100 % begrenzt.
 
@@ -317,8 +320,13 @@ airplayctl hide kueche --yes --no-apply   # nur speichern, später: airplayctl a
 - Was `config.yaml` ausblendet (`rules.hide_ids` oder ein Muster in `rules.hide`), bleibt aus; `show` meldet dann
   „in config.yaml festgelegt“ bzw. „durch ein Muster in rules.hide ausgeblendet“ und endet mit Exit 1.
 - „Über Music Assistant“ erkennt das Programm am Namen (`… | Music Assistant`), den Music Assistant vergibt.
-- Läuft gerade Ton über einen eigenen AirPlay-Ausgang, wird gespeichert, aber nicht neu gestartet (wie bei
-  `apply`); `--force` startet trotzdem neu.
+- **Ausblenden wirkt sofort und ohne Neustart:** genau die Ausgänge der ausgeblendeten Ziele werden entfernt
+  (`pw-cli destroy` nur auf eigene `airplay.<id>`-Ausgänge des Suchdienstes); der Neustart des Suchdienstes, der die
+  neuen Regeln lädt, wird in einem ruhigen Moment nachgeholt (`apply.deferred`, `airplayctl status` zeigt bis dahin
+  „Config veraltet“; `airplayctl apply --yes` holt ihn sofort nach). Belegt ist nur, wenn auf einem der zu
+  entfernenden Ausgänge hörbarer Ton läuft; `--force` entfernt ihn trotzdem (der Ton wechselt zum Standardausgang).
+- **Einblenden braucht einen Neustart** des Suchdienstes; der trennt alle AirPlay-Ausgänge kurz. Läuft irgendwo
+  hörbarer Ton, wird gespeichert, aber nicht neu gestartet (`--force` startet trotzdem).
 - Ist `config.yaml` oder `settings.yaml` fehlerhaft, ändert sich nichts (Exit 78, die Meldung nennt Datei und Stelle).
 - `hide --direct` verweigert (Exit 1), wenn gerade kein Ziel über Music Assistant gefunden wird – sonst wäre alles
   aus. Mit `--force` trotzdem.
@@ -327,7 +335,9 @@ airplayctl hide kueche --yes --no-apply   # nur speichern, später: airplayctl a
 - Fenster und Kommandozeile können gleichzeitig ändern: `hide`/`show <id>` rechnen auf dem frisch gelesenen Stand.
 - `--json` (`schema_version` 1): `ok`, `exit_code`, `command`, `dry_run`, `written`, `hidden_before`, `hidden_after`,
   `hidden_now`, `shown_now`, `locked` (ID → `config`/`pattern`/`invalid`), `unknown`, `apply` (`null` oder `ok`,
-  `busy`, `need_restart`, `restarted`, `started`, `rolled_back`, `missing_outputs`, `error`) und `error`
+  `busy`, `busy_outputs` (Liste mit `node_id`, `node_name`, `target_id`, `name`, `reason` audible/unmeasured, `peak`,
+  `streams`), `deferred`, `removed_outputs`, `not_removed`, `need_restart`, `restarted`, `started`, `rolled_back`,
+  `missing_outputs`, `error`) und `error`
   (`null` oder `{code, message}`, z. B. `busy_streaming`, `no_music_assistant`, `config_invalid`, `locked`).
 
 ### Entfernen mit `airplayctl uninstall`
@@ -412,6 +422,11 @@ Aufbau wie im Mockup: dunkle Kopfleiste mit Logo, links die Bereiche **Ziele · 
   Sound-Menü), bleibt aber grau („verborgen“) in der Liste. Gespeichert in `settings.yaml`, danach wird nur der eigene Suchdienst neu
   eingelesen (wie `airplayctl hide|show <id> --yes`). Was `config.yaml` ausblendet, ist ausgegraut (Tooltip sagt
   warum). Spielt gerade etwas, wird es gespeichert und später angewendet.
+- **Wartet es?** Läuft gerade Ton über einen betroffenen AirPlay-Ausgang, wird Aus-/Einblenden gespeichert, aber
+  noch nicht angewendet. Dann steht oben auf „Ziele“ (und im Tray-Popup) eine orange Leiste „Ausblenden/Einblenden
+  wartet, weil über <Ausgang> Ton läuft.“ mit dem Knopf **„Jetzt anwenden (Ton setzt kurz aus)“**
+  (`airplayctl apply --yes --force`). Die Leiste verschwindet, sobald nichts mehr aussteht (ausgeblendete Ziele
+  haben keinen Ausgang mehr, eingeblendete haben ihren Ausgang).
 - **Schnellwahl:** „Nur über Music Assistant“ (alle Direktwege aus, `airplayctl hide --direct`) und „Alle anzeigen“.
 - **Diagnose:** links die Ziele, rechts Prüfschritte (✓ ↻ ! –: Gefunden, Adresse, Ausgang, Programme, Mitleser,
   Hinweise) und ein Urteil; „Diagnose kopieren“ legt den Text in die Zwischenablage. Darunter „AirPlay neu
@@ -432,7 +447,7 @@ nicht plötzlich aus dem Laptop.
 | `airplayctl check [--json]` | Voraussetzungen, Suchdienst, alte Einrichtung, Firewall prüfen | nein |
 | `airplayctl status [--json]` | Lautsprecher, Adressen, Ausgänge, Programme, Suchdienst anzeigen | nein |
 | `airplayctl install [--yes] [--force]` | einrichten und starten | nur mit `--yes` |
-| `airplayctl apply [--yes] [--force] [--quiet]` | Regeln neu erzeugen, nur den eigenen Suchdienst neu starten | nur mit `--yes` |
+| `airplayctl apply [--yes] [--force] [--quiet] [--json]` | Regeln neu erzeugen, nur den eigenen Suchdienst neu starten | nur mit `--yes` |
 | `airplayctl uninstall [--yes] [--force] [--restore …] [--json]` | Einrichtung entfernen bzw. zurückholen | nur mit `--yes` |
 | `airplayctl hide <id>… \| --direct [--yes] [--no-apply] [--force] [--json]` | Ziele ausblenden (kein Ausgang); `--direct` = nur Ziele über Music Assistant behalten | nur mit `--yes` |
 | `airplayctl show <id>… \| --all [--yes] [--no-apply] [--force] [--json]` | ausgeblendete Ziele wieder einblenden | nur mit `--yes` |

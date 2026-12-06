@@ -7,7 +7,9 @@ Ablauf mit ``yes=True``:
 3. Volle Config (``discover.conf``) und – solange raop-discover im Haupt-PipeWire läuft – Übergangs-Config +
    Laufzeit-Drop-in erzeugen (siehe ``services.discover``).
 4. Hat sich die **benutzte** Config (oder das Drop-in) nicht geändert und der Dienst läuft → kein Neustart.
-5. Läuft Ton über einen eigenen Ausgang → ohne ``force`` :class:`BusyStreaming` (vor dem ersten Schreiben).
+5. Läuft **hörbarer** Ton über einen betroffenen eigenen Ausgang (``services.busy``: Stream läuft, nicht stumm,
+   Pegel ≥ −60 dBFS) → ohne ``force`` :class:`BusyStreaming` (vor dem ersten Schreiben). Nur Ausblenden
+   (``hide_now``): kein Neustart, betroffen sind nur die zu entfernenden Ausgänge (S2-16).
 6. Atomar schreiben (alte ``discover.conf`` → ``discover.conf.prev``), ggf. ``daemon-reload``, dann **nur**
    ``systemctl --user restart pipewire-airplay-gui-discover.service`` (bzw. ``start``, wenn nicht aktiv).
 7. Erfolg = Dienst ``active`` mit gleicher MainPID und gleichem NRestarts über ≥ 3 s **und** ein Client mit dieser
@@ -24,7 +26,7 @@ import contextlib
 import fcntl
 import os
 import shutil
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -44,6 +46,7 @@ from pwairplay.errors import (
 from pwairplay.i18n import _
 from pwairplay.model import DiscoverStatus, StatusReport
 from pwairplay.services import program_state
+from pwairplay.services.busy import OWN_PREFIX, BusyOutput, audible_outputs, own_sinks
 from pwairplay.services.discover import (
     DEFAULT_PIPEWIRE_BIN,
     DISCOVER_UNIT,
@@ -63,8 +66,8 @@ from pwairplay.services.discover import (
     show_argv,
     update_known,
 )
+from pwairplay.services.hide_now import apply_pending, clear_pending, mark_pending, remove_own_outputs
 from pwairplay.services.program_state import ProgramState
-from pwairplay.services.uninstall import streaming_outputs
 from pwairplay.state import Snapshot, collect_snapshot, report_from_snapshot
 from pwairplay.state.graph import PwGraph, parse_graph
 from pwairplay.state.messages import issue_message
@@ -201,6 +204,12 @@ class ApplyResult:
     volumes: list[VolumeChange] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     pid: int | None = None
+    #: S2-16: belegte Ausgänge (hörbarer Ton), auf die die Prüfung traf
+    busy_outputs: list[BusyOutput] = field(default_factory=list)
+    #: S2-16: Neustart nachgeholt später (nur ausgeblendet, Ausgänge direkt entfernt)
+    deferred: bool = False
+    removed_outputs: list[str] = field(default_factory=list)
+    not_removed: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -443,6 +452,35 @@ def wait_for_outputs(ctx: SystemContext, plan: RulePlan, wait_s: float) -> tuple
 # ---------------------------------------------------------------- apply
 
 
+def _current_without(ctx: SystemContext, p: Prepared, hide_ids: frozenset[str], cur: bytes | None) -> bool:
+    """War die benutzte Config vor dem Ausblenden von ``hide_ids`` aktuell? Nur dann ist „ohne Neustart“
+    richtig; sonst stecken noch andere Änderungen drin (z. B. reparierte Adresse, erste Einrichtung)."""
+    if cur is None:
+        return False
+    rules = replace(p.cfg.rules, hide_ids=tuple(i for i in p.cfg.rules.hide_ids if i not in hide_ids))
+    old_cfg = replace(p.cfg, rules=rules)
+    report = report_from_snapshot(p.snap, old_cfg)
+    try:
+        _f, _p, _ft, text, _path, _d, _l = plan_from_report(ctx, report, old_cfg, p.state)
+    except PwairplayError:
+        return False
+    return text.encode("utf-8") == cur
+
+
+def _busy_outputs(
+    ctx: SystemContext, main_pid: int | None, only_ids: frozenset[str] | None
+) -> list[BusyOutput]:
+    """Belegte eigene Ausgänge (``services.busy``): nur ``only_ids`` (Ausblenden ohne Neustart) oder alle
+    (Neustart trennt alle). pw-dump nicht lesbar → als belegt melden (sicherer Fehler)."""
+    graph = read_graph(ctx)
+    if graph is None:
+        return [BusyOutput(0, DISCOVER_UNIT, None, DISCOVER_UNIT, "unmeasured")]
+    sinks = own_sinks(graph, main_pid)
+    if only_ids is not None:
+        sinks = [s for s in sinks if s.name[len(OWN_PREFIX) :] in only_ids]
+    return audible_outputs(ctx, graph, sinks)
+
+
 def _write(path: Path, text: str | None) -> None:
     if text is None:
         remove_entry(path)
@@ -469,8 +507,15 @@ def apply(
     wait_s: float = WAIT_S,
     prepared: Prepared | None = None,
     on_step: Callable[[str], None] | None = None,
+    hide_now: Collection[str] = (),
 ) -> ApplyResult:
-    """Siehe Moduldoku. Ohne ``yes``: nur Probelauf (nichts schreiben, nichts starten)."""
+    """Siehe Moduldoku. Ohne ``yes``: nur Probelauf (nichts schreiben, nichts starten).
+
+    ``hide_now`` (S2-16): IDs, die gerade **nur** ausgeblendet wurden. Läuft der Suchdienst, wird er dann nicht
+    neu gestartet: die Config wird geschrieben, genau die Ausgänge ``airplay.<id>`` werden zerstört
+    (``services.hide_now``), der Neustart wird nachgeholt (``apply-pending``, ``result.deferred``). Belegt ist
+    dann nur, was auf diesen Ausgängen hörbar spielt; sonst (Neustart) alle eigenen Ausgänge
+    (``services.busy``)."""
     p = prepared or prepare(ctx)
     files = p.files
     cur_active = _read(p.active_path)
@@ -481,7 +526,10 @@ def apply(
     want_dropin = p.dropin_text.encode("utf-8") if p.dropin_text is not None else None
     dropin_changed = cur_dropin != want_dropin
     info = unit_info(ctx)
-    need_restart = active_changed or dropin_changed or (info.loaded and not info.active)
+    pending = apply_pending(ctx)  # Ausblenden ohne Neustart: Neustart steht noch aus (S2-16)
+    need_restart = (
+        active_changed or dropin_changed or (info.loaded and not info.active) or (pending and info.active)
+    )
     result = ApplyResult(
         dry_run=not yes,
         transition=p.transition,
@@ -497,6 +545,18 @@ def apply(
         legacy=p.legacy,
         warnings=list(p.warnings),
     )
+    hide_ids = frozenset(str(i) for i in hide_now)
+    defer = (
+        bool(hide_ids)
+        and need_restart
+        and info.loaded
+        and info.active
+        and not dropin_changed
+        and (pending or _current_without(ctx, p, hide_ids, cur_active))
+    )
+    if defer:
+        result.need_restart = False
+        result.deferred = True
     if not info.loaded:
         result.warnings.append(
             _("Suchdienst {unit} ist nicht eingerichtet: erst airplayctl install --yes.").format(
@@ -511,19 +571,28 @@ def apply(
             on_step(text)
 
     with apply_lock(ctx):
-        restart = need_restart and info.loaded
-        if restart and info.active and not force:
-            graph = read_graph(ctx)
-            busy = None if graph is None else streaming_outputs(graph, ctx.proc, DISCOVER_UNIT)
-            if busy is None or busy:
-                names = ", ".join(busy or (DISCOVER_UNIT,))
-                raise BusyStreaming(
+        restart = need_restart and info.loaded and not defer
+        if (restart or defer) and info.active:
+            busy = _busy_outputs(ctx, info.main_pid, hide_ids if defer else None)
+            result.busy_outputs = busy
+            if busy and not force:
+                names = ", ".join(b.name for b in busy)
+                text = (
                     _(
-                        "Über {outputs} läuft gerade Ton (oder es ist nicht prüfbar). Ein Neustart des Suchdienstes "
-                        "unterbricht ihn: erst die Wiedergabe beenden oder mit --force."
-                    ).format(outputs=names),
-                    outputs=names,
-                )
+                        "Über {outputs} läuft gerade hörbarer Ton (oder der Pegel ist nicht messbar). Ausblenden "
+                        "entfernt genau diesen Ausgang, der Ton wechselt dann zum Standardausgang: erst die "
+                        "Wiedergabe beenden oder mit --force."
+                    )
+                    if defer
+                    else _(
+                        "Über {outputs} läuft gerade hörbarer Ton (oder der Pegel ist nicht messbar). Ein Neustart "
+                        "des Suchdienstes (nötig z. B. zum Einblenden oder nach Adressänderungen) trennt alle "
+                        "AirPlay-Ausgänge kurz: erst die Wiedergabe beenden oder mit --force."
+                    )
+                ).format(outputs=names)
+                exc = BusyStreaming(text, outputs=names)
+                exc.busy_outputs = tuple(busy)  # type: ignore[attr-defined]
+                raise exc
 
         # Schreiben (vorher Stand merken für den Rückfall).
         if full_changed:
@@ -546,7 +615,16 @@ def apply(
         state = update_known(p.state, p.snap.services, _ids(p.report), p.legacy, ctx.clock())
         program_state.save(ctx.paths, state)
 
-        if restart:
+        if defer:
+            step(_("Ausgeblendete Ausgänge entfernen (ohne Neustart des Suchdienstes)"))
+            rr = remove_own_outputs(ctx, hide_ids, info.main_pid)
+            result.removed_outputs = rr.removed
+            result.not_removed = rr.not_removed
+            for line in rr.not_removed:
+                result.warnings.append(_("Ausgang nicht entfernt: {detail}").format(detail=line))
+            mark_pending(ctx, "hide " + " ".join(sorted(hide_ids)))
+            result.pid = info.main_pid
+        elif restart:
             marker = _marker(ctx)
             if marker is not None:
                 until = ctx.clock() + timedelta(seconds=wait_s + 5)
@@ -579,6 +657,7 @@ def apply(
             result.pid = pid
             if marker is not None:
                 remove_entry(marker)
+            clear_pending(ctx)
         else:
             result.pid = info.main_pid
 
@@ -609,8 +688,10 @@ def discover_status(
     files = files_for(ctx)
     try:
         _f, _p, _ft, text, path, dropin, _l = plan_from_report(ctx, report, cfg, state)
-        current = _read(path) == text.encode("utf-8") and _read(files.dropin) == (
-            dropin.encode("utf-8") if dropin is not None else None
+        current = (
+            _read(path) == text.encode("utf-8")
+            and _read(files.dropin) == (dropin.encode("utf-8") if dropin is not None else None)
+            and not apply_pending(ctx)  # Ausblenden ohne Neustart: der Prozess kennt die Regeln noch nicht
         )
     except PwairplayError:
         path, current = files.discover_conf, False

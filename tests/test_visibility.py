@@ -169,7 +169,8 @@ def test_cli_busy_streaming_keeps_saved_setting(tmp_path: Path) -> None:
     assert vis.hidden_ids(ctx) == {"kueche", "sony-wohnzimmer"}
     assert sim.verbs() == []
     rc, _out, _err = run(ctx, "hide", "kueche", "--yes", "--force")
-    assert rc == 0 and ("restart", DISCOVER_UNIT) in sim.verbs()
+    # S2-16: nur ausgeblendet → Ausgang direkt entfernt, kein Neustart (wird nachgeholt)
+    assert rc == 0 and sim.verbs() == [] and "airplay.kueche" not in sim.nodes
 
 
 def test_status_marks_hidden(tmp_path: Path) -> None:

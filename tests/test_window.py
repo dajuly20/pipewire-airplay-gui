@@ -197,10 +197,15 @@ def test_visibility_outcome_ok_busy_and_errors() -> None:
     ok = vo(_res(json.dumps({"written": True, "apply": {"ok": True, "error": None, "busy": False}})))
     assert ok.ok and ok.written and ok.message is None
     busy = vo(_res(json.dumps({"written": True, "apply": {"ok": False, "error": "spielt", "busy": True}}), 1))
-    assert busy.busy and busy.written and busy.message is not None and busy.message.startswith("Gespeichert;")
+    assert (
+        busy.busy
+        and busy.written
+        and busy.message is not None
+        and busy.message.startswith("Ausblenden/Einblenden wartet")
+    )
     # heutiges Schema: BusyStreaming → apply null, error gesetzt, gespeichert
     legacy = vo(_res(json.dumps({"written": True, "apply": None, "error": "Ton läuft"}), 1))
-    assert legacy.busy and legacy.message is not None and "sobald nichts mehr" in legacy.message
+    assert legacy.busy and legacy.message is not None and "gerade Ton über AirPlay" in legacy.message
     failed = vo(_res(json.dumps({"written": True, "apply": {"ok": False, "error": "Unit kaputt"}}), 1))
     assert not failed.ok and not failed.busy and failed.message is not None
     assert "Gespeichert, aber Anwenden fehlgeschlagen: Unit kaputt" in failed.message
@@ -444,3 +449,116 @@ def test_popup_model_states(tmp_path: Path) -> None:
     assert off.np_kind == "off" and off.np_title == "Nichts verbunden" and not off.items
     bad = build_popup(T.TrayState(pipewire_error="weg"))
     assert bad.np_kind == "bad"
+
+
+# ---------------------------------------------------------------- S2-16: ausstehendes Aus-/Einblenden
+
+
+def test_pending_visibility_and_banner_text(tmp_path: Path) -> None:
+    import json
+
+    from pwairplay.monitor.window import build_popup, pending_visibility
+
+    st = _state(tmp_path)
+    assert st.report is not None
+    assert pending_visibility(st) == ()
+    assert build_window(st).pending_apply is None
+    kueche = next(t for t in st.report.targets if str(t.id) == "kueche")
+    hid = replace(kueche, hidden=True)
+    rep = replace(st.report, targets=tuple(hid if t.id == kueche.id else t for t in st.report.targets))
+    pend = replace(st, report=rep)  # ausgeblendet, aber airplay.kueche gibt es noch
+    assert pending_visibility(pend) == (kueche.name,)
+    wm = build_window(pend, ("Onkyo | Music Assistant",))
+    assert wm.pending_apply == "Ausblenden/Einblenden wartet, weil über Onkyo | Music Assistant Ton läuft."
+    assert (
+        build_window(pend).pending_apply
+        == "Ausblenden/Einblenden wartet, weil gerade Ton über AirPlay läuft."
+    )
+    assert build_popup(pend).pending_apply is not None
+    # eingeblendet, aber ohne Ausgang (Suchdienst läuft) → ebenfalls ausstehend
+    nosink = replace(st, sinks=tuple(x for x in st.sinks if x.target_id != kueche.id))
+    assert pending_visibility(nosink) == ()  # ohne eigenes Einblenden: Standby o. Ä., nicht „ausstehend“
+    shown = replace(nosink, recently_shown=frozenset({str(kueche.id)}))
+    assert pending_visibility(shown) == (kueche.name,)
+    assert pending_visibility(replace(shown, service_running=False)) == ()
+    vo = T.visibility_outcome(
+        _res(
+            json.dumps(
+                {"written": True, "apply": {"ok": False, "deferred": True, "busy_outputs": ["A", "B"]}}
+            ),
+            1,
+        )
+    )
+    assert (
+        vo.busy and vo.busy_outputs == ("A", "B") and vo.message is not None and "über A, B Ton" in vo.message
+    )
+
+
+def test_mark_shown_clears_when_output_appears(tmp_path: Path) -> None:
+    ctx = tray_ctx(tmp_path)
+    mon = T.TrayMonitor(ctx, airplayctl=None)
+    run_sync(mon.refresh(full=True), ctx.loop, timeout=60)
+    mon.mark_shown(["kueche", "gibt-es-nicht"])
+    assert mon.state.recently_shown == frozenset({"kueche", "gibt-es-nicht"})
+    run_sync(mon.refresh(), ctx.loop, timeout=60)  # airplay.kueche existiert → nicht mehr ausstehend
+    assert mon.state.recently_shown == frozenset({"gibt-es-nicht"})
+
+
+def test_apply_force_json_text_and_fallback(tmp_path: Path) -> None:
+    import json
+
+    ctx = tray_ctx(tmp_path)
+    mon = T.TrayMonitor(ctx, airplayctl="/opt/bin/airplayctl")
+    r: Any = ctx.runner
+    with_json = ["/opt/bin/airplayctl", "apply", "--yes", "--force", "--json"]
+    r.add(with_json, json.dumps({"ok": True, "error": None}))
+    assert run_sync(mon.apply_force(), ctx.loop, timeout=5) == (True, None)
+    assert "Jetzt angewendet" in mon.state.events[-1]
+    r.add(with_json, json.dumps({"ok": False, "error": "Unit\u202e kaputt"}), returncode=1)
+    ok, err = run_sync(mon.apply_force(), ctx.loop, timeout=5)
+    assert not ok and err is not None and "\u202e" not in err and "kaputt" in err
+    r.add(with_json, "", returncode=2, stderr="airplayctl: error: unrecognized arguments: --json")
+    r.add(["/opt/bin/airplayctl", "apply", "--yes", "--force", "--quiet"], "apply:\n  ok\n")
+    assert run_sync(mon.apply_force(), ctx.loop, timeout=5) == (True, None)
+    assert T.apply_force_outcome(_res("", 1, "Fehler: x\nletzte Zeile")) == (
+        False,
+        "Fehler: x / letzte Zeile",
+    )
+
+
+def test_gtk_pending_banner(tmp_path: Path) -> None:
+    pytest.importorskip("gi")
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        pytest.skip("kein Display")
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+
+    if not Gtk.init_check([])[0]:
+        pytest.skip("GTK lässt sich nicht starten")
+    from pwairplay.gui.popup import PopupPanel
+    from pwairplay.gui.window import MainWindow
+    from pwairplay.monitor.window import build_popup
+
+    wm = replace(
+        build_window(_state(tmp_path)), pending_apply="Ausblenden/Einblenden wartet, weil über X Ton läuft."
+    )
+    acts = _Actions()
+    win = MainWindow(None, acts, no_tray=False)  # type: ignore[arg-type]
+    win.update(wm)
+    assert win.pending.get_visible() and win.pending_text.get_text().endswith("über X Ton läuft.")
+    win.apply_now.clicked()
+    assert acts.calls == [("apply_now", ())]
+    win.set_applying(True)
+    assert not win.apply_now.get_sensitive() and win.pending_spinner.get_visible()
+    win.set_applying(False)
+    win.update(replace(wm, pending_apply=None))
+    assert not win.pending.get_visible()
+    panel = PopupPanel(acts)  # type: ignore[arg-type]
+    pm = replace(build_popup(_state(tmp_path)), pending_apply="wartet")
+    panel.update(pm)
+    assert panel.pending.get_visible() and panel.pending_text.get_text() == "wartet"
+    panel.update(replace(pm, pending_apply=None))
+    assert not panel.pending.get_visible()
+    win.destroy()

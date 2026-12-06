@@ -11,7 +11,7 @@ from pathlib import Path
 
 from pwairplay.errors import AvahiUnavailable, CommandMissing, CommandTimeout, UnexpectedCommand
 from pwairplay.model import RaopAnnouncement
-from pwairplay.system.command import CommandResult, RaopUnloadGrant, validate_argv
+from pwairplay.system.command import CommandResult, Grant, validate_argv
 from pwairplay.system.ops import Op
 from pwairplay.system.paths import Paths
 
@@ -90,7 +90,7 @@ class FakeRunner:
         *,
         timeout: float,
         env: Mapping[str, str] | None = None,
-        grant: RaopUnloadGrant | None = None,
+        grant: Grant | None = None,
     ) -> Op[CommandResult]:
         key = validate_argv(argv) if grant is None else validate_argv(argv, grant=grant)
         self.calls.append(key)

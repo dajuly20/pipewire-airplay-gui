@@ -15,7 +15,7 @@ gi.require_version("GLib", "2.0")
 from gi.repository import Gio, GLib  # noqa: E402
 
 from pwairplay.errors import CommandFailed, CommandMissing, CommandTimeout  # noqa: E402
-from pwairplay.system.command import BASE_ENV, CommandResult, RaopUnloadGrant, validate_argv  # noqa: E402
+from pwairplay.system.command import BASE_ENV, CommandResult, Grant, validate_argv  # noqa: E402
 from pwairplay.system.ops import Loop, Op  # noqa: E402
 
 
@@ -36,9 +36,9 @@ class GioRunner:
         *,
         timeout: float,
         env: Mapping[str, str] | None = None,
-        grant: RaopUnloadGrant | None = None,
+        grant: Grant | None = None,
     ) -> Op[CommandResult]:
-        # Nur uninstall reicht ein RaopUnloadGrant durch (ADR-0006).
+        # Nur uninstall (RaopUnloadGrant, ADR-0006) und hide_now (OwnNodeDestroyGrant, S2-16) reichen einen Grant durch.
         args = validate_argv(argv) if grant is None else validate_argv(argv, grant=grant)
         op: Op[CommandResult] = Op()
         launcher = Gio.SubprocessLauncher.new(

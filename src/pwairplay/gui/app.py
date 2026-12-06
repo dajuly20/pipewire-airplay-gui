@@ -58,6 +58,8 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
         self._last_menu_refresh = 0
         self._held = False
         self._vis_running = False
+        self._busy_outputs: tuple[str, ...] = ()  # S2-16: Ausgänge mit laufendem Ton (aus hide/show --json)
+        self._applying = False
         self._vis_pending: dict[str, bool] = {}
         self._vis_all = False
 
@@ -151,9 +153,14 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
         if model is None:
             return
         if self.frontend is not None and self.monitor is not None:
-            self.frontend.update(model, build_popup(self.monitor.state, model))
+            self.frontend.update(model, build_popup(self.monitor.state, model, self._busy_outputs))
         if self.window is not None and self.monitor is not None and self.window.get_visible():
-            wm = with_pending(build_window(self.monitor.state), self._vis_pending, all_rows=self._vis_all)
+            state = self.monitor.state
+            wm = with_pending(
+                build_window(state, self._busy_outputs), self._vis_pending, all_rows=self._vis_all
+            )
+            if wm.pending_apply is None:
+                self._busy_outputs = ()  # nichts steht mehr aus
             extra = tuple(Check("warn", t) for t in (self._busy_text, self._error) if t)
             self.window.update(replace(wm, menu=model, hints=extra + wm.hints))
 
@@ -266,7 +273,10 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
             if exc is not None:
                 self._error = _("Anzeigen/Ausblenden fehlgeschlagen: {detail}").format(detail=exc)
             else:
-                self._error = visibility_outcome(o.result()).message
+                outcome = visibility_outcome(o.result())
+                self._busy_outputs = outcome.busy_outputs
+                # Wartet es wegen laufendem Ton, zeigt die orange Leiste das (mit „Jetzt anwenden“), kein Fehler.
+                self._error = None if outcome.busy else outcome.message
             mon.log_event(
                 " ".join(args[:1]) or "hide/show",
                 " ".join(args[1:]) + (f" – {self._error}" if self._error else " – ok"),
@@ -300,13 +310,39 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
 
         mon.open_mixer().add_done(done)
 
+    def apply_now(self) -> None:
+        """S2-16: ausstehendes Aus-/Einblenden sofort anwenden (``airplayctl apply --yes --force``)."""
+        mon = self.monitor
+        if mon is None or self._applying:
+            return
+        self._applying = True
+        if self.window is not None:
+            self.window.set_applying(True)
+
+        def done(o: Any) -> None:
+            self._applying = False
+            if self.window is not None:
+                self.window.set_applying(False)
+            exc = o.exception()
+            ok, err = (False, str(exc)) if exc is not None else o.result()
+            self._error = None if ok else _("Anwenden fehlgeschlagen: {detail}").format(detail=err)
+            if ok:
+                self._busy_outputs = ()
+            self.refresh(full=True)
+
+        mon.apply_force().add_done(done)
+
     def set_target_shown(self, target_id: str, shown: bool) -> None:
+        if shown and self.monitor is not None:
+            self.monitor.mark_shown([target_id])
         self._visibility(["show" if shown else "hide", target_id], target=target_id, shown=shown)
 
     def only_music_assistant(self) -> None:
         self._visibility(["hide", "--direct"])
 
     def show_all_targets(self) -> None:
+        if self.monitor is not None and self.monitor.state.report is not None:
+            self.monitor.mark_shown([str(t.id) for t in self.monitor.state.report.targets if t.hidden])
         self._visibility(["show", "--all"])
 
     def _load_status(self, callback: Any) -> None:

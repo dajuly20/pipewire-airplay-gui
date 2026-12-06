@@ -898,3 +898,69 @@ def test_unload_grant_created_only_in_uninstall() -> None:
         if re.search(r"\bRaopUnloadGrant\s*\(", p.read_text(encoding="utf-8")):
             found.append(rel(p))
     assert found == []
+
+
+# ---------------------------------------------------------------- S2-16: eigene Ausgänge, Pegelmessung
+
+
+def test_own_node_grant_only_that_node() -> None:
+    from pwairplay.system.command import OwnNodeDestroyGrant
+
+    g = OwnNodeDestroyGrant(160, "airplay.onkyo")
+    guard_argv(["pw-cli", "destroy", "160"], grant=g)
+    guard_argv(["pw-cli", "d", "160"], grant=g)
+    for argv in (
+        ["pw-cli", "destroy", "161"],
+        ["pw-cli", "destroy", "0"],
+        ["pw-cli", "destroy", "160", "161"],
+        ["pw-cli", "quit"],
+        ["pactl", "unload-module", "160"],
+        ["env", "pw-cli", "destroy", "160"],
+    ):
+        with pytest.raises(ForbiddenAudioAction):
+            guard_argv(argv, grant=g)
+    with pytest.raises(ForbiddenAudioAction):  # nur für airplay.*-Namen
+        guard_argv(["pw-cli", "destroy", "48"], grant=OwnNodeDestroyGrant(48, "raop_sink.x"))
+
+
+def test_own_node_grant_created_only_in_hide_now() -> None:
+    found = []
+    for p in sorted(PKG.rglob("*.py")):
+        if p in (COMMAND, PKG / "services" / "hide_now.py"):
+            continue
+        if re.search(r"\bOwnNodeDestroyGrant\s*\(", p.read_text(encoding="utf-8")):
+            found.append(rel(p))
+    assert found == []
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["timeout", "-s", "INT", "0.3", "parec", "-d", "airplay.x.monitor", "--raw", "/run/x"],
+        ["parec", "--device=airplay.x.monitor", "--raw"],
+        ["pacat", "-p", "datei.raw"],
+    ],
+)
+def test_level_measurement_allowed(argv: list[str]) -> None:
+    guard_argv(argv)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["parec", "--raw", "x"],  # Standardquelle = Mikrofon
+        ["timeout", "0.3", "parec", "-d", "alsa_input.usb-ReSpeaker", "x"],
+        ["pacat", "-r", "-d", "alsa_input.x"],
+        ["pw-record", "--target", "airplay.x", "x.wav"],
+        ["pw-cat", "--record", "x.wav"],
+    ],
+)
+def test_recording_microphone_forbidden(argv: list[str]) -> None:
+    with pytest.raises(ForbiddenAudioAction):
+        guard_argv(argv)
+
+
+def test_hide_does_not_restart_discover_service() -> None:
+    """Statisch: services/hide_now.py ruft kein systemctl auf (Ausblenden ohne Neustart)."""
+    text = (PKG / "services" / "hide_now.py").read_text(encoding="utf-8")
+    assert '"systemctl"' not in text and "restart" not in text.replace("Neustart", "")

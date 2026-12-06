@@ -116,6 +116,23 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
         self.problems.set_no_show_all(True)
         self.pack_start(self.problems, False, False, 0)
 
+        # S2-16: Aus-/Einblenden wartet → kurze Leiste mit „Jetzt anwenden“
+        self.pending = add(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), "pa-warnbox")
+        self.pending.set_margin_start(12)
+        self.pending.set_margin_end(12)
+        self.pending.set_margin_bottom(8)
+        self.pending_text = _label("")
+        self.pending_text.set_line_wrap(True)
+        self.pending.pack_start(self.pending_text, False, False, 0)
+        self.apply_now = add(Gtk.Button(label=_("Jetzt anwenden (Ton setzt kurz aus)")), "pa-btn")
+        self.apply_now.set_halign(Gtk.Align.START)
+        self.apply_now.connect("clicked", lambda _b: actions.apply_now())
+        self.pending.pack_start(self.apply_now, False, False, 0)
+        self.pending.set_no_show_all(True)
+        self.pending_text.show()
+        self.apply_now.show()
+        self.pack_start(self.pending, False, False, 0)
+
         pick = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         pick.set_margin_start(16)
         pick.set_margin_end(16)
@@ -188,6 +205,8 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
                 self.vol_text.set_text(f"{round(model.volume * 100)} %")
             elif model.volume is None:
                 self.vol_text.set_text("–")
+            self.pending_text.set_text(model.pending_apply or "")
+            self.pending.set_visible(bool(model.pending_apply))
             self.problems.set_text("\n".join(model.problems))
             self.problems.set_visible(bool(model.problems))
             if model.items != self._items:

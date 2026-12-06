@@ -64,16 +64,20 @@ class Sim:
     nodes: list[str] = field(default_factory=list)  # beim Start aus der benutzten Config gelesen
     calls: list[tuple[str, ...]] = field(default_factory=list)
     volumes: dict[int, float] = field(default_factory=dict)
+    #: S2-16: Streams je Ziel-ID: (Programm, stumm, Pegel 0..1). ``streaming=True`` ohne Eintrag = hörbare Musik.
+    streams: dict[str, list[tuple[str, bool, float]]] = field(default_factory=dict)
+    node_ids: dict[str, int] = field(default_factory=dict)
+    destroyed: list[int] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         r = self.ctx.runner
         orig = r.run  # type: ignore[attr-defined]
 
-        def run(argv: Any, *, timeout: float, env: Any = None) -> Any:
+        def run(argv: Any, *, timeout: float, env: Any = None, grant: Any = None) -> Any:
             from pwairplay.system.command import validate_argv
             from pwairplay.system.ops import Op
 
-            key = validate_argv(argv)
+            key = validate_argv(argv) if grant is None else validate_argv(argv, grant=grant)
             self.calls.append(key)
             res = self.handle(key)
             if res is not None:
@@ -119,15 +123,41 @@ class Sim:
                     },
                 }
             )
-            for i, name in enumerate(self.own_nodes()):
-                nid = 901 + i
+            sid = 2000
+            for name in self.own_nodes():
+                nid = self.node_id(name)
                 vol = self.volumes.get(nid, self.volume)
+                for app, muted, _peak in self.streams_for(name):
+                    sid += 1
+                    objs.append(
+                        {
+                            "id": sid,
+                            "type": "PipeWire:Interface:Node",
+                            "info": {
+                                "state": "running",
+                                "props": {
+                                    "node.name": app,
+                                    "media.class": "Stream/Output/Audio",
+                                    "application.name": app,
+                                },
+                                "params": {"Props": [{"channelVolumes": [1.0, 1.0], "mute": muted}]},
+                            },
+                        }
+                    )
+                    objs.append(
+                        {
+                            "id": sid + 5000,
+                            "type": "PipeWire:Interface:Link",
+                            "info": {"output-node-id": sid, "input-node-id": nid, "state": "active"},
+                        }
+                    )
                 objs.append(
                     {
                         "id": nid,
                         "type": "PipeWire:Interface:Node",
+                        "permissions": ["r", "w", "x", "m"],
                         "info": {
-                            "state": "running" if self.streaming else "suspended",
+                            "state": "running" if self.streaming or self.streams_for(name) else "suspended",
                             "props": {
                                 "node.name": name,
                                 "media.class": "Audio/Sink",
@@ -141,9 +171,31 @@ class Sim:
                 )
         return json.dumps(objs)
 
+    def node_id(self, name: str) -> int:
+        return self.node_ids.setdefault(name, 901 + len(self.node_ids))
+
+    def streams_for(self, node_name: str) -> list[tuple[str, bool, float]]:
+        tid = node_name[len("airplay.") :]
+        if tid in self.streams:
+            return self.streams[tid]
+        return [("Musik", False, 0.5)] if self.streaming else []
+
     def handle(self, key: tuple[str, ...]) -> CommandResult | None:
         def ok(out: str = "", rc: int = 0, err: str = "") -> CommandResult:
             return CommandResult(key, rc, out, err)
+
+        if key[:2] == ("pw-cli", "destroy"):
+            nid = int(key[2])
+            self.destroyed.append(nid)
+            self.nodes = [n for n in self.nodes if self.node_ids.get(n) != nid]
+            return ok()
+        if key[0] == "timeout" and "parec" in key:
+            import array
+
+            dev = key[key.index("-d") + 1].removesuffix(".monitor")
+            peak = max((p for _a, m, p in self.streams_for(dev) if not m), default=0.0)
+            Path(key[-1]).write_bytes(array.array("h", [int(peak * 32767), 0] * 100).tobytes())
+            return ok(rc=124)
 
         if key == ("pw-dump",):
             return ok(self.dump())

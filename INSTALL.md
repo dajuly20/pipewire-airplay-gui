@@ -135,13 +135,15 @@ Nach dem nächsten Rechnerstart ist die alte Suche weg, und der neue Suchdienst 
 | `airplayctl check [--json]` | Voraussetzungen, Suchdienst, alte Einrichtung, Firewall prüfen | nein |
 | `airplayctl status [--json]` | Lautsprecher, Adressen, Ausgänge, Programme, Suchdienst anzeigen | nein |
 | `airplayctl install [--yes] [--force]` | einrichten und starten | nur mit `--yes` |
-| `airplayctl apply [--yes] [--force] [--quiet]` | Regeln neu erzeugen, nur den eigenen Suchdienst neu starten | nur mit `--yes` |
+| `airplayctl apply [--yes] [--force] [--quiet] [--json]` | Regeln neu erzeugen, nur den eigenen Suchdienst neu starten | nur mit `--yes` |
 | `airplayctl uninstall [--yes] [--force] [--restore …] [--json]` | Einrichtung entfernen bzw. zurückholen | nur mit `--yes` |
 | `airplayctl hide <id>… \| --direct [--yes] [--no-apply] [--force] [--json]` | Ziele ausblenden (kein Ausgang); `--direct` = nur Ziele über Music Assistant behalten | nur mit `--yes` |
 | `airplayctl show <id>… \| --all [--yes] [--no-apply] [--force] [--json]` | ausgeblendete Ziele wieder einblenden | nur mit `--yes` |
 
 Lautsprecher ausblenden (kein Ausgang, z. B. nur noch die Wege über Music Assistant): `airplayctl hide --direct --yes`,
 rückgängig mit `airplayctl show --all --yes`; gespeichert in `~/.config/pipewire-airplay-gui/settings.yaml`.
+Ausblenden wirkt sofort ohne Neustart des Suchdienstes (nur die betroffenen Ausgänge verschwinden); Einblenden startet
+den Suchdienst neu und wartet, solange irgendwo hörbarer Ton über AirPlay läuft (`--force` startet trotzdem).
 
 Ohne `--yes` ist jeder ändernde Befehl ein Probelauf. `--force` heißt: auch dann, wenn gerade Ton über einen
 betroffenen AirPlay-Ausgang läuft (der bricht dann kurz ab). Ausführlich mit Beispielausgaben: [README.md](README.md).

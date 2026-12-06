@@ -64,3 +64,9 @@ Core, Clients, Nodes oder Protokoll-Module abräumen (Ton weg wie bei einem Neus
 - Neue gesperrte/erlaubte Fälle in `tests/test_no_audio_restart.py`; Ablauf in `tests/test_uninstall.py`.
 - Live-Test mit Julian offen: nach `uninstall --yes` laufen pipewire, pipewire-pulse, WirePlumber mit denselben PIDs,
   Chrome/Claude/Mikro haben Ton, keine `raop_sink.*`/`airplay.*` mehr in `wpctl status`.
+
+## Nachtrag S2-16: eigener Grant für eigene Ausgänge
+`RaopUnloadGrant` bleibt uninstall vorbehalten. Für das Ausblenden ohne Neustart gibt es `OwnNodeDestroyGrant`
+(`system/command.py`): genau **eine** Node-ID, Name muss mit `airplay.` beginnen, nur `pw-cli destroy|d <id>`.
+Erzeugt nur `services/hide_now.py` nach Prüfung (Client = MainPID des eigenen Suchdienstes, Audio/Sink, w+x);
+statischer Test und Grant-Tests in `tests/test_no_audio_restart.py`. Details: ADR-0005, Nachtrag S2-16.

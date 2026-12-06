@@ -1,14 +1,14 @@
 # Installation – PipeWire AirPlay GUI (RAOP)
 
 ```bash
-wget https://github.com/dajuly20/pipewire-airplay-gui/releases/download/v0.1.1/pipewire-airplay-gui_0.1.1_all.deb
-sudo apt install ./pipewire-airplay-gui_0.1.1_all.deb
+wget https://github.com/dajuly20/pipewire-airplay-gui/releases/download/v0.1.2/pipewire-airplay-gui_0.1.2_all.deb
+sudo apt install ./pipewire-airplay-gui_0.1.2_all.deb
 ```
 
 (Bei 0.1.0 danach einmal `airplayctl install --yes`; ab 0.1.1 startet alles von selbst.
 Alle Versionen: [Releases](https://github.com/dajuly20/pipewire-airplay-gui/releases).)
 
-Version 0.1.1 (Alpha) lässt sich auf drei Wegen installieren, dazu kommen später weitere Pakete:
+Version 0.1.2 (Alpha) lässt sich auf drei Wegen installieren, dazu kommen später weitere Pakete:
 
 - **[A] `.deb`** aus den GitHub-Releases (Debian 12, Ubuntu 24.04, Linux Mint 22): `apt` zieht alle Abhängigkeiten.
 - **[B] pipx** aus dem Git-Tag (alle Distributionen): nur für deinen Benutzer, Systempakete vorher selbst installieren.
@@ -36,8 +36,8 @@ Erwartet: `PulseAudio (on PipeWire 1.x.y)`.
 **1. Paket laden und installieren** (aus den [GitHub-Releases](https://github.com/dajuly20/pipewire-airplay-gui/releases)):
 
 ```bash
-wget https://github.com/dajuly20/pipewire-airplay-gui/releases/download/v0.1.1/pipewire-airplay-gui_0.1.1_all.deb
-sudo apt install ./pipewire-airplay-gui_0.1.1_all.deb
+wget https://github.com/dajuly20/pipewire-airplay-gui/releases/download/v0.1.2/pipewire-airplay-gui_0.1.2_all.deb
+sudo apt install ./pipewire-airplay-gui_0.1.2_all.deb
 ```
 
 `apt` installiert die Abhängigkeiten mit (PipeWire-Werkzeuge und RAOP-Module, `pactl`, WirePlumber, Avahi,
@@ -110,7 +110,7 @@ sudo apt install pipx python3-gi python3-yaml gir1.2-glib-2.0 gir1.2-gtk-3.0 gir
 **2. Installieren und einrichten:**
 
 ```bash
-pipx install --system-site-packages git+https://github.com/dajuly20/pipewire-airplay-gui@v0.1.1
+pipx install --system-site-packages git+https://github.com/dajuly20/pipewire-airplay-gui@v0.1.2
 airplayctl install --yes
 ```
 

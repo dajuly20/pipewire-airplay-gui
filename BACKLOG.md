@@ -18,6 +18,19 @@ Status: `offen` · `läuft` · `Review` · `fertig` · `blockiert`
 
 **Bis P-1–P-3 erledigt sind: keine Live-Schritte, die PipeWire neu starten.**
 
+## Sprint 3 – „Ton bricht nie weg“ (angelegt 06.12.2026 nach Julians Fehlermeldung 10:10)
+Anlass: Um 10:03 hat das eigene Tray den Suchdienst neu gestartet, weil ein neues Gerät auftauchte (Onkyo beim Einschalten,
+neuer Name `…-2`). R-10 (`ensure --refresh`, tray.py) hat daraufhin discover.conf neu geschrieben und den Dienst neu gestartet.
+Alle airplay.*-Ausgänge verschwanden kurz, Chrome fiel auf Bluetooth zurück und kam nicht wieder. Das verstößt gegen die MUSS-Regel oben.
+Keine PipeWire-Neustarts (ADR-0005), Live-Tests nur mit Julian.
+
+| # | Aufgabe | Rolle | Status |
+|---|---|---|---|
+| S3-1 | **P0 (MUSS-Regel), Vorschlag Hotfix 0.1.3:** Suchdienst nie beiläufig neu starten. `ensure --refresh` (R-10) und jedes apply starten nicht neu, solange ein Stream auf einem airplay.*-Ausgang läuft oder der Standard-Ausgang airplay.* ist; dann aufschieben, Hinweis im Tray. Muss doch neu gestartet werden: vorher Standard-Ausgang und Sink-Inputs auf airplay.* merken, nach Wiederkehr der Ausgänge zurückholen (set-default-sink / move-sink-input, mit Nachkontrolle). Tests dazu | backend-entwickler (GUI-Sitzung) | offen, wartet auf Julians OK für 0.1.3 |
+| S3-2 | **P1:** Ehrlicher Status in Tray und Fenster: welche App spielt auf welchen Ausgang, Zustand des Ausgangs (RUNNING/IDLE/SUSPENDED, wenn möglich RTSP/Datenrate). Spielt die App woanders hin als angezeigt: Warnung mit „hierher holen“ | gui-entwickler + backend-entwickler | offen |
+| S3-3 | **P1:** Taste „Stopp“ für den Stream (auf lokal verschieben bzw. Ausgang trennen), getrennt von Pause/Play der Musik (MPRIS) | gui-entwickler | offen |
+| S3-4 | **P2:** ADR: Wer führt, System-Klangeinstellungen oder Tray? Vorschlag: PipeWire-Standard ist die Quelle der Wahrheit, das Tray setzt ihn nur bei Auswahl und spiegelt ihn sonst (Julian: beide kommen sich in die Quere) | architekt | offen |
+
 ## Sprint R – „Release 0.1“ (gestartet 06.12.2026, Julian: „Ja, so starten“)
 Ziel (Julian): „eine Version 0.1 veröffentlichen, dass man die installieren kann, und die Wege in Marketplace/Snap testen“. Tempo: Testrunde, Paketbau und Store-Recherche laufen parallel.
 Öffentliche Schritte (Push, Tag, GitHub-Release, PPA, Stores) nur nach Julians OK im jeweiligen Schritt; Konten/Passwörter macht Julian.

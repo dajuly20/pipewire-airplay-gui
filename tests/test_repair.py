@@ -84,7 +84,7 @@ class FakeView:
         return self.log[-1]
 
 
-def setup(tmp: Path) -> tuple[Any, TrayMonitor, FakeView, RepairFlow, list[Outcome]]:
+def _setup(tmp: Path) -> tuple[Any, TrayMonitor, FakeView, RepairFlow, list[Outcome]]:
     ctx = tray_ctx(tmp)
     mon = TrayMonitor(ctx, airplayctl=CTL)
     view = FakeView()
@@ -100,7 +100,7 @@ def _ctl_calls(r: Any) -> list[tuple[str, ...]]:
 
 
 def test_nothing_to_do_says_all_good(tmp_path: Path) -> None:
-    ctx, mon, view, flow, done = setup(tmp_path)
+    ctx, mon, view, flow, done = _setup(tmp_path)
     r: Any = ctx.runner
     ok_mic = {**MIC_DEAD, "before_peak": 0.4, "action": "none"}
     r.add(PLAN, plan_json([ok_mic], []))
@@ -114,7 +114,7 @@ def test_nothing_to_do_says_all_good(tmp_path: Path) -> None:
 
 
 def test_dead_mic_not_fixable_is_not_all_good(tmp_path: Path) -> None:
-    ctx, mon, view, flow, done = setup(tmp_path)
+    ctx, mon, view, flow, done = _setup(tmp_path)
     r: Any = ctx.runner
     skipped = {**MIC_DEAD, "action": "skipped", "error": "Karte oder Profil unbekannt – nichts umgeschaltet"}
     r.add(PLAN, plan_json([skipped], []))
@@ -127,7 +127,7 @@ def test_dead_mic_not_fixable_is_not_all_good(tmp_path: Path) -> None:
 
 
 def test_plan_dialog_text_then_repair_on_click(tmp_path: Path) -> None:
-    ctx, mon, view, flow, done = setup(tmp_path)
+    ctx, mon, view, flow, done = _setup(tmp_path)
     r: Any = ctx.runner
     r.add(PLAN, plan_json([MIC_DEAD], [CHROME]))
     flow.start_repair()
@@ -154,7 +154,7 @@ def test_plan_dialog_text_then_repair_on_click(tmp_path: Path) -> None:
 
 
 def test_cancel_runs_nothing(tmp_path: Path) -> None:
-    ctx, mon, view, flow, done = setup(tmp_path)
+    ctx, mon, view, flow, done = _setup(tmp_path)
     r: Any = ctx.runner
     r.add(PLAN, plan_json([MIC_DEAD], []))
     flow.start_repair()
@@ -164,7 +164,7 @@ def test_cancel_runs_nothing(tmp_path: Path) -> None:
 
 
 def test_repair_result_errors(tmp_path: Path) -> None:
-    ctx, mon, view, flow, done = setup(tmp_path)
+    ctx, mon, view, flow, done = _setup(tmp_path)
     r: Any = ctx.runner
     r.add(PLAN, plan_json([MIC_DEAD], [CHROME]))
     flow.start_repair()
@@ -191,7 +191,7 @@ def test_repair_result_errors(tmp_path: Path) -> None:
 def test_plan_error_and_runner_error(tmp_path: Path) -> None:
     from pwairplay.errors import CommandTimeout
 
-    ctx, mon, view, flow, done = setup(tmp_path)
+    ctx, mon, view, flow, done = _setup(tmp_path)
     r: Any = ctx.runner
     r.add(PLAN, "", returncode=1, stderr="Traceback\nFehler: pactl fehlt\n")
     flow.start_repair()
@@ -205,7 +205,7 @@ def test_plan_error_and_runner_error(tmp_path: Path) -> None:
 
 
 def test_old_backend_says_not_yet(tmp_path: Path) -> None:
-    ctx, mon, view, flow, done = setup(tmp_path)
+    ctx, mon, view, flow, done = _setup(tmp_path)
     r: Any = ctx.runner
     err = "airplayctl: error: argument BEFEHL: invalid choice: 'repair'\n"
     r.add(PLAN, "", returncode=2, stderr=err)
@@ -229,7 +229,7 @@ def test_without_airplayctl(tmp_path: Path) -> None:
 
 
 def test_second_start_while_running_is_ignored(tmp_path: Path) -> None:
-    ctx, mon, view, flow, done = setup(tmp_path)
+    ctx, mon, view, flow, done = _setup(tmp_path)
     r: Any = ctx.runner
     r.add(PLAN, plan_json([MIC_DEAD], []))
     assert flow.start_repair()
@@ -240,7 +240,7 @@ def test_second_start_while_running_is_ignored(tmp_path: Path) -> None:
 
 
 def test_restart_only_after_confirmation(tmp_path: Path) -> None:
-    ctx, mon, view, flow, done = setup(tmp_path)
+    ctx, mon, view, flow, done = _setup(tmp_path)
     r: Any = ctx.runner
     assert flow.start_restart()
     kind, text = view.last

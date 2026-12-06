@@ -13,6 +13,13 @@ Reihenfolge mit ``yes=True``:
 5. ``apply`` (Config schreiben, Dienst starten, prüfen, Startlautstärke).
 6. Tray-Autostart ``~/.config/autostart/io.github.dajuly20.PipewireAirplayGui.desktop`` schreiben (nur wenn
    anders; fremde Datei gleichen Namens bleibt). ``uninstall`` entfernt sie wieder (Grund ``own_autostart``).
+**Systempaket (R-10, 0.1.1):** Liegt die Unit unter ``/usr/lib/systemd/user/`` (bzw. ``/etc/systemd/user/``),
+schreibt ``install`` **keine** eigene Unit: eine eigene ältere aus 0.1.0 unter ``~/.config/systemd/user/`` wird
+gesichert, abgeschaltet und entfernt (sonst überdeckte sie die Paket-Unit), eine Maskierung aus ``uninstall`` wird
+aufgehoben (``systemctl --user unmask``, nur die eigene Unit), dann nur einschalten (falls nicht schon global) und
+``apply``. Eine Autostart-Sperre, die ``uninstall`` angelegt hat (``X-PipewireAirplayGui-Uninstalled``), wird
+ersetzt.
+
 7. Gibt es eine grafische Sitzung (``DISPLAY``/``WAYLAND_DISPLAY``) und läuft der Tray noch nicht, wird er sofort
    losgelöst gestartet: ``systemd-run --user`` als eigene, flüchtige Unit (``pipewire-airplay-gui-tray``), damit
    der Tray weder an diesem Prozess noch an dessen Ausgabe hängt. Klappt das nicht → nur Hinweis.
@@ -28,10 +35,12 @@ import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from importlib import resources
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pwairplay.errors import PwairplayError
 from pwairplay.i18n import _
+from pwairplay.services import discover as _disc
 from pwairplay.services import uninstall as un
 from pwairplay.services.apply import ApplyResult, apply, pipewire_binary, unit_info
 from pwairplay.services.check import CheckReport, run_check
@@ -65,6 +74,8 @@ SESSION_ENV = (
     "LC_MESSAGES",
 )
 _DESKTOP_SPECIAL = set(' \t\n"`$\\')
+#: Kennzeichen der Autostart-Sperre, die ``uninstall`` bei installiertem Paket schreibt (install ersetzt sie).
+UNINSTALL_MARKER = un.UNINSTALL_MARKER
 
 
 def desktop_exec(path: str) -> str:
@@ -90,11 +101,22 @@ def autostart_disabled(data: bytes) -> bool:
     return bool(_DISABLED_RE.search(data.decode("utf-8", "replace")))
 
 
+def uninstall_marked(data: bytes) -> bool:
+    """Autostart-Sperre aus ``uninstall`` (Paket installiert)? Die ersetzt ``install`` wieder."""
+    return UNINSTALL_MARKER.encode() in data
+
+
 def render_autostart(exec_path: str) -> str:
+    """Starter aus der Vorlage. ``@EXEC@`` gequotet nach Desktop-Entry-Spezifikation, ``@TRYEXEC@`` roh
+    (``TryExec`` ist ein Pfad bzw. Programmname, kein Befehl, und wird nicht gequotet)."""
     template = (resources.files("pwairplay") / "data" / AUTOSTART_TEMPLATE).read_text(encoding="utf-8")
     icon = resources.files("pwairplay") / "data" / "icons" / "pipewire-airplay-gui-idle.svg"
     icon_value = str(icon) if icon.is_file() else "audio-speakers"  # rote Note, Rückfall Theme-Symbol
-    return template.replace("@EXEC@", desktop_exec(exec_path)).replace("@ICON@", icon_value)
+    return (
+        template.replace("@TRYEXEC@", exec_path)
+        .replace("@EXEC@", desktop_exec(exec_path))
+        .replace("@ICON@", icon_value)
+    )
 
 
 def graphical_session(env: Mapping[str, str]) -> bool:
@@ -135,6 +157,11 @@ class InstallResult:
     autostart_text: str = ""
     autostart_changed: bool = False
     tray_started: bool = False
+    #: R-10: Unit aus dem Systempaket (dann keine eigene unter ~/.config) bzw. leer
+    package_unit: str = ""
+    #: eigene alte Unit unter ~/.config wird entfernt (Paket-Unit übernimmt) / Maskierung aufgehoben
+    remove_user_unit: bool = False
+    unmask: bool = False
     steps: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     hints: list[str] = field(default_factory=list)
@@ -160,9 +187,9 @@ def install(
     force: bool = False,
     on_step: Callable[[str], None] | None = None,
     on_backup: Callable[[object], None] | None = None,
+    fs_root: Path | None = None,
 ) -> InstallResult:
     """Siehe Moduldoku. Ohne ``yes``: Probelauf (zeigt Prüfung, Altlast, Unit und die erzeugten Regeln)."""
-    from pathlib import Path
 
     def step(text: str) -> None:
         res.steps.append(text)
@@ -173,11 +200,16 @@ def install(
     legacy = legacy_only(un.plan_uninstall(ctx, force=force, live_modules=False))
     legacy.force = force
     unit_path = ctx.paths.config_dir.parent / "systemd" / "user" / DISCOVER_UNIT
-    unit_text = render_unit(
-        pipewire_bin=pipewire_binary(dict(ctx.env)), discover_conf=ctx.paths.discover_conf
-    )
+    pkg = _disc.package_unit(fs_root or Path("/"))
+    masked = unit_path.is_symlink() and os.path.realpath(unit_path) == os.devnull
+    if pkg is not None:
+        unit_text = pkg.read_text(encoding="utf-8", errors="replace")
+    else:
+        unit_text = render_unit(
+            pipewire_bin=pipewire_binary(dict(ctx.env)), discover_conf=ctx.paths.discover_conf
+        )
     try:
-        current = unit_path.read_bytes()
+        current = None if masked else unit_path.read_bytes()
     except FileNotFoundError:
         current = None
     info = unit_info(ctx)
@@ -195,15 +227,25 @@ def install(
         legacy_plan=legacy,
         unit_path=str(unit_path),
         unit_text=unit_text,
-        unit_changed=current != unit_text.encode("utf-8"),
+        unit_changed=pkg is None and current != unit_text.encode("utf-8"),
         unit_enabled_before=info.unit_file_state or "unknown",
         autostart_path=str(autostart_path),
         autostart_text=autostart_text,
         autostart_changed=autostart_current != autostart_text.encode("utf-8"),
     )
-    autostart_foreign = autostart_current is not None and not un.owns_file("own_autostart", autostart_current)
+    if pkg is not None:
+        res.package_unit = str(pkg)
+        res.remove_user_unit = current is not None and un.owns_unit(DISCOVER_UNIT, current)
+    res.unmask = masked
+    marked = autostart_current is not None and uninstall_marked(autostart_current)
+    autostart_foreign = (
+        autostart_current is not None and not marked and not un.owns_file("own_autostart", autostart_current)
+    )
     autostart_off = (
-        autostart_current is not None and not autostart_foreign and autostart_disabled(autostart_current)
+        autostart_current is not None
+        and not marked
+        and not autostart_foreign
+        and autostart_disabled(autostart_current)
     )
     if autostart_off:
         res.autostart_changed = False
@@ -248,8 +290,21 @@ def install(
             res.errors.append(_("Alte Einrichtung konnte nicht entfernt werden, Abbruch."))
             return res
 
-    # 3. Unit schreiben.
+    # 3. Unit schreiben (ohne Paket-Unit) bzw. eigene alte entfernen / Maskierung aufheben (mit Paket-Unit).
     try:
+        if res.unmask:
+            step(_("systemctl --user unmask {unit}").format(unit=DISCOVER_UNIT))
+            _ok(ctx, ["unmask", DISCOVER_UNIT])
+        if res.remove_user_unit and current is not None:
+            step(
+                _("Eigene Unit {path} entfernen (Paket-Unit {pkg} übernimmt)").format(path=unit_path, pkg=pkg)
+            )
+            bak = ctx.paths.state_dir / "backup" / f"unit-{ctx.clock().strftime('%Y%m%d-%H%M%S')}.service"
+            atomic_write_bytes(bak, current, mode=0o600)
+            res.hints.append(_("Vorige eigene Unit gesichert: {path}").format(path=bak))
+            # Nur die Links dieser Benutzer-Unit; der laufende Prozess läuft weiter (gleicher Unit-Name).
+            _ok(ctx, ["disable", DISCOVER_UNIT])
+            os.unlink(unit_path)
         if res.unit_changed:
             step(_("Unit schreiben: {path}").format(path=unit_path))
             atomic_write_bytes(Path(unit_path), unit_text.encode("utf-8"), mode=0o644)

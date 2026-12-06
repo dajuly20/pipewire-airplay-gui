@@ -38,6 +38,8 @@ from pwairplay.monitor.window import Check, build_popup, build_window, with_pend
 REFRESH_S = 5
 AFTER_ACTION_MS = 500
 MENU_REFRESH_MIN_US = 1_500_000
+#: R-10: „Einrichtung fertig“ so lange zeigen, dann ausblenden
+SETUP_NOTE_S = 20
 
 
 def _log(text: str) -> None:
@@ -137,8 +139,53 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
             if exc is not None:
                 _log(f"Einlesen fehlgeschlagen: {exc}")
             self._render()
+            self._maybe_setup()
 
         op.add_done(done)
+
+    # ---------------------------------------------------------------- Einrichtung beim Start (R-10)
+    def _maybe_setup(self) -> None:
+        """Nichts eingerichtet (Paket frisch installiert, Tray per /etc/xdg/autostart oder Startmenü)? Dann die
+        Einrichtung einmal pro Start selbst anstoßen – ohne Rückfrage, weil PipeWire nie neu startet."""
+        mon = self.monitor
+        if mon is None:
+            return
+        op = mon.auto_setup()
+        if op is not None:
+            self._watch_setup(op)
+            return
+        named = mon.auto_name_new()  # neues Gerät über die Auffangregel → eigener Ausgang airplay.<id>
+        if named is not None:
+            named.add_done(lambda _o: self.refresh(full=True))
+
+    def retry_setup(self) -> None:
+        """Knopf „Erneut versuchen“ nach fehlgeschlagener Einrichtung (nur auf Klick, kein Schleifen-Retry)."""
+        mon = self.monitor
+        if mon is None or (mon.state.setup is not None and mon.state.setup.running):
+            return
+        self._watch_setup(mon.run_setup())
+
+    def _watch_setup(self, op: Any) -> None:
+        self._render()
+
+        def done(o: Any) -> None:
+            exc = o.exception()
+            status = None if exc is not None else o.result()
+            if exc is not None:
+                _log(f"Einrichtung: {exc}")
+            elif status is not None and status.failed:
+                _log(status.text)
+            if status is not None and not status.failed:
+                GLib.timeout_add_seconds(SETUP_NOTE_S, self._clear_setup_note)
+            self.refresh(full=True)
+
+        op.add_done(done)
+
+    def _clear_setup_note(self) -> bool:
+        if self.monitor is not None:
+            self.monitor.clear_setup_note()
+            self._render()
+        return GLib.SOURCE_REMOVE  # type: ignore[no-any-return]
 
     def _model(self) -> MenuModel | None:
         if self.monitor is None:

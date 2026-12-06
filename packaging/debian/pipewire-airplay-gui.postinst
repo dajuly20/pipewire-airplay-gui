@@ -1,0 +1,39 @@
+#!/bin/sh
+# R-10 (0.1.1): Nach "apt install" soll der AirPlay-Suchdienst ohne Ab-/Anmelden laufen.
+# Das globale Einschalten (bei jeder Anmeldung) machen die Snippets von dh_installsystemduser (Platzhalter unten).
+# Hier zusätzlich: für Benutzer mit laufender systemd-Benutzerinstanz genau diese eine Unit *starten*
+# (systemctl --user -M <user>@ start --no-block). Nur start der eigenen Unit; den Audio-Stapel nie (ADR-0005).
+# Läuft sie schon (Upgrade), passiert nichts. Fehler werden ignoriert: nie apt deswegen abbrechen.
+set -e
+
+UNIT=pipewire-airplay-gui-discover.service
+
+start_in_sessions() {
+	# Nicht bei DPKG_ROOT-/Chroot-Installationen in Sitzungen des Wirts eingreifen.
+	[ -z "${DPKG_ROOT:-}" ] || return 0
+	[ -d /run/systemd/system ] || return 0
+	command -v systemctl >/dev/null 2>&1 || return 0
+	command -v loginctl >/dev/null 2>&1 || return 0
+	for uid in $(loginctl list-users --no-legend 2>/dev/null | awk '{print $1}'); do
+		case "$uid" in '' | *[!0-9]*) continue ;; esac
+		[ "$uid" -ge 1000 ] || continue
+		[ -S "/run/user/$uid/systemd/private" ] || continue
+		user=$(getent passwd "$uid" | cut -d: -f1)
+		[ -n "$user" ] || continue
+		# Nur wenn PipeWire in dieser Sitzung schon läuft: sonst würde BindsTo=pipewire.service den
+		# Audio-Stapel ungefragt mitstarten (Review 0.1.1). Dann kommt der Dienst bei der nächsten Anmeldung.
+		timeout 10 systemctl --user -M "$user@" is-active --quiet pipewire.service >/dev/null 2>&1 || continue
+		# Geänderte Unit-Datei (Upgrade) dem Benutzermanager bekannt machen (lädt nur Definitionen neu).
+		timeout 10 systemctl --user -M "$user@" daemon-reload >/dev/null 2>&1 || true
+		# maskiert (airplayctl uninstall) → systemctl verweigert den Start selbst; das ist gewollt.
+		timeout 15 systemctl --user -M "$user@" start --no-block "$UNIT" >/dev/null 2>&1 || true
+	done
+}
+
+#DEBHELPER#
+
+if [ "$1" = "configure" ]; then
+	start_in_sessions || true
+fi
+
+exit 0

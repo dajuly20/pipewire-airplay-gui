@@ -32,6 +32,13 @@ Zusätzlich (Julian 05.12., ADR-0006) entfernt ``uninstall`` **alle** AirPlay-Au
 
 ``--restore`` stellt nur Dateien wieder her; Module kommen mit dem nächsten Start bzw. ``airplayctl install``.
 
+**Systempaket installiert** (R-10: Unit unter ``/usr/lib/systemd/user/`` bzw. ``/etc/xdg/autostart/…desktop``):
+``uninstall`` kann (ohne sudo) nur diesen Benutzer abmelden: die eigene Unit benutzerbezogen stoppen und
+**maskieren** (``systemctl --user mask pipewire-airplay-gui-discover.service`` – sonst startete sie über das
+globale Einschalten bei der nächsten Anmeldung wieder) und den Tray-Autostart mit einer eigenen Datei gleichen
+Namens in ``~/.config/autostart/`` abschalten (``Hidden=true``, Kennzeichen ``X-PipewireAirplayGui-Uninstalled``).
+Hinweis: ganz entfernen mit ``sudo apt remove pipewire-airplay-gui``. ``airplayctl install --yes`` hebt beides auf.
+
 Nie (ADR-0005): pipewire, pipewire-pulse oder wireplumber stoppen, neu starten oder abschalten (``guard_argv``
 sperrt es zusätzlich), WirePlumber-Dateien schreiben, Prozesse beenden, sudo, als root laufen, Dateien außerhalb
 der Liste unten, Symlink-Ziele (nur der Link wird entfernt).
@@ -47,7 +54,9 @@ JSON (``airplayctl uninstall --json``, ``schema_version`` 2, Felder stabil; 2 = 
 
   - ``kind``: ``remove_file`` | ``remove_unit`` | ``keep`` | ``stale_state`` | ``legacy_pending`` |
     ``restore_file`` | ``enable_unit`` | ``start_unit`` | ``daemon_reload`` | ``stop_tray`` | ``set_default`` |
-    ``unload_module`` (``entries``: Name, ID/Index, Herkunft) | ``remove_output`` (RAOP-Node des Haupt-PipeWire)
+    ``unload_module`` (``entries``: Name, ID/Index, Herkunft) | ``remove_output`` (RAOP-Node des Haupt-PipeWire) |
+    ``mask_unit`` (Paket-Unit für diesen Benutzer stoppen + maskieren) | ``block_autostart`` (Tray-Autostart
+    des Pakets für diesen Benutzer abschalten)
   - ``category``: ``legacy`` (setup-airplay.sh/Handarbeit) | ``own`` (pipewire-airplay-gui) | ``wireplumber`` |
     ``system`` | ``live`` (laufende Module, Nutzer-Configs, die sie laden)
   - ``reason``: stabiler Code, siehe :data:`REASON_TEXTS`
@@ -104,6 +113,20 @@ LEGACY_UNIT = "raop-music-assistant.service"
 #: ADR-0002 nennt den Namen ``pipewire-airplay-gui-discover.service``, Konzept 8 ``airplay-discover.service``.
 OWN_UNITS = ("pipewire-airplay-gui-discover.service", "airplay-discover.service")
 DISABLED_SUFFIX = ".disabled-by-pipewire-airplay-gui"
+DISCOVER_UNIT = "pipewire-airplay-gui-discover.service"
+#: Kennzeichen der Autostart-Sperre bei installiertem Paket (``install`` ersetzt sie wieder).
+UNINSTALL_MARKER = "X-PipewireAirplayGui-Uninstalled=true"
+AUTOSTART_BLOCK = (
+    "[Desktop Entry]\n"
+    "# Von airplayctl uninstall angelegt: schaltet den Tray-Autostart aus /etc/xdg/autostart/ für diesen Benutzer\n"
+    "# ab. Wieder einschalten: airplayctl install --yes (oder diese Datei löschen).\n"
+    "Type=Application\n"
+    "Name=PipeWire AirPlay\n"
+    "Exec=pipewire-airplay-gui\n"
+    "Hidden=true\n"
+    "X-GNOME-Autostart-enabled=false\n"
+    f"{UNINSTALL_MARKER}\n"
+)
 SYSTEMCTL_TIMEOUT_S = 20.0
 LOGINCTL_TIMEOUT_S = 5.0
 PW_DUMP_TIMEOUT_S = 10.0
@@ -119,6 +142,8 @@ REASON_TEXTS: Mapping[str, str] = {
     "own_unit": N_("eigener Suchdienst"),
     "own_unit_link": N_("Einschalt-Link des eigenen Suchdienstes"),
     "own_autostart": N_("Autostart des Tray-Programms"),
+    "package_unit": N_("Suchdienst aus dem Systempaket, nur für diesen Benutzer"),
+    "package_autostart": N_("Tray-Autostart aus dem Systempaket, nur für diesen Benutzer"),
     "own_discover_conf": N_("erzeugte Discover-Config"),
     "own_discover_prev": N_("vorige Discover-Config"),
     "own_rules": N_("Eingabe der Regel-Erzeugung"),
@@ -431,7 +456,7 @@ class Action:
     @property
     def busy(self) -> bool:
         """Läuft Ton über diesen Dienst (bzw. ist es bei laufendem Dienst nicht prüfbar)?"""
-        if self.kind not in ("remove_unit", "unload_module", "remove_output"):
+        if self.kind not in ("remove_unit", "unload_module", "remove_output", "mask_unit"):
             return False
         if self.kind in ("unload_module", "remove_output") and self.status == "not_possible":
             return False  # bleibt geladen, der Ton läuft weiter
@@ -469,6 +494,8 @@ class Plan:
     linger: str | None = None
     #: Aktion, die gerade läuft (für den Teilbericht bei Strg+C)
     current: Action | None = None
+    #: R-10: Systempaket installiert (Paket-Unit bzw. /etc/xdg/autostart) → Hinweis „sudo apt remove …“
+    package: bool = False
 
     @property
     def ok(self) -> bool:
@@ -614,14 +641,48 @@ def plan_uninstall(
         )
     if any(a.kind == "remove_unit" for a in plan.actions):
         plan.actions.append(Action("daemon_reload", "system", "units_changed"))
+    from pwairplay.services import discover as _disc
+
+    pkg_unit = _disc.package_unit(fs_root)
+    sys_autostart = _disc.package_autostart(fs_root) is not None
+    plan.package = pkg_unit is not None or sys_autostart
+    autostart_user = lay.config_home / "autostart" / f"{APP_ID}.desktop"
+    autostart_blocked = False
     for path, category, reason in lay.files():
         if not _exists(path):
             continue
         data = _read(path)
+        if reason == "own_autostart" and data is not None and UNINSTALL_MARKER.encode() in data:
+            autostart_blocked = True
+            if sys_autostart:
+                continue  # Sperre aus einem früheren uninstall: bleibt
         if data is None or not owns_file(reason, data):
             plan.actions.append(Action("keep", category, "foreign_content", path=path))
             continue
         plan.actions.append(Action("remove_file", category, reason, path=path))
+    if live_modules and pkg_unit is not None:
+        before = unit_state(ctx, DISCOVER_UNIT)
+        if before.get("enabled") == "unknown":
+            plan.errors.append(
+                _("Zustand von {unit} nicht ermittelbar (systemctl --user), es wird nichts geändert.").format(
+                    unit=DISCOVER_UNIT
+                )
+            )
+        if before.get("enabled") not in ("masked", "masked-runtime"):
+            plan.actions.append(
+                Action(
+                    "mask_unit",
+                    "own",
+                    "package_unit",
+                    path=pkg_unit,
+                    unit=DISCOVER_UNIT,
+                    before=before,
+                    streaming=None if graph is None else streaming_outputs(graph, ctx.proc, DISCOVER_UNIT),
+                )
+            )
+    foreign_autostart = any(a.kind == "keep" and a.path == autostart_user for a in plan.actions)
+    if live_modules and sys_autostart and not autostart_blocked and not foreign_autostart:
+        plan.actions.append(Action("block_autostart", "own", "package_autostart", path=autostart_user))
     for path, reason, finder in lay.wp_files():
         data = _read(path)
         if data is None:
@@ -1053,7 +1114,7 @@ def _announce(plan: Plan, backup: Backup, on_backup: BackupCallback | None) -> N
 
 def _busy_check(ctx: SystemContext, plan: Plan) -> None:
     """Unmittelbar vor dem ersten Eingriff erneut prüfen, ob Ton über einen zu stoppenden Dienst läuft."""
-    units = [a for a in plan.actions if a.kind == "remove_unit" and a.unit is not None]
+    units = [a for a in plan.actions if a.kind in ("remove_unit", "mask_unit") and a.unit is not None]
     unloads = [a for a in plan.actions if a.kind == "unload_module"]
     if not units and not unloads and not any(a.kind == "remove_output" for a in plan.actions):
         return
@@ -1260,6 +1321,17 @@ def _execute_uninstall(ctx: SystemContext, plan: Plan, on_backup: BackupCallback
                 remove_entry(link)
             remove_entry(a.path)
             a.status = "done"
+        # Paket-Unit: nur für diesen Benutzer stoppen und maskieren (genau diese eine Unit; guard_argv prüft).
+        for a in plan.actions:
+            if a.kind != "mask_unit" or a.unit is None:
+                continue
+            plan.current = a
+            before = a.before or {}
+            res = _systemctl(ctx, "stop", a.unit)
+            if before.get("active") in _ACTIVE_STATES:
+                _check(res, f"systemctl --user stop {a.unit}")
+            _check(_systemctl(ctx, "mask", a.unit), f"systemctl --user mask {a.unit}")
+            a.status = "done"
         for a in plan.actions:
             if a.kind == "unload_module" and a.status == "planned":
                 plan.current = a
@@ -1280,6 +1352,11 @@ def _execute_uninstall(ctx: SystemContext, plan: Plan, on_backup: BackupCallback
             if a.kind == "remove_file" and a.path is not None:
                 plan.current = a
                 remove_entry(a.path)
+                a.status = "done"
+        for a in plan.actions:
+            if a.kind == "block_autostart" and a.path is not None:
+                plan.current = a
+                atomic_write_bytes(a.path, AUTOSTART_BLOCK.encode("utf-8"), mode=0o644)
                 a.status = "done"
         plan.current = None
     except (PwairplayError, OSError) as exc:
@@ -1558,6 +1635,15 @@ def hints(plan: Plan) -> list[str]:
         )
     if plan.legacy_pending:
         out.append(legacy_pending_text(plan.linger))
+    if plan.package and plan.command == "uninstall":
+        out.append(
+            _(
+                "Das Systempaket ist installiert: ganz entfernen (für alle Benutzer) mit "
+                "sudo apt remove pipewire-airplay-gui (Arch: sudo pacman -R, Fedora: sudo dnf remove). "
+                "uninstall schaltet nur für diesen Benutzer ab (Suchdienst maskiert, Tray-Autostart aus); "
+                "wieder einschalten: airplayctl install --yes"
+            )
+        )
     blocked = [a for a in plan.actions if a.kind == "unload_module" and a.status == "not_possible"]
     outputs = [a for a in plan.actions if a.kind == "remove_output"]
     outputs_ok = [a for a in outputs if a.status != "not_possible"]
@@ -1675,6 +1761,24 @@ def _action_line(a: Action) -> list[str]:
             lines.append("      " + _("spielt gerade: {list}").format(list=", ".join(a.streaming)))
     elif a.kind == "remove_file":
         lines = [_("[{st}] entfernen: {path}  ({why})").format(st=st, path=path, why=_reason(a.reason))]
+    elif a.kind == "mask_unit":
+        b = a.before or {}
+        lines = [
+            _("[{st}] Dienst {unit} stoppen und maskieren ({why}; vorher {en}, {act})").format(
+                st=st, unit=a.unit, why=_reason(a.reason), en=b.get("enabled", "?"), act=b.get("active", "?")
+            ),
+            f"      {path}",
+        ]
+        if a.streaming is None and a.busy:
+            lines.append("      " + _("Wiedergabe nicht prüfbar (pw-dump fehlt)"))
+        elif a.streaming:
+            lines.append("      " + _("spielt gerade: {list}").format(list=", ".join(a.streaming)))
+    elif a.kind == "block_autostart":
+        lines = [
+            _("[{st}] Tray-Autostart abschalten: {path}  ({why})").format(
+                st=st, path=path, why=_reason(a.reason)
+            )
+        ]
     elif a.kind == "keep":
         what = path or a.unit or ""
         lines = [_("[bleibt] {path}  ({why})").format(path=what, why=_reason(a.reason))]

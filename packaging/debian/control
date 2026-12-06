@@ -40,7 +40,8 @@ Description: AirPlay speakers (RAOP) as PipeWire outputs, with tray and CLI
  .
  The package contains the command line tool airplayctl (check, install,
  apply, status, hide/show, uninstall) and the tray program
- pipewire-airplay-gui. After installing, every user runs
- "airplayctl install --yes" once to set up the discovery service.
+ pipewire-airplay-gui. The discovery service is a systemd user unit that is
+ enabled for all users and sets itself up on first start; nobody has to run
+ "airplayctl install" after installing the package.
  .
  Only AirPlay 1 (RAOP) is supported, not AirPlay 2.

@@ -7,7 +7,7 @@ Documentation=https://github.com/dajuly20/pipewire-airplay-gui
 After=pipewire.service pipewire-session-manager.service
 BindsTo=pipewire.service
 ConditionPathExists=@DISCOVER_CONF@
-StartLimitIntervalSec=120
+StartLimitIntervalSec=600
 StartLimitBurst=5
 
 [Service]

@@ -75,7 +75,7 @@ def test_window_repaired_address_hidden_locked_and_readers(tmp_path: Path) -> No
 
 def test_window_service_states_and_general_hints() -> None:
     assert build_window(T.TrayState()).service.startswith("Suchdienst nicht eingerichtet")
-    down = build_window(T.TrayState(service_loaded=True, service_running=False))
+    down = build_window(T.TrayState(service_configured=True, service_running=False))
     assert down.service_level == "warn" and "läuft nicht" in down.service
     pw = build_window(T.TrayState(pipewire_error="weg"))
     assert pw.service_level == "bad" and pw.rows == ()
@@ -403,7 +403,7 @@ def test_popup_pause_and_warn_states(tmp_path: Path) -> None:
     paused = replace(st, streams=streams, players=(MprisPlayer(bus, 60246, "chrome", "Paused", "Lied"),))
     pm = build_popup(paused)
     assert pm.np_kind == "pause" and pm.np_label == "Pause · verbunden" and not pm.play_pause_icon
-    warn = build_popup(replace(st, service_loaded=True, service_running=False))
+    warn = build_popup(replace(st, service_configured=True, service_running=False))
     assert warn.np_kind == "warn" and "Suchdienst" in warn.np_label
     old = next(i for i in pm.items if i.key.startswith("raop_sink.unbekannt"))
     assert old.chip_kind == "warn" and not old.star  # alter Ausgang ohne Ziel: kein ★

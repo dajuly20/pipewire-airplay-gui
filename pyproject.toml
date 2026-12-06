@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pipewire-airplay-gui"
-version = "0.1.0"
+version = "0.1.1"
 description = "AirPlay-Lautsprecher (RAOP) unter PipeWire finden, reparieren und umschalten: Tray-Programm und airplayctl"
 readme = "README.md"
 requires-python = ">=3.10"

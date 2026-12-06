@@ -565,7 +565,7 @@ def apply(
     # Ausblenden ohne Neustart: Neustart steht noch aus (S2-16); gilt nur für denselben Suchdienst-Prozess.
     pending = apply_pending(ctx, info.main_pid if info.active else 0)
     need_restart = (
-        active_changed or dropin_changed or (info.loaded and not info.active) or (pending and info.active)
+        active_changed or dropin_changed or (info.usable and not info.active) or (pending and info.active)
     )
     result = ApplyResult(
         dry_run=not yes,
@@ -578,7 +578,7 @@ def apply(
         full_changed=full_changed,
         dropin_changed=dropin_changed,
         unit=info,
-        need_restart=need_restart and info.loaded,
+        need_restart=need_restart and info.usable,
         legacy=p.legacy,
         warnings=list(p.warnings),
     )
@@ -592,7 +592,7 @@ def apply(
     defer = (
         bool(hide_ids)
         and need_restart
-        and info.loaded
+        and info.usable
         and info.active
         and not dropin_changed
         # Steht schon ein Neustart aus, darf ein weiteres Ausblenden ihn erneut verschieben (der Prozess hat
@@ -602,9 +602,22 @@ def apply(
     if defer:
         result.need_restart = False
         result.deferred = True
-    if not info.loaded:
+    if info.masked:
+        result.warnings.append(
+            _(
+                "Suchdienst {unit} ist für diesen Benutzer abgeschaltet (maskiert): wieder einschalten mit "
+                "airplayctl install --yes."
+            ).format(unit=DISCOVER_UNIT)
+        )
+    elif not info.loaded:
         result.warnings.append(
             _("Suchdienst {unit} ist nicht eingerichtet: erst airplayctl install --yes.").format(
+                unit=DISCOVER_UNIT
+            )
+        )
+    elif not info.usable:
+        result.warnings.append(
+            _("Suchdienst {unit} ist nicht eingeschaltet: airplayctl ensure (bzw. install --yes).").format(
                 unit=DISCOVER_UNIT
             )
         )
@@ -616,7 +629,7 @@ def apply(
             on_step(text)
 
     with apply_lock(ctx):
-        restart = need_restart and info.loaded and not defer
+        restart = need_restart and info.usable and not defer
         busy: list[BusyOutput] = []
         if (restart or defer) and info.active:
             busy += _busy_outputs(ctx, info.main_pid, hide_ids if defer else None)
@@ -736,7 +749,7 @@ def apply(
         else:
             result.pid = info.main_pid
 
-        if info.loaded:
+        if info.usable:
             graph, missing = wait_for_outputs(ctx, p.plan, wait_s if restart else 0.0)
             result.missing_outputs = missing
             if graph is not None:

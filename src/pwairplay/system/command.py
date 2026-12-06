@@ -613,6 +613,11 @@ def _check_systemctl(args: Sequence[str], permit: AudioRestartPermit | None) -> 
         # Mehrdeutig (z. B. verrutschte Argumente): ein Schreib-Verb hinter dem Lese-Verb wird nicht geraten.
         odd = [w for w in rest if w in _SYSTEMCTL_CHANGE_VERBS]
         return f"systemctl {verb} … {odd[0]}" if odd else None
+    # R-10: Ändernde Aufrufe nur für die eigene Benutzerinstanz. ``--global`` (alle Benutzer, macht nur das
+    # Systempaket mit root) und ``--system`` sind aus dem Programm heraus gesperrt.
+    scope = [o for o, _v in opts if o in ("--global", "--system")]
+    if scope:
+        return f"systemctl {scope[0]} {verb or '(ohne Verb)'}"
     if (
         permit is not None
         and verb in _PERMITTED_VERBS

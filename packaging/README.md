@@ -1,11 +1,12 @@
 # packaging/
 
 Paketdateien für pipewire-airplay-gui. Grundlage: `KONZEPT-GUI.md` Abschnitt 6 (Installation) und 8 (Verteilung).
-Stand 0.1.0: `.deb` und AUR-`PKGBUILD` lokal im Container gebaut und getestet; nichts davon ist veröffentlicht.
+Stand 0.1.1: `.deb` lokal im Container gebaut und getestet (0.1.0 ist als `.deb` veröffentlicht); AUR-`PKGBUILD`
+noch auf dem Stand 0.1.0 (ohne Paket-Unit, siehe „Offen“).
 
 | Ordner | Format | Ziel | Stand |
 |---|---|---|---|
-| `share/` | AppStream-`metainfo.xml`, Starter-`.desktop`, Autostart-`.desktop`, User-Unit (vorbereitet) | von allen Formaten genutzt | fertig, validiert |
+| `share/` | AppStream-`metainfo.xml`, Starter-`.desktop`, Autostart-`.desktop`, User-Unit (ab 0.1.1 im `.deb`) | von allen Formaten genutzt | fertig, validiert |
 | `debian/` | `.deb` (debhelper 13, dh-python, pybuild) | Debian 12, Ubuntu 24.04, Linux Mint 22 | gebaut + getestet; Kanal: GitHub-Releases, später PPA |
 | `arch/` | `PKGBUILD` | Arch, Manjaro, EndeavourOS | Entwurf, im Container gebaut + getestet; Kanal: AUR (Prüfsumme fehlt noch) |
 | `rpm/` | `.spec` | Fedora (COPR) | geplant |
@@ -40,35 +41,50 @@ Ubuntu 24.04 (geprüft) und damit Mint 22. Beim Bau laufen die Tests ohne `live`
 | AppStream | `/usr/share/metainfo/io.github.dajuly20.PipewireAirplayGui.metainfo.xml` | `share/` |
 | Symbol | `/usr/share/icons/hicolor/scalable/apps/io.github.dajuly20.PipewireAirplayGui.svg` | `src/pwairplay/data/icons/pipewire-airplay-gui-logo.svg` (beim Bau umbenannt) |
 | Tray-Autostart | `/etc/xdg/autostart/io.github.dajuly20.PipewireAirplayGui.desktop` | `share/autostart/` |
-| Suchdienst | **nicht im Paket** (0.1.0), siehe unten | `share/pipewire-airplay-gui-discover.service` liegt vorbereitet |
+| Suchdienst | `/usr/lib/systemd/user/pipewire-airplay-gui-discover.service`, global eingeschaltet (ab 0.1.1) | `share/pipewire-airplay-gui-discover.service` |
 
-### Systempaket und `airplayctl install`: keine doppelten Units
+### Systempaket und `airplayctl install`: keine doppelten Units (ab 0.1.1, R-10)
 
-`airplayctl install` legt je Benutzer an: `~/.config/systemd/user/pipewire-airplay-gui-discover.service` (mit
-absolutem Pfad zur eigenen `~/.local/state/pipewire-airplay-gui/discover.conf`), schaltet sie ein und schreibt
-`~/.config/autostart/io.github.dajuly20.PipewireAirplayGui.desktop`.
+Julian 06.12.: „Nach der Installation … sollte es automatisch starten.“ Deshalb liegt der Suchdienst ab 0.1.1 im
+Paket, und niemand muss nach `apt install` noch `airplayctl install` ausführen.
 
-- **Tray-Autostart:** Paket und `airplayctl install` nutzen **denselben Dateinamen**. Nach der XDG-Autostart-Regel
-  überdeckt die Datei in `~/.config/autostart/` die in `/etc/xdg/autostart/`; es startet also nur ein Tray (der
-  Tray ist außerdem eine einzige Instanz per Gtk.Application). Wer den Tray nicht will, schaltet ihn in den
-  Startprogrammen ab (`Hidden=true` bzw. `X-GNOME-Autostart-enabled=false` im eigenen Home; `airplayctl install`
-  respektiert das).
-- **Suchdienst:** wird in 0.1.0 **nicht** nach `/usr/lib/systemd/user/` gelegt. Grund: Der Dienst braucht die
-  Discover-Config, die erst `airplayctl install`/`apply` je Benutzer erzeugt (`ConditionPathExists`), und
-  `install` schreibt ohnehin immer seine eigene Unit nach `~/.config`. Eine zusätzliche Paket-Unit gleichen Namens
-  würde zwar keinen zweiten Prozess starten (die Datei im Home überdeckt sie), aber `check`, `status`, `apply` und
-  der Tray werten „Unit geladen“ (`LoadState=loaded`) als „eingerichtet“ und würden ohne `airplayctl install`
-  „eingerichtet, aber inactive“ bzw. „Neu einlesen startet ihn“ statt „noch nicht eingerichtet (airplayctl install)“
-  melden – dann ohne Altlast-Abbau und ohne Einschalten. Deshalb bleibt es beim Benutzerweg: nach `apt install`
-  einmal `airplayctl install --yes` je Benutzer.
-- Vorbereitet ist `share/pipewire-airplay-gui-discover.service` mit `%S/pipewire-airplay-gui/discover.conf`
-  (systemd setzt `%S` in User-Units auf `$XDG_STATE_HOME`, also `~/.local/state`) und `/usr/bin/pipewire`. Sie kommt
-  ins Paket, sobald `airplayctl install` eine vorhandene Paket-Unit erkennt und nur noch einschaltet statt eine
-  eigene zu schreiben (siehe „Offen“).
-- `apt remove` entfernt Programm und Starter; `/etc/xdg/autostart/…` ist ein Conffile und geht erst mit
-  `apt purge`. Die Dateien im Home entfernt nur `airplayctl uninstall --yes` (vor `apt remove`, je Benutzer).
-  Nach `airplayctl uninstall` startet der Tray aus `/etc/xdg/autostart/` bei der nächsten Anmeldung wieder, solange
-  das Paket installiert ist.
+- **Unit:** `share/pipewire-airplay-gui-discover.service` → `/usr/lib/systemd/user/` (`dh_installsystemduser
+  --name=pipewire-airplay-gui-discover`). `ExecStart=/usr/bin/pipewire -c %S/pipewire-airplay-gui/discover.conf`
+  (`%S` = `$XDG_STATE_HOME` bzw. `~/.local/state`), kein `ConditionPathExists` mehr, kein `Also=`,
+  `StartLimitBurst=5`/`StartLimitIntervalSec=120`, `TimeoutStartSec=60`.
+- **Config beim ersten Start:** `ExecStartPre=/usr/bin/airplayctl ensure --prestart --quiet`. Fehlt
+  `discover.conf`, entsteht sie dort: mit kurzer Gerätesuche (pw-dump + Avahi, 3 s) die volle Config wie bei `apply`,
+  sonst (kein Netz, kein Avahi, gi fehlt, Config fehlerhaft) eine **Start-Config** (`airplay.config.mode = "start"`,
+  nur Auffangregel mit den Ausblende-Regeln; mit alter Einrichtung im Haupt-PipeWire ganz ohne Regel). `--prestart`
+  ruft kein `systemctl` auf und scheitert nicht am Netz → keine Neustart-Schleife. Geprüft: PyGObject/Avahi laufen
+  auch unter `MemoryDenyWriteExecute=yes` (Test mit `prctl(PR_SET_MDWE)` am Laptop).
+  **Entscheidung `ensure` statt `apply --no-restart`:** `apply` startet am Ende selbst die Unit (aus `ExecStartPre`
+  heraus ein Job-Konflikt mit dem laufenden Start), wartet auf Stabilität, nimmt die Sperre und kennt Rückfall und
+  Laufzeit-Drop-in; das alles ist in ExecStartPre falsch. `ensure --prestart` schreibt nur `discover.conf` (und
+  `state.json`), nie WirePlumber-Dateien, startet nichts.
+- **Global einschalten:** die Snippets von `dh_installsystemduser` (`deb-systemd-helper --user enable` im postinst →
+  Links in `/etc/systemd/user/default.target.wants/` und `pipewire.service.wants/`; `apt purge` → `--user purge`).
+  Nach `apt remove` bleiben bis `purge` tote Links in `/etc/systemd/user/…wants/` (Debian-Standard, harmlos).
+- **Sofortstart in laufenden Sitzungen:** postinst ruft für jeden Benutzer (UID ≥ 1000) mit laufender
+  systemd-Benutzerinstanz `systemctl --user -M <user>@ start --no-block pipewire-airplay-gui-discover.service`
+  (nur `start`, nur diese Unit, Fehler ignoriert; maskiert → systemd verweigert, gewollt). prerm bei `remove`
+  entsprechend `stop`. Der **Tray** wird nicht aus dem postinst gestartet (keine grafische Umgebung aus root heraus):
+  er kommt bei der nächsten Anmeldung aus `/etc/xdg/autostart/` oder sofort über das Anwendungsmenü und ruft beim
+  Start `airplayctl ensure --json`, falls noch nichts eingerichtet ist.
+- **`airplayctl install`** erkennt die Paket-Unit und schreibt dann **keine** eigene nach `~/.config`: eine eigene
+  aus 0.1.0 wird gesichert, abgeschaltet und entfernt (die Paket-Unit übernimmt, der laufende Prozess bleibt), eine
+  Maskierung aus `uninstall` aufgehoben, eingeschaltet nur, falls nicht schon global, dann `apply`.
+- **„Eingerichtet“** hängt nicht mehr an `LoadState` (die Paket-Unit ist immer geladen), sondern an Config und
+  `UnitFileState` (Benutzer oder global, `systemctl --user show` meldet beides als `enabled`). `apply` startet einen
+  ausgeschalteten Dienst nicht.
+- **Tray-Autostart:** wie bisher; Paket und `airplayctl install` nutzen denselben Dateinamen, die Datei in
+  `~/.config/autostart/` hat Vorrang.
+- **`airplayctl uninstall`** bei installiertem Paket: kann ohne sudo nur den eigenen Benutzer abmelden – Unit stoppen
+  und `systemctl --user mask` (nur diese Unit; `guard_argv` sperrt `--global`/`--system`), Autostart-Sperre
+  `~/.config/autostart/<App-ID>.desktop` mit `Hidden=true` und `X-PipewireAirplayGui-Uninstalled=true`, Hinweis
+  `sudo apt remove pipewire-airplay-gui`. `airplayctl install --yes` hebt beides auf.
+- **Grenze:** setzt ein Benutzer `XDG_STATE_HOME` nur in der Sitzung, nicht in der systemd-Benutzerinstanz, zeigen
+  `%S` und `airplayctl apply` auf verschiedene Ordner. Dann `systemctl --user import-environment XDG_STATE_HOME`.
 
 ## Abhängigkeiten im `.deb`
 
@@ -111,11 +127,21 @@ Fedora latest (Python 3.15), Arch latest (Python 3.14) – alle ok. Auf Ubuntu 2
 Avahi und systemd-Benutzerinstanz im Container meldet `check` diese drei sauber als FEHLT (Exit 1, kein Absturz).
 openSUSE: nur Paketnamen belegt, pipx-Weg nicht getestet.
 
+## Release-Checkliste (je Version)
+1. Version gleich in `pyproject.toml`, `packaging/debian/changelog`, `CHANGELOG.md` (Eintrag + Vergleichslinks);
+   `release.yml` bricht sonst ab.
+2. `pytest -q`, `ruff check .`, `ruff format --check .`, `mypy`; `packaging/debian/build.sh` und
+   `packaging/debian/test-install.sh` im Container.
+3. Nach dem Tag und dem GitHub-Release: **Download-Zeile im README (ganz oben und Abschnitt a) und in INSTALL.md
+   (ganz oben und Teil A) auf die neue Version setzen** (`v<VERSION>/pipewire-airplay-gui_<VERSION>_all.deb`), den
+   Hinweis zu 0.1.0 dort entfernen, sobald 0.1.1 veröffentlicht ist; pipx-Zeilen `@v<VERSION>` ebenso.
+4. AUR: `pkgver`, `updpkgsums`, `.SRCINFO`.
+
 ## Offen
-- Suchdienst als Paket-Unit (siehe oben): braucht Änderungen in `src/pwairplay/services/install.py` und in der
-  Bewertung „eingerichtet“ (`services/check.py`, `services/apply.py`, `monitor/tray.py`).
-- Die Paketliste, die `airplayctl check` bei FEHLT ausgibt, nennt nur Debian-Namen; für Fedora/Arch/openSUSE die
-  Namen aus der Tabelle oben nehmen (Konzept 6, Punkt 1–3).
+- AUR-`PKGBUILD` und spätere `.spec`: Paket-Unit nach `/usr/lib/systemd/user/` legen und global einschalten
+  (Arch: `systemctl --global enable` per `.install`-Hook bzw. Preset; Fedora: `%systemd_user_post`). Noch nicht
+  umgesetzt (0.1.1 nur `.deb`).
+- `monitor/tray.py` (gui-entwickler): „eingerichtet“ aus Config + Enable statt LoadState – in 0.1.1 erledigt.
 - Manpages für `airplayctl` und `pipewire-airplay-gui` (lintian: `no-manual-page`), z. B. per argparse-manpage.
 - AUR: echte `sha256sums` erst nach dem Tag `v0.1.0` (`updpkgsums`), dann `.SRCINFO` erzeugen.
 - Name/Marke („AirPlay“ ist eine Marke von Apple) vor PPA/AUR/Stores klären (README, Hinweis für Maintainer).

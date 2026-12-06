@@ -3,6 +3,7 @@ Variantenwahl, Sperre. GTK-Teile nur mit gi und Display, ohne Hauptschleife."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ from pwairplay.services.discover import show_argv
 from pwairplay.state.graph import parse_graph
 from pwairplay.system.command import guard_argv
 from pwairplay.system.context import SystemContext
+from pwairplay.system.fake import fake_paths
 from pwairplay.system.ops import run_sync
 from pwairplay.system.proc import ancestors, parse_stat_ppid
 from support.fixture_ctx import FIXTURES, SYNTHETIC, fixture_ctx
@@ -93,10 +95,22 @@ def tray_ctx(
         r.add(mpris.properties_argv(CHROME_BUS), PROPS_OUT)
     else:
         r.add(mpris.LIST_ARGV, "")
-    r.add(show_argv(), f"LoadState=loaded\nActiveState={unit}\nSubState=running\nMainPID=10\n")
+    r.add(
+        show_argv(),
+        f"LoadState=loaded\nActiveState={unit}\nSubState=running\nUnitFileState=enabled\nMainPID=10\n",
+    )
     ctx.proc.parents[740034] = 60246  # type: ignore[attr-defined]  # Chrome: Audio-Hilfsprozess → Browser
     ctx.proc.parents[60246] = 1500  # type: ignore[attr-defined]
     return ctx
+
+
+def with_conf(ctx: SystemContext, tmp: Path, *, conf: bool = True) -> SystemContext:
+    """Kontext mit echten Pfaden unter ``tmp``; ``conf`` = Discover-Config vorhanden (R-10: „eingerichtet“)."""
+    paths = fake_paths(tmp / "pwa")
+    if conf:
+        paths.discover_conf.parent.mkdir(parents=True, exist_ok=True)
+        paths.discover_conf.write_text("# discover\n", encoding="utf-8")
+    return dataclasses.replace(ctx, paths=paths)
 
 
 def refreshed(ctx: SystemContext) -> TrayMonitor:
@@ -158,7 +172,8 @@ def test_paused_player_without_stream_shows_play(tmp_path: Path) -> None:
 
 
 def test_service_down_and_pipewire_error_icons(tmp_path: Path) -> None:
-    mon = refreshed(tray_ctx(tmp_path, unit="failed"))
+    ctx = with_conf(tray_ctx(tmp_path, unit="failed"), tmp_path)
+    mon = refreshed(ctx)
     assert T.icon_state(mon.state) == IconState.WARNING
     assert any("Suchdienst" in p for p in T.build_menu(mon.state).problems)
     bad = TrayState(pipewire_error="pw-dump: not found")

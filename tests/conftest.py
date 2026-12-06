@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -31,3 +32,18 @@ def src_env() -> dict[str, str]:
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(p for p in (str(SRC), env.get("PYTHONPATH", "")) if p)
     return env
+
+
+@pytest.fixture(autouse=True)
+def _no_host_package_unit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R-10: Tests sehen nie die Paket-Unit des Rechners (``/usr/lib/systemd/user/…``), nur ein ``fs_root``,
+    das der Test selbst vorgibt."""
+    from pwairplay.services import discover
+
+    for name in ("package_unit", "package_autostart"):
+        orig = getattr(discover, name)
+
+        def only_test_root(fs_root: Path = Path("/"), _orig: Any = orig) -> Path | None:
+            return None if Path(fs_root) == Path("/") else _orig(fs_root)
+
+        monkeypatch.setattr(discover, name, only_test_root)

@@ -19,6 +19,16 @@ execute_after_dh_auto_install:
 	install -Dm644 src/pwairplay/data/icons/pipewire-airplay-gui-logo.svg \
 		$(PKG)/usr/share/icons/hicolor/scalable/apps/$(APP_ID).svg
 
+# Suchdienst als User-Unit (R-10, ab 0.1.1): /usr/lib/systemd/user/pipewire-airplay-gui-discover.service,
+# global eingeschaltet über die Snippets von dh_installsystemduser (deb-systemd-helper --user enable; remove →
+# disable, purge → purge). Sofortstart/Stopp in laufenden Sitzungen: postinst/prerm (nur diese eine Unit).
+execute_before_dh_installsystemduser:
+	install -m644 packaging/share/pipewire-airplay-gui-discover.service \
+		debian/pipewire-airplay-gui.pipewire-airplay-gui-discover.user.service
+
+override_dh_installsystemduser:
+	dh_installsystemduser --name=pipewire-airplay-gui-discover
+
 # CHANGELOG.md liegt als Doku bei; changelog.gz bleibt debian/changelog (natives Paket).
 override_dh_installchangelogs:
 	dh_installchangelogs -XCHANGELOG.md

@@ -1,18 +1,17 @@
-# Vorbereitet, in 0.1.0 nicht im Paket.
-# Systempaket-Fassung von src/pwairplay/data/pipewire-airplay-gui-discover.service.in
-# (liegt unter /usr/lib/systemd/user/, wird vom Paket NICHT global eingeschaltet).
+# Systempaket-Fassung von src/pwairplay/data/pipewire-airplay-gui-discover.service.in (R-10, ab 0.1.1).
+# Liegt unter /usr/lib/systemd/user/ und wird vom Paket global eingeschaltet (deb-systemd-helper --user enable
+# bzw. systemctl --global enable): startet bei jeder Anmeldung jedes Benutzers, ohne airplayctl install.
 # Eigener PipeWire-Client-Prozess mit raop-discover; das Haupt-PipeWire wird nie angefasst (ADR-0005).
-# Die Config %S/pipewire-airplay-gui/discover.conf (= ~/.local/state/…) schreibt erst
-# `airplayctl install --yes` bzw. `airplayctl apply --yes`; bis dahin startet der Dienst nicht.
-# airplayctl install legt eine gleichnamige Unit unter ~/.config/systemd/user/ an, die diese hier überdeckt
-# (gleicher Name = eine Unit, kein zweiter Prozess).
+# Die Config %S/pipewire-airplay-gui/discover.conf (= ~/.local/state/…) erzeugt ExecStartPre beim ersten Start
+# selbst (airplayctl ensure --prestart: mit kurzer Gerätesuche, sonst Start-Config; scheitert nicht am Netz).
+# Für einen Benutzer abschalten: airplayctl uninstall --yes (maskiert nur diese Unit für ihn).
+# Kein Also= im [Install] (ADR-0005 Kontext 8).
 [Unit]
 Description=PipeWire AirPlay GUI (RAOP): AirPlay-Ausgänge (raop-discover im eigenen Prozess)
 Documentation=https://github.com/dajuly20/pipewire-airplay-gui
 After=pipewire.service pipewire-session-manager.service
 BindsTo=pipewire.service
-ConditionPathExists=%S/pipewire-airplay-gui/discover.conf
-StartLimitIntervalSec=120
+StartLimitIntervalSec=600
 StartLimitBurst=5
 
 [Service]
@@ -23,9 +22,11 @@ RestrictNamespaces=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 Type=simple
+ExecStartPre=/usr/bin/airplayctl ensure --prestart --quiet
 ExecStart=/usr/bin/pipewire -c %S/pipewire-airplay-gui/discover.conf
 Restart=on-failure
 RestartSec=5
+TimeoutStartSec=60
 Slice=session.slice
 
 [Install]

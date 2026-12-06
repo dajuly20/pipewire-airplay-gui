@@ -54,7 +54,7 @@ class Sim:
     main_discover: bool = False
     loaded: bool = True
     active: bool = False
-    enabled: str = "disabled"
+    enabled: str = ""  # leer: "enabled" bei geladener Unit (eingerichtet), sonst "disabled"
     pid: int = 0
     n_restarts: int = 0
     fail_start: bool = False
@@ -72,8 +72,12 @@ class Sim:
     legacy: set[str] = field(default_factory=set)
     default: str | None = None
     default_stuck: bool = False
+    #: R-10: Unit für diesen Benutzer maskiert; FragmentPath (Paket-Unit)
+    masked: bool = False
+    fragment: str = ""
 
     def __post_init__(self) -> None:
+        self.enabled = self.enabled or ("enabled" if self.loaded else "disabled")
         r = self.ctx.runner
         orig = r.run  # type: ignore[attr-defined]
 
@@ -241,12 +245,15 @@ class Sim:
             return None
         verb = key[2]
         if verb == "show" and key[-1] == DISCOVER_UNIT:
+            if self.masked:
+                return ok("LoadState=masked\nActiveState=inactive\nMainPID=0\nUnitFileState=masked\n")
             if not self.loaded:
                 return ok("LoadState=not-found\nActiveState=inactive\nMainPID=0\nUnitFileState=\n")
             state = "failed" if self.failed else ("active" if self.active else "inactive")
             return ok(
                 f"LoadState=loaded\nActiveState={state}\nSubState=running\nUnitFileState={self.enabled}\n"
                 f"MainPID={self.pid if self.active else 0}\nNRestarts={self.n_restarts}\n"
+                f"FragmentPath={self.fragment}\n"
             )
         if verb == "show":
             return ok("Version=255\n")
@@ -260,11 +267,27 @@ class Sim:
         if verb == "enable":
             self.enabled = "enabled"
             return ok()
+        if verb == "disable":
+            self.enabled = "disabled"
+            return ok()
+        if verb == "mask":
+            self.masked = True
+            return ok()
+        if verb == "unmask":
+            self.masked = False
+            return ok()
+        if verb == "stop" and key[3] == DISCOVER_UNIT:
+            self.active = False
+            return ok()
         if verb == "daemon-reload":
             self.loaded = (
                 self.ctx.paths.config_dir.parent / "systemd" / "user" / DISCOVER_UNIT
             ).exists() or self.loaded
             return ok()
+        if verb == "is-enabled" and self.masked:
+            return ok("masked\n", rc=1)
+        if verb == "is-active" and self.active:
+            return ok("active\n")
         if verb in ("is-enabled", "is-active"):
             return ok("disabled\n" if verb == "is-enabled" else "inactive\n", rc=1)
         return None

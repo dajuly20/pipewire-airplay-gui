@@ -6,7 +6,9 @@
 #
 # Erwartet: Installation klappt, airplayctl --help/--version laufen, airplayctl check meldet sauber FEHLT
 # (Exit 1, kein Traceback), pwairplay.gui lässt sich importieren, .desktop und AppStream sind gültig,
-# remove/purge räumen auf.
+# remove/purge räumen auf. Ab 0.1.1 (R-10): Paket-Unit liegt unter /usr/lib/systemd/user und ist global
+# eingeschaltet (Link in /etc/systemd/user/…wants), ExecStartPre (ensure --prestart) erzeugt die Config ohne
+# PipeWire/Avahi und ohne Fehler; uninstall bietet benutzerbezogenes Maskieren an.
 set -euo pipefail
 
 if [[ "${1:-}" == "--inside" ]]; then
@@ -26,11 +28,20 @@ if [[ "${1:-}" == "--inside" ]]; then
 	if [[ $rc -gt 1 ]] || grep -q Traceback <<<"$out"; then echo "FEHLER: airplayctl check rc=$rc"; exit 1; fi
 	as 'airplayctl check --json' | python3 -c 'import json,sys; d=json.load(sys.stdin); assert "items" in d; print("check --json ok")' || true
 	as 'python3 -c "import pwairplay.gui, pwairplay; print(\"import pwairplay.gui ok\", pwairplay.__version__)"'
+	unit=pipewire-airplay-gui-discover.service
+	test -f /usr/lib/systemd/user/$unit || { echo "FEHLER: Paket-Unit fehlt"; exit 1; }
+	ls -l /etc/systemd/user/*.wants/$unit || { echo "FEHLER: Unit nicht global eingeschaltet"; exit 1; }
+	as 'airplayctl ensure --prestart' || { echo "FEHLER: ensure --prestart"; exit 1; }
+	as 'grep -q "airplay.config.mode" ~/.local/state/pipewire-airplay-gui/discover.conf' \
+		|| { echo "FEHLER: keine discover.conf"; exit 1; }
+	as 'airplayctl uninstall' | grep -q 'sudo apt remove pipewire-airplay-gui' \
+		|| { echo "FEHLER: uninstall-Hinweis fehlt"; exit 1; }
 	desktop-file-validate /usr/share/applications/io.github.dajuly20.PipewireAirplayGui.desktop
 	desktop-file-validate /etc/xdg/autostart/io.github.dajuly20.PipewireAirplayGui.desktop
 	appstreamcli validate --no-net /usr/share/metainfo/io.github.dajuly20.PipewireAirplayGui.metainfo.xml
 	apt-get purge -y -qq pipewire-airplay-gui >/dev/null
-	if [[ -e /etc/xdg/autostart/io.github.dajuly20.PipewireAirplayGui.desktop ]] || command -v airplayctl >/dev/null; then
+	if [[ -e /etc/xdg/autostart/io.github.dajuly20.PipewireAirplayGui.desktop ]] || command -v airplayctl >/dev/null \
+		|| ls /etc/systemd/user/*.wants/$unit >/dev/null 2>&1; then
 		echo "FEHLER: nach purge bleibt etwas übrig"; exit 1
 	fi
 	echo "OK: Installationstest bestanden"

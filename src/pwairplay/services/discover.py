@@ -54,6 +54,13 @@ DEFAULT_PIPEWIRE_BIN = "/usr/bin/pipewire"
 #: Laufzeit-Drop-in für den Übergang (verschwindet beim Rechnerstart mit ``$XDG_RUNTIME_DIR``).
 TRANSITION_DROPIN = "50-uebergang.conf"
 TRANSITION_CONF = "discover-uebergang.conf"
+#: Wo Systempakete die Unit ablegen (R-10). Liegt sie dort, schreibt ``install`` keine eigene nach ~/.config.
+PACKAGE_UNIT_DIRS = ("usr/lib/systemd/user", "usr/local/lib/systemd/user", "etc/systemd/user")
+#: UnitFileState, die als „eingeschaltet“ gilt: per ``systemctl --user enable`` oder global (Paket,
+#: ``systemctl --global enable`` bzw. Preset) – ``systemctl --user show`` meldet beides als ``enabled``.
+ENABLED_UNIT_STATES = frozenset(
+    {"enabled", "enabled-runtime", "static", "generated", "linked", "linked-runtime"}
+)
 #: Wert-Puffer im Matcher von PipeWire 1.0.5 (``char val[1024]``), mit Reserve.
 MAX_VALUE_BYTES = 900
 #: Startlautstärke neuer eigener Ausgänge (0a.8) und Deckel (Abschnitt 0).
@@ -417,12 +424,13 @@ def render_rules(plan: RulePlan) -> str:
     return "\n".join(lines)
 
 
-def render_conf(plan: RulePlan) -> str:
+def render_conf(plan: RulePlan, *, mode: str | None = None) -> str:
     """Vollständige Config für ``pipewire -c`` (wie raop-music-assistant.conf + raop-discover mit Regeln).
-    Deterministisch; ``airplay.config.hash`` = sha256 der Regeln."""
+    Deterministisch; ``airplay.config.hash`` = sha256 der Regeln. ``mode`` überschreibt ``airplay.config.mode``
+    (``start`` = Erst-Config von ``airplayctl ensure`` ohne Gerätesuche)."""
     rules = render_rules(plan)
     digest = hashlib.sha256(rules.encode("utf-8")).hexdigest()
-    mode = "uebergang" if plan.transition else "voll"
+    mode = mode or ("uebergang" if plan.transition else "voll")
     body = "\n".join("            " + line for line in rules.splitlines())
     return (
         HEADER
@@ -508,6 +516,20 @@ class UnitInfo:
     def active(self) -> bool:
         return self.active_state == "active"
 
+    @property
+    def masked(self) -> bool:
+        return self.load_state == "masked" or self.unit_file_state in ("masked", "masked-runtime")
+
+    @property
+    def enabled(self) -> bool:
+        """Eingeschaltet – für diesen Benutzer oder global (Paket). Nicht an LoadState festmachen (R-10)."""
+        return self.unit_file_state in ENABLED_UNIT_STATES
+
+    @property
+    def usable(self) -> bool:
+        """Darf ``apply`` den Dienst (an)starten? Geladen, nicht maskiert und eingeschaltet bzw. schon aktiv."""
+        return self.loaded and not self.masked and (self.enabled or self.active)
+
 
 SHOW_PROPS = "LoadState,ActiveState,SubState,UnitFileState,MainPID,NRestarts,FragmentPath,DropInPaths"
 
@@ -536,6 +558,21 @@ def parse_show(text: str) -> UnitInfo:
         fragment_path=vals.get("FragmentPath", ""),
         dropin_paths=tuple(vals.get("DropInPaths", "").split()),
     )
+
+
+def package_unit(fs_root: Path = Path("/")) -> Path | None:
+    """Unit aus einem Systempaket (``/usr/lib/systemd/user/…`` usw.) oder None."""
+    for d in PACKAGE_UNIT_DIRS:
+        p = fs_root / d / DISCOVER_UNIT
+        if p.is_file():
+            return p
+    return None
+
+
+def package_autostart(fs_root: Path = Path("/")) -> Path | None:
+    """Tray-Autostart aus einem Systempaket (``/etc/xdg/autostart/<App-ID>.desktop``) oder None."""
+    p = fs_root / "etc" / "xdg" / "autostart" / "io.github.dajuly20.PipewireAirplayGui.desktop"
+    return p if p.is_file() else None
 
 
 def show_argv() -> list[str]:

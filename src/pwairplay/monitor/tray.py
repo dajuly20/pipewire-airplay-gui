@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import shutil
 import unicodedata
 from collections import deque
@@ -35,7 +36,8 @@ from pwairplay.i18n import _
 from pwairplay.model import Label, OutputState, StatusReport, StrEnum, Target, TargetId
 from pwairplay.services import program_state
 from pwairplay.services import visibility as vis
-from pwairplay.services.discover import parse_show, show_argv
+from pwairplay.services.discover import UnitInfo, parse_show, show_argv
+from pwairplay.services.ensure import unmapped_outputs
 from pwairplay.services.visibility import TargetVisibility
 from pwairplay.state import Snapshot, collect_snapshot, read_graph, report_from_snapshot
 from pwairplay.state.graph import PwGraph, PwNode
@@ -55,6 +57,14 @@ PENDING_VOLUME_S = 6.0
 APPLY_TIMEOUT_S = 120.0
 STATUS_TIMEOUT_S = 45.0
 SHOW_TIMEOUT_S = 5.0
+#: Einrichtung beim Start (``airplayctl ensure``/``install --yes``): check + apply, kann dauern.
+SETUP_TIMEOUT_S = 180.0
+HELP_TIMEOUT_S = 10.0
+#: UnitFileState, die als „eingeschaltet“ gilt: per ``systemctl --user enable`` (~/.config/systemd/user) oder
+#: global (Paket/Preset unter /etc/systemd/user bzw. /usr/lib/systemd/user) – ``systemctl --user show`` meldet beides.
+ENABLED_UNIT_STATES = frozenset({"enabled", "enabled-runtime", "static", "generated"})
+#: „activating“ zählt mit: während ExecStartPre (Einrichtung im Dienst) nicht noch einmal einrichten.
+ACTIVE_UNIT_STATES = frozenset({"active", "activating", "reloading"})
 LABEL_MAX = 60
 EVENTS_MAX = 200
 
@@ -141,6 +151,22 @@ class StreamInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class SetupStatus:
+    """R-10: Zustand der Einrichtung, die der Tray beim Start selbst anstößt."""
+
+    phase: str  # "running" | "done" | "failed"
+    text: str
+
+    @property
+    def running(self) -> bool:
+        return self.phase == "running"
+
+    @property
+    def failed(self) -> bool:
+        return self.phase == "failed"
+
+
+@dataclass(frozen=True, slots=True)
 class TrayState:
     sinks: tuple[SinkInfo, ...] = ()
     streams: tuple[StreamInfo, ...] = ()
@@ -150,6 +176,15 @@ class TrayState:
     report: StatusReport | None = None
     service_loaded: bool = False
     service_running: bool | None = None
+    #: R-10: eingerichtet = Discover-Config da und Unit eingeschaltet (user oder global) bzw. aktiv. Nicht an
+    #: LoadState/FragmentPath festgemacht: die Paket-Unit unter /usr/lib/systemd/user ist normal.
+    service_configured: bool = False
+    #: ``systemctl --user show`` hat geantwortet (sonst ist „nicht eingerichtet“ nur geraten)
+    service_known: bool = False
+    #: R-10: Einrichtung beim Start (läuft / fertig / fehlgeschlagen), None = nichts anzuzeigen
+    setup: SetupStatus | None = None
+    #: R-10: eigene Ausgänge ohne ``airplay.<id>`` (neues Gerät über die Auffangregel), node.name
+    unmapped: tuple[str, ...] = ()
     pipewire_error: str | None = None
     #: zuletzt gesehener Nicht-AirPlay-Standardausgang (Ziel für „Trennen“)
     local_hint: str | None = None
@@ -231,6 +266,11 @@ class MenuModel:
     volume: float | None
     volume_node: int | None
     problems: tuple[str, ...] = ()
+    #: R-10: „AirPlay wird eingerichtet …“ / „Einrichtung fertig“ / Fehlertext (der steht auch in ``problems``)
+    setup_note: str | None = None
+    setup_running: bool = False
+    #: Einrichtung fehlgeschlagen → Knopf/Menüpunkt „Erneut versuchen“
+    setup_retry: bool = False
 
 
 # ---------------------------------------------------------------- Texte
@@ -515,7 +555,9 @@ def icon_state(state: TrayState) -> IconState:
     act = active_airplay_sink(state)
     if act is not None and act.state == OutputState.ERROR:
         return IconState.ERROR
-    if state.service_loaded and state.service_running is False:
+    if state.service_configured and state.service_running is False:
+        return IconState.WARNING
+    if state.setup is not None and state.setup.failed:
         return IconState.WARNING
     if act is not None and act.label in (Label.UNREACHABLE, Label.BUSY, Label.MISSING):
         return IconState.WARNING
@@ -625,7 +667,9 @@ def _problems(state: TrayState) -> tuple[str, ...]:
     out: list[str] = []
     if state.pipewire_error is not None:
         out.append(_("PipeWire nicht erreichbar"))
-    if state.service_loaded and state.service_running is False:
+    if state.setup is not None and state.setup.failed:
+        out.append(state.setup.text)
+    if state.service_configured and state.service_running is False:
         out.append(_("AirPlay-Suchdienst läuft nicht – „Neu einlesen“ startet ihn"))
     if any(s.airplay and s.state == OutputState.ERROR for s in state.sinks):
         out.append(_("Ein AirPlay-Ausgang hängt"))
@@ -664,8 +708,11 @@ def build_menu(state: TrayState) -> MenuModel:
         tooltip = _("{target}: {state}").format(target=clean_text(act.display), state=st)
     elif problems:
         tooltip = problems[0]
+    elif state.setup is not None:
+        tooltip = state.setup.text
     else:
         tooltip = _("Kein AirPlay-Ausgang aktiv")
+    setup = state.setup
     vt = volume_target(state)
     return MenuModel(
         header=_header(state, np),
@@ -681,6 +728,9 @@ def build_menu(state: TrayState) -> MenuModel:
         volume=audio.clamp_volume(vt.volume) if vt is not None and vt.volume is not None else None,
         volume_node=vt.node_id if vt is not None else None,
         problems=problems,
+        setup_note=setup.text if setup is not None else None,
+        setup_running=setup is not None and setup.running,
+        setup_retry=setup is not None and setup.failed,
     )
 
 
@@ -847,6 +897,67 @@ def visibility_outcome(res: CommandResult) -> VisibilityOutcome:
     return VisibilityOutcome(True, written, False, None, note=default_moved_text(applied))
 
 
+# ---------------------------------------------------------------- Einrichtung beim Start (R-10)
+
+
+def service_configured(info: UnitInfo | None, conf_exists: bool) -> bool:
+    """Eingerichtet = Unit aktiv (bzw. startet gerade) oder Discover-Config vorhanden und Unit eingeschaltet
+    (user oder global). LoadState/FragmentPath spielen keine Rolle (Paket-Unit unter /usr/lib/systemd/user)."""
+    if info is None:
+        return False
+    if info.active_state in ACTIVE_UNIT_STATES:
+        return True
+    return conf_exists and info.unit_file_state in ENABLED_UNIT_STATES
+
+
+def needs_setup(state: TrayState) -> bool:
+    """Soll der Tray die Einrichtung selbst anstoßen? Nur wenn der Unit-Zustand bekannt ist, PipeWire antwortet
+    und nichts eingerichtet ist (kein PipeWire-Neustart nötig, daher ohne Rückfrage)."""
+    return state.service_known and state.pipewire_error is None and not state.service_configured
+
+
+_ENSURE_RE = re.compile(r"[{,]ensure[,}]|^\s{2,}ensure\b", re.M)
+
+
+def has_ensure(help_text: str) -> bool:
+    """Kennt dieses airplayctl ``ensure``? (Unterbefehlsliste in ``airplayctl --help``)"""
+    return bool(_ENSURE_RE.search(help_text))
+
+
+def setup_argv(cmd: str, *, ensure: bool, json_out: bool = True) -> list[str]:
+    if ensure:
+        return [cmd, "ensure", *(["--json"] if json_out else [])]
+    return [cmd, "install", "--yes"]
+
+
+def setup_status(res: CommandResult) -> SetupStatus:
+    """Ergebnis von ``airplayctl ensure [--json]`` bzw. ``install --yes`` als Hinweis. JSON (ensure): ``ok``,
+    ``error`` {code, message} bzw. Text, ``errors`` [Text], ``changed`` (False = war schon eingerichtet)."""
+    try:
+        data = json.loads(res.stdout) if res.stdout.strip().startswith("{") else None
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        errs = data.get("errors")
+        err = _error_text(data.get("error")) or (
+            _error_text(errs[0]) if isinstance(errs, list) and errs else None
+        )
+        ok = res.returncode == 0 and data.get("ok", True) is not False and not err
+        if ok:
+            if data.get("changed") is False:
+                return SetupStatus("done", _("AirPlay war schon eingerichtet."))
+            return SetupStatus("done", _("Einrichtung fertig – der AirPlay-Suchdienst läuft."))
+        return SetupStatus(
+            "failed", _("Einrichtung fehlgeschlagen: {detail}").format(detail=err or f"Exit {res.returncode}")
+        )
+    if res.ok:
+        return SetupStatus("done", _("Einrichtung fertig – der AirPlay-Suchdienst läuft."))
+    tail = " / ".join((res.stderr or res.stdout).strip().splitlines()[-3:]) or f"Exit {res.returncode}"
+    return SetupStatus(
+        "failed", _("Einrichtung fehlgeschlagen: {detail}").format(detail=clean_text(tail, 200))
+    )
+
+
 # ---------------------------------------------------------------- pavucontrol
 
 MIXER_UNIT = "pipewire-airplay-gui-mixer"
@@ -921,6 +1032,12 @@ class TrayMonitor:
         self._good: TrayState | None = None  # letzter Zustand mit lesbarem PipeWire
         self._recently_shown: set[str] = set()
         self._visible_error = False
+        self._setup: SetupStatus | None = None
+        self._setup_tried = False  # R-10: höchstens einmal pro Start automatisch
+        self._setup_op: Op[SetupStatus] | None = None
+        #: R-10: Ausgänge ohne eigene Regel, für die ``ensure --refresh`` schon lief (je Gerät einmal pro Start)
+        self._named_tried: set[str] = set()
+        self._name_op: Op[Any] | None = None
 
     # -- Einlesen
     def refresh(self, *, full: bool = False) -> Op[TrayState]:
@@ -962,10 +1079,12 @@ class TrayMonitor:
         if players_op.exception() is None:
             players = tuple(players_op.result())
         loaded, running = False, None
+        info: UnitInfo | None = None
         if unit_op.exception() is None and unit_op.result().ok:
             info = parse_show(unit_op.result().stdout)
             loaded = info.loaded
             running = info.active if loaded else None
+        configured = service_configured(info, ctx.paths.discover_conf.is_file())
         graph = snap.graph or PwGraph()
         sinks = sinks_from(graph, report)
         sinks = self._with_pending(sinks, ctx.loop.now())
@@ -995,6 +1114,9 @@ class TrayMonitor:
             report=report,
             service_loaded=loaded,
             service_running=running,
+            service_configured=configured,
+            service_known=info is not None,
+            unmapped=tuple(unmapped_outputs(graph)) if snap.graph is not None else (),
             pipewire_error=snap.pipewire_error,
             local_hint=self._local_hint,
         )
@@ -1002,7 +1124,10 @@ class TrayMonitor:
         with_output = {str(s.target_id) for s in new_state.sinks if s.target_id is not None}
         self._recently_shown -= with_output  # Ausgang ist da → nicht mehr ausstehend
         self.state = replace(
-            new_state, events=tuple(self.events), recently_shown=frozenset(self._recently_shown)
+            new_state,
+            events=tuple(self.events),
+            recently_shown=frozenset(self._recently_shown),
+            setup=self._setup,
         )
         return self.state
 
@@ -1125,6 +1250,137 @@ class TrayMonitor:
         return self.ctx.runner.run([self.airplayctl, *args, "--yes", "--json"], timeout=APPLY_TIMEOUT_S)
 
     # (Auswertung des Ergebnisses: :func:`visibility_outcome`)
+
+    # -- Einrichtung beim Start (R-10)
+    def _set_setup(self, status: SetupStatus | None) -> None:
+        self._setup = status
+        self.state = replace(self.state, setup=status)
+
+    def auto_setup(self) -> Op[SetupStatus] | None:
+        """Nach dem Einlesen: ist nichts eingerichtet, die Einrichtung **einmal pro Start** selbst anstoßen (ohne
+        Rückfrage, kein PipeWire-Neustart). None = nichts zu tun bzw. schon versucht."""
+        if self._setup_tried or not needs_setup(self.state):
+            return None
+        return self.run_setup(auto=True)
+
+    def run_setup(self, *, auto: bool = False) -> Op[SetupStatus]:
+        """Einrichtung als Prozess: ``airplayctl ensure --json``, wenn dieses airplayctl ``ensure`` kennt (laut
+        ``--help``), sonst ``airplayctl install --yes``. Läuft schon eine, kommt deren Op zurück."""
+        if self._setup_op is not None and not self._setup_op.done():
+            return self._setup_op
+        self._setup_tried = True
+        cmd = self.airplayctl
+        if not cmd:
+            status = SetupStatus(
+                "failed",
+                _("Einrichtung fehlgeschlagen: {detail}").format(detail=_("airplayctl nicht gefunden")),
+            )
+            self._set_setup(status)
+            self.log_event(_("einrichtung"), status.text)
+            return Op.resolved(status)
+        self._set_setup(
+            SetupStatus("running", _("AirPlay wird eingerichtet … (kein Neustart von PipeWire nötig)"))
+        )
+
+        def flow() -> Generator[Op[Any], Any, SetupStatus]:
+            ensure = False
+            try:
+                helped: CommandResult = yield self.ctx.runner.run([cmd, "--help"], timeout=HELP_TIMEOUT_S)
+                ensure = helped.ok and has_ensure(helped.stdout)
+            except PwairplayError:
+                ensure = False
+            argv = setup_argv(cmd, ensure=ensure)
+            self.log_event(
+                _("einrichtung"),
+                (_("automatisch gestartet: {cmd}") if auto else _("gestartet: {cmd}")).format(
+                    cmd=" ".join(["airplayctl", *argv[1:]])
+                ),
+            )
+            try:
+                res: CommandResult = yield self.ctx.runner.run(argv, timeout=SETUP_TIMEOUT_S)
+                if ensure and res.returncode == 2 and "--json" in res.stderr:
+                    res = yield self.ctx.runner.run(
+                        setup_argv(cmd, ensure=True, json_out=False), timeout=SETUP_TIMEOUT_S
+                    )
+                status = setup_status(res)
+            except PwairplayError as exc:
+                status = SetupStatus(
+                    "failed",
+                    _("Einrichtung fehlgeschlagen: {detail}").format(detail=clean_text(str(exc), 200)),
+                )
+            self._set_setup(status)
+            self.log_event(_("einrichtung"), status.text)
+            return status
+
+        op = spawn(flow(), self.ctx.loop)
+        self._setup_op = op
+        return op
+
+    def auto_name_new(self) -> Op[tuple[str, ...]] | None:
+        """Neue Geräte über die Auffangregel (``airplay.managed`` ohne ``airplay.<id>``) bekommen einen eigenen,
+        benannten Ausgang: **je Gerät einmal pro Start** ``airplayctl ensure --refresh --json`` (prüft selbst auf
+        hörbaren Ton; dann nur Hinweis, kein erneuter Versuch). Ergebnis: die benannten Ausgänge (node.name)."""
+        st = self.state
+        cmd = self.airplayctl
+        new = tuple(n for n in st.unmapped if n not in self._named_tried)
+        if (
+            not new
+            or not cmd
+            or not st.service_configured
+            or st.pipewire_error is not None
+            or (self._name_op is not None and not self._name_op.done())
+            or (self._setup_op is not None and not self._setup_op.done())
+        ):
+            return None
+        self._named_tried.update(new)
+        labels = {n: clean_text(s.display if (s := st.sink_by_name(n)) else n) for n in new}
+
+        def flow() -> Generator[Op[Any], Any, tuple[str, ...]]:
+            try:
+                res: CommandResult = yield self.ctx.runner.run(
+                    [cmd, "ensure", "--refresh", "--json"], timeout=SETUP_TIMEOUT_S
+                )
+            except PwairplayError as exc:
+                self.log_event(
+                    _("fehler"), _("Neues Gerät benennen: {e}").format(e=clean_text(str(exc), 160))
+                )
+                return ()
+            try:
+                data = json.loads(res.stdout) if res.stdout.strip().startswith("{") else None
+            except ValueError:
+                data = None
+            if not isinstance(data, dict):
+                tail = (
+                    " / ".join((res.stderr or res.stdout).strip().splitlines()[-2:])
+                    or f"Exit {res.returncode}"
+                )
+                self.log_event(_("fehler"), _("Neues Gerät benennen: {e}").format(e=clean_text(tail, 160)))
+                return ()
+            left = {str(x) for x in data.get("unmapped_outputs") or ()}
+            named = tuple(n for n in new if n not in left) if data.get("refreshed") else ()
+            for n in named:
+                self.log_event(_("gefunden"), _("neues Gerät {name} benannt").format(name=labels[n]))
+            rest = [labels[n] for n in new if n not in named]
+            if rest:
+                why = _error_text(data.get("error")) or next(
+                    (clean_text(str(h), 160) for h in data.get("hints") or ()), None
+                )
+                self.log_event(
+                    _("gefunden"),
+                    _("neues Gerät {name} noch nicht benannt: {why}").format(
+                        name=", ".join(rest), why=why or f"Exit {res.returncode}"
+                    ),
+                )
+            return named
+
+        op = spawn(flow(), self.ctx.loop)
+        self._name_op = op
+        return op
+
+    def clear_setup_note(self) -> None:
+        """Den Hinweis „Einrichtung fertig“ nach kurzer Zeit wieder ausblenden (Fehler bleiben stehen)."""
+        if self._setup is not None and self._setup.phase == "done":
+            self._set_setup(None)
 
     # -- Ereignisse
     def log_event(self, kind: str, text_: str) -> None:

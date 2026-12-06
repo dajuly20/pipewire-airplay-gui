@@ -156,6 +156,31 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=_("auch ausführen, wenn gerade Ton über einen betroffenen Dienst läuft"),
     )
+    p_ens = sub.add_parser(
+        "ensure",
+        help=_("Einrichtung sicherstellen (Config, Suchdienst ein und an); idempotent, ohne Neustart"),
+        description=_(
+            "Erzeugt eine fehlende Discover-Config, schaltet den eigenen Suchdienst ein und startet ihn, wenn er "
+            "steht (nie restart). Nach der Paketinstallation erledigt das die Unit selbst beim ersten Start "
+            "(--prestart). Ohne Unit (pipx) wie install --yes; maskiert (nach uninstall) → nichts, Hinweis. "
+            "PipeWire, pipewire-pulse und WirePlumber werden nie angefasst."
+        ),
+    )
+    p_ens.add_argument(
+        "--prestart",
+        action="store_true",
+        help=_("nur für ExecStartPre der Unit: nur die Config sicherstellen, kein systemctl"),
+    )
+    p_ens.add_argument(
+        "--refresh",
+        action="store_true",
+        help=_(
+            "zusätzlich apply, wenn neue Geräte noch keinen eigenen Ausgang airplay.<id> haben (startet nur den "
+            "eigenen Suchdienst neu, nicht bei hörbarem Ton)"
+        ),
+    )
+    p_ens.add_argument("--quiet", action="store_true", help=_("nur Warnungen und Fehler ausgeben"))
+    p_ens.add_argument("--json", action="store_true", help=_("Ergebnis als JSON (schema_version 1)"))
     p_un = sub.add_parser(
         "uninstall",
         help=_("alte Einrichtung (setup-airplay.sh) und eigene Dateien entfernen; ohne --yes nur Probelauf"),
@@ -605,6 +630,47 @@ def cmd_install(
     return EXIT_OK if res.ok else EXIT_ERROR
 
 
+def cmd_ensure(
+    args: argparse.Namespace,
+    out: TextIO,
+    err: TextIO,
+    make_ctx: Callable[[], SystemContext] = _live_context,
+    geteuid: Callable[[], int] = os.geteuid,
+) -> int:
+    """ensure: Exit 0 = eingerichtet (bzw. Config vorhanden), 1 = Fehler. ``--prestart`` braucht kein gi."""
+    from pwairplay.services import ensure as ens
+    from pwairplay.services import uninstall as un
+    from pwairplay.system.paths import Paths
+
+    un.refuse_root(geteuid())
+    if args.prestart:
+        res = ens.prestart(Paths.from_env(), make_ctx)
+    else:
+        ctx = _make_ctx_or_fail(err, make_ctx)
+        if ctx is None:
+            return EXIT_ERROR
+        res = ens.ensure(
+            ctx,
+            refresh=args.refresh,
+            on_step=None
+            if args.json or args.quiet
+            else lambda t: print(safe_text("== " + t), file=err, flush=True),
+        )
+    if args.json:
+        dump_json(ens.to_json(res), out)
+    else:
+        text = ens.format_text(res)
+        if args.quiet:
+            text = "".join(
+                line + "\n"
+                for line in text.splitlines()
+                if line.startswith((_("Warnung: {text}").split("{")[0], _("Fehler: {text}").split("{")[0]))
+            )
+        # ExecStartPre: Ausgabe landet im Journal der Unit.
+        out.write("\n".join(safe_text(line) for line in text.splitlines()) + ("\n" if text else ""))
+    return EXIT_OK if res.ok else EXIT_ERROR
+
+
 # ---------------------------------------------------------------- hide / show
 
 
@@ -985,6 +1051,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return cmd_apply(args, sys.stdout, sys.stderr)
         if args.command == "install":
             return cmd_install(args, sys.stdout, sys.stderr)
+        if args.command == "ensure":
+            return cmd_ensure(args, sys.stdout, sys.stderr)
         if args.command in ("hide", "show"):
             return cmd_visibility(args, sys.stdout, sys.stderr)
     except PwairplayError as exc:

@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from pwairplay.errors import PwairplayError
 from pwairplay.i18n import _
+from pwairplay.services import discover as _disc
 from pwairplay.services import uninstall as un
 from pwairplay.services.apply import files_for, read_graph, unit_info
 from pwairplay.services.discover import DISCOVER_UNIT, config_hash
@@ -113,6 +114,70 @@ def typelib(fs_root: Path, name: str) -> str | None:
     return None
 
 
+#: Paketbefehle je Distributionsfamilie (Namen belegt in packaging/README.md, Container 06.12.2026).
+INSTALL_COMMANDS: dict[str, str] = {
+    "debian": "sudo apt install pipx python3-gi python3-yaml gir1.2-glib-2.0 avahi-daemon pulseaudio-utils "
+    "pipewire-bin libpipewire-0.3-modules wireplumber",
+    "fedora": "sudo dnf install python3-gobject python3-pyyaml pipewire pipewire-libs pipewire-utils "
+    "pulseaudio-utils wireplumber avahi avahi-tools",
+    "arch": "sudo pacman -S --needed python-gobject python-yaml pipewire pipewire-zeroconf libpulse wireplumber "
+    "avahi",
+    "opensuse": "sudo zypper install python3-gobject python3-PyYAML pipewire pipewire-modules-0_3 pipewire-tools "
+    "pulseaudio-utils wireplumber avahi avahi-utils",
+}
+FAMILY_LABELS = {
+    "debian": "Mint/Ubuntu/Debian",
+    "fedora": "Fedora",
+    "arch": "Arch/Manjaro",
+    "opensuse": "openSUSE",
+}
+#: Tray-Typelibs je Familie: (GTK 3, XApp, AppIndicator)
+TRAY_PACKAGES: dict[str, tuple[str, str, str]] = {
+    "debian": ("gir1.2-gtk-3.0", "gir1.2-xapp-1.0", "gir1.2-ayatanaappindicator3-0.1"),
+    "fedora": ("gtk3", "xapps", "libayatana-appindicator-gtk3"),
+    "arch": ("gtk3", "xapp", "libayatana-appindicator"),
+    "opensuse": ("typelib-1_0-Gtk-3_0", "typelib-1_0-XApp-1_0", "typelib-1_0-AyatanaAppIndicator3-0_1"),
+}
+_INSTALL_VERB = {
+    "debian": "sudo apt install",
+    "fedora": "sudo dnf install",
+    "arch": "sudo pacman -S",
+    "opensuse": "sudo zypper install",
+}
+
+
+def os_family(fs_root: Path) -> str | None:
+    """Distributionsfamilie aus ``/etc/os-release`` (``ID``, ``ID_LIKE``): debian | fedora | arch | opensuse."""
+    text = ""
+    for rel in ("etc/os-release", "usr/lib/os-release"):
+        try:
+            text = (fs_root / rel).read_text(encoding="utf-8", errors="replace")
+            break
+        except OSError:
+            continue
+    ids: list[str] = []
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip() in ("ID", "ID_LIKE"):
+            ids += value.strip().strip("\"'").lower().split()
+    for i in ids:
+        if i in ("debian", "ubuntu", "linuxmint", "pop", "elementary", "raspbian"):
+            return "debian"
+        if i in ("fedora", "rhel", "centos", "nobara"):
+            return "fedora"
+        if i in ("arch", "archlinux", "manjaro", "endeavouros", "cachyos"):
+            return "arch"
+        if i.startswith("opensuse") or i in ("suse", "sles"):
+            return "opensuse"
+    return None
+
+
+def install_hints(family: str | None) -> list[str]:
+    """Paketbefehl für die erkannte Distribution, sonst alle bekannten."""
+    fams = [family] if family in INSTALL_COMMANDS else list(INSTALL_COMMANDS)
+    return [f"{FAMILY_LABELS[f]}: {INSTALL_COMMANDS[f]}" for f in fams if f is not None]
+
+
 def run_check(
     ctx: SystemContext,
     *,
@@ -186,18 +251,16 @@ def run_check(
         add(CheckItem(f"py_{mod}", f"Python: {mod}", "ok" if spec is not None else "missing"))
 
     # ---------------------------------------------------------- Tray (optional: airplayctl läuft auch ohne)
+    family = os_family(fs_root)
+    tray_pkgs = TRAY_PACKAGES.get(family or "debian", TRAY_PACKAGES["debian"])
+    verb = _INSTALL_VERB.get(family or "debian", "sudo apt install")
     gtk = typelib(fs_root, "Gtk-3.0")
     xapp = typelib(fs_root, "XApp-1.0")
     ind = typelib(fs_root, "AyatanaAppIndicator3-0.1") or typelib(fs_root, "AppIndicator3-0.1")
     for key, label, found, pkg in (
-        ("gir_gtk", _("Tray: GTK 3 (gir1.2-gtk-3.0)"), gtk, "gir1.2-gtk-3.0"),
-        ("gir_xapp", _("Tray A, Cinnamon: XApp (gir1.2-xapp-1.0)"), xapp, "gir1.2-xapp-1.0"),
-        (
-            "gir_indicator",
-            _("Tray B: AppIndicator (gir1.2-ayatanaappindicator3-0.1)"),
-            ind,
-            "gir1.2-ayatanaappindicator3-0.1",
-        ),
+        ("gir_gtk", _("Tray: GTK 3 ({pkg})").format(pkg=tray_pkgs[0]), gtk, tray_pkgs[0]),
+        ("gir_xapp", _("Tray A, Cinnamon: XApp ({pkg})").format(pkg=tray_pkgs[1]), xapp, tray_pkgs[1]),
+        ("gir_indicator", _("Tray B: AppIndicator ({pkg})").format(pkg=tray_pkgs[2]), ind, tray_pkgs[2]),
     ):
         add(
             CheckItem(
@@ -210,9 +273,9 @@ def run_check(
         )
         if not found:
             rep.hints.append(
-                _(
-                    "Für den Tray fehlt {pkg} (z. B. sudo apt install {pkg}); airplayctl geht auch ohne."
-                ).format(pkg=pkg)
+                _("Für den Tray fehlt {pkg} (z. B. {verb} {pkg}); airplayctl geht auch ohne.").format(
+                    pkg=pkg, verb=verb
+                )
             )
 
     info = unit_info(ctx)
@@ -235,8 +298,12 @@ def run_check(
         conf = active_conf.read_text(encoding="utf-8")
     except OSError:
         conf = None
+    pkg_unit = _disc.package_unit(fs_root)
     rep.discover = {
         "unit_file": str(files.unit_file) if files.unit_file.exists() else None,
+        "package_unit": str(pkg_unit) if pkg_unit is not None else None,
+        "enabled": info.enabled,
+        "masked": info.masked,
         "load_state": info.load_state,
         "active_state": info.active_state,
         "unit_file_state": info.unit_file_state,
@@ -245,10 +312,26 @@ def run_check(
         "config": str(active_conf) if conf is not None else None,
         "config_hash": config_hash(conf) if conf else None,
     }
+    # R-10: „eingerichtet“ = Config + eingeschaltet (für den Benutzer oder global), nicht LoadState – die
+    # Paket-Unit ist immer geladen.
     if info.active:
         state, detail = "ok", _("läuft, PID {pid}").format(pid=info.main_pid)
-    elif info.loaded:
+    elif info.masked:
+        state, detail = (
+            "info",
+            _("für diesen Benutzer abgeschaltet (maskiert); einschalten: airplayctl install --yes"),
+        )
+    elif info.loaded and info.enabled and conf is not None:
         state, detail = "warning", _("eingerichtet, aber {state}").format(state=info.active_state)
+    elif info.loaded and info.enabled:
+        state, detail = (
+            "info",
+            _("eingeschaltet, richtet sich beim ersten Start selbst ein (jetzt starten: airplayctl ensure)"),
+        )
+    elif info.loaded:
+        state, detail = "info", _("vorhanden, aber nicht eingeschaltet (airplayctl ensure)")
+    elif pkg_unit is not None:
+        state, detail = "info", _("aus dem Systempaket ({path}), Zustand nicht lesbar").format(path=pkg_unit)
     else:
         state, detail = "info", _("noch nicht eingerichtet (airplayctl install)")
     if transition:
@@ -327,12 +410,7 @@ def run_check(
         )
 
     if rep.missing():
-        rep.hints.append(
-            _(
-                "Mint/Ubuntu/Debian: sudo apt install pipx python3-gi python3-yaml gir1.2-glib-2.0 avahi-daemon "
-                "pulseaudio-utils pipewire-bin libpipewire-0.3-modules wireplumber"
-            )
-        )
+        rep.hints += install_hints(family)
     return rep
 
 

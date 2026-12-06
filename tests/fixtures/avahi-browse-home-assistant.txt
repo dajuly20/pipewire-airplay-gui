@@ -1,8 +1,8 @@
-+;enx5c857e3ef31e;IPv6;JuliansHomeAssi;_home-assistant._tcp;local
-+;enx5c857e3ef31e;IPv4;JuliansHomeAssi;_home-assistant._tcp;local
-+;wlp147s0;IPv6;JuliansHomeAssi;_home-assistant._tcp;local
-+;wlp147s0;IPv4;JuliansHomeAssi;_home-assistant._tcp;local
-=;enx5c857e3ef31e;IPv4;JuliansHomeAssi;_home-assistant._tcp;local;2a49f69e0a3f4b81bee76012e4a91693.local;192.168.188.178;80;"base_url=https://ha.wiche.eu" "internal_url=http://ha.mrz.ip" "external_url=https://ha.wiche.eu" "version=2026.12.0" "uuid=2a49f69e0a3f4b81bee76012e4a91693" "location_name=JuliansHomeAssi"
-=;enx5c857e3ef31e;IPv6;JuliansHomeAssi;_home-assistant._tcp;local;2a49f69e0a3f4b81bee76012e4a91693.local;192.168.188.178;80;"base_url=https://ha.wiche.eu" "internal_url=http://ha.mrz.ip" "external_url=https://ha.wiche.eu" "version=2026.12.0" "uuid=2a49f69e0a3f4b81bee76012e4a91693" "location_name=JuliansHomeAssi"
-=;wlp147s0;IPv6;JuliansHomeAssi;_home-assistant._tcp;local;2a49f69e0a3f4b81bee76012e4a91693.local;192.168.188.178;80;"base_url=https://ha.wiche.eu" "internal_url=http://ha.mrz.ip" "external_url=https://ha.wiche.eu" "version=2026.12.0" "uuid=2a49f69e0a3f4b81bee76012e4a91693" "location_name=JuliansHomeAssi"
-=;wlp147s0;IPv4;JuliansHomeAssi;_home-assistant._tcp;local;2a49f69e0a3f4b81bee76012e4a91693.local;192.168.188.178;80;"base_url=https://ha.wiche.eu" "internal_url=http://ha.mrz.ip" "external_url=https://ha.wiche.eu" "version=2026.12.0" "uuid=2a49f69e0a3f4b81bee76012e4a91693" "location_name=JuliansHomeAssi"
++;enx5c857e3ef31e;IPv6;HomeAssistant;_home-assistant._tcp;local
++;enx5c857e3ef31e;IPv4;HomeAssistant;_home-assistant._tcp;local
++;wlp147s0;IPv6;HomeAssistant;_home-assistant._tcp;local
++;wlp147s0;IPv4;HomeAssistant;_home-assistant._tcp;local
+=;enx5c857e3ef31e;IPv4;HomeAssistant;_home-assistant._tcp;local;0123456789abcdef0123456789abcdef.local;192.0.2.178;80;"base_url=https://ha.example.org" "internal_url=http://ha.internal.example.org" "external_url=https://ha.example.org" "version=2026.12.0" "uuid=0123456789abcdef0123456789abcdef" "location_name=HomeAssistant"
+=;enx5c857e3ef31e;IPv6;HomeAssistant;_home-assistant._tcp;local;0123456789abcdef0123456789abcdef.local;192.0.2.178;80;"base_url=https://ha.example.org" "internal_url=http://ha.internal.example.org" "external_url=https://ha.example.org" "version=2026.12.0" "uuid=0123456789abcdef0123456789abcdef" "location_name=HomeAssistant"
+=;wlp147s0;IPv6;HomeAssistant;_home-assistant._tcp;local;0123456789abcdef0123456789abcdef.local;192.0.2.178;80;"base_url=https://ha.example.org" "internal_url=http://ha.internal.example.org" "external_url=https://ha.example.org" "version=2026.12.0" "uuid=0123456789abcdef0123456789abcdef" "location_name=HomeAssistant"
+=;wlp147s0;IPv4;HomeAssistant;_home-assistant._tcp;local;0123456789abcdef0123456789abcdef.local;192.0.2.178;80;"base_url=https://ha.example.org" "internal_url=http://ha.internal.example.org" "external_url=https://ha.example.org" "version=2026.12.0" "uuid=0123456789abcdef0123456789abcdef" "location_name=HomeAssistant"

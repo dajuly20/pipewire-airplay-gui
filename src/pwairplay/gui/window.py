@@ -381,6 +381,20 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
         self.apply_now.connect("clicked", lambda _b: self._actions.apply_now())
         self.pending.pack_start(self.apply_now, False, False, 0)
         page.pack_start(self.pending, False, False, 0)
+        # R-10: Einrichtung beim Start (läuft → Spinner, fertig → kurz, Fehler → „Erneut versuchen“)
+        self.setup = add(_hbox(10), "pa-infobox")
+        self.setup.set_no_show_all(True)
+        self.setup_spinner = Gtk.Spinner()
+        self.setup_spinner.set_no_show_all(True)
+        self.setup.pack_start(self.setup_spinner, False, False, 0)
+        self.setup_text = _label("", wrap=True)
+        self.setup_text.show()
+        self.setup.pack_start(self.setup_text, True, True, 0)
+        self.setup_retry = _button(_("Erneut versuchen"), "pa-btn")
+        self.setup_retry.set_no_show_all(True)
+        self.setup_retry.connect("clicked", lambda _b: self._actions.retry_setup())
+        self.setup.pack_start(self.setup_retry, False, False, 0)
+        page.pack_start(self.setup, False, False, 0)
         self.hints = _vbox(4)
         page.pack_start(self.hints, False, False, 0)
 
@@ -785,6 +799,7 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
         self.apply_now.set_label(
             _("Jetzt anwenden (Ton setzt kurz aus)") if model.pending_force else _("Suchdienst neu starten")
         )
+        self._update_setup(model)
         if model.hints != self._hints_key:
             self._hints_key = model.hints
             _clear(self.hints)
@@ -807,6 +822,21 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
             self._rows[r.id].update(r, play_bus=m.play_bus, playing=m.play_icon.endswith("pause-symbolic"))
         self._update_regeln(model)
         self._update_diagnose(model)
+
+    def _update_setup(self, model: WindowModel) -> None:
+        m = model.menu
+        text = m.setup_note
+        self.setup_text.set_text(text or "")  # Fremdtext (Fehlermeldung) nur per set_text
+        ctx = self.setup.get_style_context()
+        (ctx.add_class if m.setup_retry else ctx.remove_class)("pa-warnbox")
+        (ctx.remove_class if m.setup_retry else ctx.add_class)("pa-infobox")
+        self.setup_retry.set_visible(m.setup_retry)
+        self.setup_spinner.set_visible(m.setup_running)
+        if m.setup_running:
+            self.setup_spinner.start()
+        else:
+            self.setup_spinner.stop()
+        self.setup.set_visible(bool(text))
 
     def set_applying(self, busy: bool) -> None:
         """Spinner und gesperrter Knopf, solange „Jetzt anwenden“ läuft."""

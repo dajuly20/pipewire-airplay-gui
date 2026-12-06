@@ -115,6 +115,14 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
         self.problems.set_margin_end(16)
         self.problems.set_no_show_all(True)
         self.pack_start(self.problems, False, False, 0)
+        # R-10: Einrichtung fehlgeschlagen → „Einrichtung erneut versuchen“
+        self.setup_retry = add(Gtk.Button(label=_("Einrichtung erneut versuchen")), "pa-btn")
+        self.setup_retry.set_halign(Gtk.Align.START)
+        self.setup_retry.set_margin_start(16)
+        self.setup_retry.set_margin_bottom(8)
+        self.setup_retry.set_no_show_all(True)
+        self.setup_retry.connect("clicked", lambda _b: actions.retry_setup())
+        self.pack_start(self.setup_retry, False, False, 0)
 
         # S2-16: Aus-/Einblenden wartet → kurze Leiste mit „Jetzt anwenden“
         self.pending = add(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), "pa-warnbox")
@@ -212,7 +220,12 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
                 if model.pending_force
                 else _("Suchdienst neu starten")
             )
-            notes = (*model.problems, *((model.default_note,) if model.default_note else ()))
+            notes = (
+                *model.problems,
+                *((model.setup_note,) if model.setup_note else ()),
+                *((model.default_note,) if model.default_note else ()),
+            )
+            self.setup_retry.set_visible(model.setup_retry)
             self.problems.set_text("\n".join(notes))
             self.problems.set_visible(bool(notes))
             if model.items != self._items:

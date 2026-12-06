@@ -5,6 +5,31 @@ Alle nennenswerten Änderungen an pipewire-airplay-gui. Format nach
 
 ## [Unveröffentlicht]
 
+## [0.1.1] – 2026-12-06
+
+### Neu
+- **Startet nach der Paketinstallation von selbst** (Julian: „komisch, dass man es von Hand aufrufen muss“): das
+  `.deb` legt den Suchdienst nach `/usr/lib/systemd/user/` und schaltet ihn für alle Benutzer ein. Beim ersten
+  Start richtet er sich selbst ein (`ExecStartPre=airplayctl ensure --prestart`: kurze Gerätesuche, sonst
+  Start-Config; scheitert nicht an fehlendem Netz). In laufenden Sitzungen startet die Installation ihn sofort.
+  `airplayctl install` ist nach der Paketinstallation nicht mehr nötig (bleibt für pipx/`make install`).
+- **`airplayctl ensure`**: Einrichtung sicherstellen, idempotent, nie Neustart (Config erzeugen, eigenen Dienst
+  einschalten und starten; ohne Unit wie `install --yes`). Der Tray ruft es beim Start, wenn nichts eingerichtet
+  ist. `--refresh` holt für neu aufgetauchte Geräte eigene Ausgänge `airplay.<id>` nach; `--json` für den Tray.
+- **`airplayctl check`** nennt fehlende Pakete passend zur Distribution (Debian/Ubuntu/Mint, Fedora, Arch,
+  openSUSE; aus `/etc/os-release`).
+
+### Geändert
+- „Eingerichtet“ hängt an Config und Einschalt-Zustand (für den Benutzer oder global), nicht mehr daran, ob die
+  Unit geladen ist (die Paket-Unit ist immer geladen). `apply` startet einen ausgeschalteten Dienst nicht.
+- `airplayctl install` schreibt keine eigene Unit mehr, wenn die Paket-Unit da ist; eine eigene aus 0.1.0 wird
+  gesichert und entfernt, eine Maskierung aufgehoben.
+- `airplayctl uninstall` bei installiertem Paket: schaltet nur für diesen Benutzer ab (Suchdienst maskiert,
+  Tray-Autostart aus) und nennt `sudo apt remove pipewire-airplay-gui`.
+- `airplayctl --version` ohne Installation: `unknown` statt einer veralteten festen Zahl.
+- Starter: Kategorien ohne `Settings`, `TryExec` mit dem rohen Programmpfad.
+- Test-Aufzeichnungen ohne echte Domains und Adressen.
+
 ## [0.1.0] – 2026-12-06
 
 Erste installierbare Version („Stufe 1“). Alpha: läuft im Alltag am Laptop des Autors (Linux Mint 22.3,
@@ -44,5 +69,6 @@ PipeWire 1.0.5), auf anderen Systemen noch wenig erprobt.
 - Programme, die Pegel aller Ausgänge mitlesen (z. B. pavucontrol), wecken alle AirPlay-Lautsprecher.
 - Tray und Fenster sind ein erster Stand; „Kein Ton? Reparieren“, Programme- und Regeln-Seite fehlen noch.
 
-[Unveröffentlicht]: https://github.com/dajuly20/pipewire-airplay-gui/compare/v0.1.0...HEAD
+[Unveröffentlicht]: https://github.com/dajuly20/pipewire-airplay-gui/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/dajuly20/pipewire-airplay-gui/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/dajuly20/pipewire-airplay-gui/releases/tag/v0.1.0

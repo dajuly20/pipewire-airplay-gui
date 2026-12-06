@@ -47,6 +47,14 @@ def build_menu(model: MenuModel, actions: TrayActions, *, mnemonic: bool) -> Any
     head.set_sensitive(False)
     for text in model.problems:
         add(_item(text, ICON_WARNING, mnemonic)).set_sensitive(False)
+    # R-10: „AirPlay wird eingerichtet …“ / „Einrichtung fertig“ (ein Fehlertext steht schon in problems)
+    if model.setup_note and not model.setup_retry:
+        note = add(_item(model.setup_note, ICON_REFRESH if model.setup_running else None, mnemonic))
+        note.set_sensitive(False)
+    if model.setup_retry:
+        add(_item(_("Einrichtung erneut versuchen"), ICON_REFRESH, mnemonic)).connect(
+            "activate", lambda _w: actions.retry_setup()
+        )
 
     play = add(_item(model.play_label, model.play_icon, mnemonic))
     play.set_sensitive(model.play_sensitive)

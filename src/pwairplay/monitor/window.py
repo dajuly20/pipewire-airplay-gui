@@ -178,8 +178,10 @@ def _general_hints(state: TrayState) -> list[Check]:
 def _service(state: TrayState) -> tuple[str, Level]:
     if state.pipewire_error is not None:
         return _("PipeWire nicht erreichbar"), "bad"
-    if not state.service_loaded:
-        return _("Suchdienst nicht eingerichtet (airplayctl install)"), "warn"
+    if not state.service_configured:
+        if state.setup is not None and state.setup.running:
+            return _("Suchdienst wird eingerichtet …"), "warn"
+        return _("Suchdienst nicht eingerichtet"), "warn"
     if state.service_running:
         return _("Suchdienst läuft"), "ok"
     return _("Suchdienst läuft nicht – „Neu einlesen“ startet ihn"), "warn"
@@ -249,7 +251,7 @@ def _checks(state: TrayState, t: Target, sinks: Sequence[SinkInfo]) -> tuple[tup
             out.append(Check("warn", _("{n} Ausgänge für dasselbe Gerät (doppelt)").format(n=len(sinks))))
     else:
         out.append(Check("bad", _("Kein Ausgang angelegt")))
-        if state.service_loaded and state.service_running is False:
+        if state.service_configured and state.service_running is False:
             first(_("Der Suchdienst läuft nicht – „Neu einlesen“ startet ihn."), "warn")
         else:
             first(_("Gerät im Standby oder noch nicht neu eingelesen – „Neu einlesen“."), "warn")
@@ -664,6 +666,9 @@ class PopupModel:
     pending_apply: str | None = None  # S2-16, wie im Fenster
     pending_force: bool = True
     default_note: str | None = None  # S2-17
+    #: R-10: „AirPlay wird eingerichtet …“/„Einrichtung fertig“ (ein Fehler steht in ``problems``)
+    setup_note: str | None = None
+    setup_retry: bool = False  # Knopf „Einrichtung erneut versuchen“
 
 
 def build_popup(
@@ -789,6 +794,8 @@ def build_popup(
         pending_apply=pending_text(state, busy_outputs, wait),
         pending_force=wait == "busy",
         default_note=default_note(state),
+        setup_note=m.setup_note if not m.setup_retry else None,
+        setup_retry=m.setup_retry,
     )
 
 

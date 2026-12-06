@@ -1,0 +1,459 @@
+"""``airplayctl ensure``: Einrichtung sicherstellen, idempotent, ohne Neustart (R-10, 0.1.1).
+
+Zwei Aufrufer:
+
+* **Die Unit selbst** (``ExecStartPre=airplayctl ensure --prestart`` in der Paket-Unit
+  ``/usr/lib/systemd/user/pipewire-airplay-gui-discover.service``): fehlt ``discover.conf``, wird sie erzeugt –
+  mit kurzer Gerätesuche (pw-dump + Avahi, :data:`PRESTART_AVAHI_S`) die volle Config wie bei ``apply``, sonst
+  (Avahi/Netz/PipeWire nicht da, gi fehlt, Config fehlerhaft) eine **Start-Config** aus lokalen Dateien
+  (``airplay.config.mode = "start"``: nur die Auffangregel mit den Ausblende-Regeln aus config.yaml/settings.yaml
+  und state.json). ``--prestart`` ruft **kein** ``systemctl`` auf (die Unit startet ja gerade) und scheitert nicht
+  an fehlendem Netz – sonst liefe der Dienst in die Neustart-Schleife (``StartLimitBurst``). Exit ≠ 0 nur, wenn
+  die Datei nicht geschrieben werden kann.
+* **Tray/Mensch** (``airplayctl ensure [--json] [--refresh]``): Unit vorhanden (Paket oder ~/.config)?
+
+  1. maskiert (``airplayctl uninstall`` bei installiertem Paket) → nichts tun, Fehler ``masked`` mit Hinweis
+     ``airplayctl install --yes`` (der Wunsch des Nutzers wird respektiert);
+  2. gar keine Unit (pipx ohne ``install``) → ``install --yes`` (wie bisher der Tray);
+  3. sonst: nicht eingeschaltet → ``systemctl --user enable`` (nur die eigene Unit); ``discover.conf`` fehlt →
+     ``apply --yes`` (schreibt sie und **startet** den Dienst; scheitert apply an Avahi/PipeWire → Start-Config);
+     Dienst steht → ``systemctl --user start`` (nie ``restart``).
+  4. Ausgänge, die der eigene Prozess über die Auffang- bzw. Rechner-Regel angelegt hat (``airplay.managed``, aber
+     kein ``airplay.<id>``: neue Geräte seit dem letzten apply), stehen in ``unmapped_outputs``. Nur mit
+     ``--refresh`` folgt ``apply --yes`` (eigener Dienst startet neu, nicht bei hörbarem Ton → Hinweis), danach
+     haben sie eigene Regeln mit ``airplay.<id>`` und lesbarem Namen.
+
+Nie: pipewire, pipewire-pulse oder wireplumber anfassen (ADR-0005), WirePlumber-Dateien schreiben, sudo.
+
+JSON (``--json``, ``schema_version`` 1): ``ok``, ``changed`` (False = war schon eingerichtet), ``error``
+(``null`` oder ``{code, message}``; Codes ``masked``, ``systemd_unavailable``, ``install_failed``,
+``start_failed``, ``config_write_failed``, ``apply_failed``), ``config`` (``{path, created, mode}``; mode ``voll`` |
+``uebergang`` | ``start`` | ``null`` = war schon da), ``unit`` (``{source: package|user|none, path,
+enabled_before, active_before}``), ``enabled``, ``started``, ``installed``, ``applied``, ``unmapped_outputs``,
+``refreshed``, ``warnings``, ``hints``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from pwairplay.config import load as load_config
+from pwairplay.errors import BusyStreaming, PwairplayError
+from pwairplay.i18n import _
+from pwairplay.services import program_state
+from pwairplay.services.discover import (
+    DISCOVER_UNIT,
+    OWN_NODE_PREFIX,
+    PACKAGE_UNIT_DIRS,
+    hidden_offline_patterns,
+    plan_rules,
+    render_conf,
+)
+from pwairplay.system.files import atomic_write_bytes
+from pwairplay.system.paths import Paths
+
+if TYPE_CHECKING:
+    from pwairplay.services.apply import ApplyResult
+    from pwairplay.services.discover import UnitInfo
+    from pwairplay.state.graph import PwGraph
+    from pwairplay.system.context import SystemContext
+
+SCHEMA_VERSION = 1
+#: Kurze Gerätesuche in ExecStartPre (systemd wartet; TimeoutStartSec der Unit reicht mit Reserve).
+PRESTART_AVAHI_S = 3.0
+START_WAIT_S = 15.0
+_LEGACY_DIRS = ("etc/pipewire/pipewire.conf.d", "usr/share/pipewire/pipewire.conf.d")
+
+
+class EnsureError(PwairplayError):
+    code = "ensure_failed"
+
+
+# ---------------------------------------------------------------- rein / nur lesen
+
+
+def unit_source(info: UnitInfo, home: Path) -> str:
+    """``package`` (Unit unter /usr/lib|/etc/systemd/user), ``user`` (~/.config/systemd/user) oder ``none``."""
+    if not info.loaded:
+        return "none"
+    frag = info.fragment_path
+    if frag.startswith("/") and any(frag.startswith("/" + d + "/") for d in PACKAGE_UNIT_DIRS):
+        return "package"
+    if frag:
+        return "user" if frag.startswith(str(home)) else "package"
+    return "user"
+
+
+def legacy_discover_offline(home_config: Path, fs_root: Path = Path("/")) -> list[str]:
+    """Configs, die raop-discover ins **Haupt**-PipeWire laden (nur Dateien lesen, kein pw-dump). Dann läuft das
+    alte Modul (PipeWire liest sie beim Start), und die Start-Config darf keine Auffangregel haben (Duplikate)."""
+    from pwairplay.services.uninstall import owns_file
+
+    cands: list[Path] = [home_config / "pipewire" / "pipewire.conf"]
+    dirs = [home_config / "pipewire" / "pipewire.conf.d", *(fs_root / d for d in _LEGACY_DIRS)]
+    for d in dirs:
+        try:
+            cands += sorted(p for p in d.iterdir() if p.name.endswith(".conf"))
+        except OSError:
+            continue
+    hits: list[str] = []
+    for p in cands:
+        try:
+            data = p.read_bytes()
+        except OSError:
+            continue
+        if owns_file("legacy_discover_conf", data):
+            hits.append(str(p))
+    return hits
+
+
+def start_config(paths: Paths, *, legacy: bool) -> tuple[str, list[str]]:
+    """Start-Config ohne Gerätesuche: Auffangregel (nur IPv4) mit den Ausblende-Regeln. Mit Altlast oder
+    fehlerhafter config.yaml/settings.yaml: **keine** Regel (der Prozess läuft, legt aber nichts an; das nächste
+    ``apply`` holt die Ausgänge nach)."""
+    warnings: list[str] = []
+    loaded = load_config(paths)
+    state = program_state.load(paths)
+    if loaded.errors:
+        warnings.append(
+            _(
+                "config.yaml/settings.yaml fehlerhaft: Start-Config ohne Regeln (airplayctl check, dann apply)."
+            )
+        )
+        plan = plan_rules([], transition=True)
+    else:
+        cfg = loaded.config
+        exclude = hidden_offline_patterns(cfg.rules.hide_ids, state.targets, ())
+        plan = plan_rules([], hide=cfg.rules.hide, transition=legacy, exclude_ere=exclude)
+        if legacy:
+            warnings.append(
+                _(
+                    "raop-discover läuft noch im Haupt-PipeWire (alte Einrichtung): Start-Config ohne Auffangregel, "
+                    "keine Duplikate. airplayctl install --yes räumt die alte Einrichtung auf."
+                )
+            )
+    return render_conf(plan, mode="start"), warnings
+
+
+def unmapped_outputs(graph: PwGraph) -> list[str]:
+    """Eigene Ausgänge ohne eigene Regel: ``airplay.managed`` gesetzt (Auffang-/Rechner-Regel), Name nicht
+    ``airplay.<id>`` – z. B. ``raop_sink.<rechner>.<ip>.<port>`` eines Geräts, das nach dem letzten apply kam."""
+    out: list[str] = []
+    for n in sorted(graph.nodes.values(), key=lambda n: n.id):
+        managed = n.props.get("airplay.managed")
+        if (
+            n.media_class == "Audio/Sink"
+            and managed in (True, "true", "1")
+            and not n.name.startswith(OWN_NODE_PREFIX)
+        ):
+            out.append(n.name or str(n.id))
+    return out
+
+
+# ---------------------------------------------------------------- Ergebnis
+
+
+@dataclass
+class EnsureResult:
+    prestart: bool
+    config_path: str
+    config_created: bool = False
+    config_mode: str | None = None
+    unit_source: str = "none"
+    unit_path: str = ""
+    enabled_before: str = ""
+    active_before: str = ""
+    enabled: bool = False
+    started: bool = False
+    installed: bool = False
+    applied: ApplyResult | None = None
+    unmapped: list[str] = field(default_factory=list)
+    refreshed: bool = False
+    warnings: list[str] = field(default_factory=list)
+    hints: list[str] = field(default_factory=list)
+    error: tuple[str, str] | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+    @property
+    def changed(self) -> bool:
+        return bool(
+            self.config_created
+            or self.enabled
+            or self.started
+            or self.installed
+            or self.refreshed
+            or (self.applied is not None and (self.applied.started or self.applied.restarted))
+        )
+
+
+def to_json(res: EnsureResult) -> dict[str, Any]:
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "command": "ensure",
+        "prestart": res.prestart,
+        "ok": res.ok,
+        "changed": res.changed,
+        "error": None if res.error is None else {"code": res.error[0], "message": res.error[1]},
+        "config": {"path": res.config_path, "created": res.config_created, "mode": res.config_mode},
+        "unit": {
+            "source": res.unit_source,
+            "path": res.unit_path or None,
+            "enabled_before": res.enabled_before or None,
+            "active_before": res.active_before or None,
+        },
+        "enabled": res.enabled,
+        "started": res.started,
+        "installed": res.installed,
+        "applied": res.applied is not None,
+        "unmapped_outputs": list(res.unmapped),
+        "refreshed": res.refreshed,
+        "warnings": list(res.warnings),
+        "hints": list(res.hints),
+    }
+
+
+def format_text(res: EnsureResult) -> str:
+    lines: list[str] = []
+    if res.config_created:
+        lines.append(
+            _("Discover-Config erzeugt ({mode}): {path}").format(mode=res.config_mode, path=res.config_path)
+        )
+    elif res.ok and not res.installed:
+        lines.append(_("Discover-Config vorhanden: {path}").format(path=res.config_path))
+    if res.installed:
+        lines.append(_("Eingerichtet über airplayctl install --yes (keine Unit vorhanden)."))
+    if res.enabled:
+        lines.append(_("Suchdienst eingeschaltet: {unit}").format(unit=DISCOVER_UNIT))
+    if res.started or (res.applied is not None and res.applied.started):
+        lines.append(_("Suchdienst gestartet."))
+    if res.unmapped:
+        lines.append(
+            _("Ausgänge ohne eigene Regel (neue Geräte): {list}").format(list=", ".join(res.unmapped))
+        )
+    if res.refreshed:
+        lines.append(_("apply ausgeführt: sie haben jetzt eigene Ausgänge airplay.<id>."))
+    if res.ok and not res.changed and not res.prestart:
+        lines.append(_("War schon eingerichtet, nichts geändert."))
+    for w in res.warnings:
+        lines.append(_("Warnung: {text}").format(text=w))
+    for h in res.hints:
+        lines.append(_("Hinweis: {text}").format(text=h))
+    if res.error is not None:
+        lines.append(_("Fehler: {text}").format(text=res.error[1]))
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+# ---------------------------------------------------------------- Config
+
+
+def _write_conf(paths: Paths, text: str) -> bool:
+    """Atomar schreiben, nur wenn sie (noch) fehlt. True = geschrieben."""
+    if paths.discover_conf.exists():
+        return False
+    paths.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    atomic_write_bytes(paths.discover_conf, text.encode("utf-8"), mode=0o644)
+    return True
+
+
+def ensure_config(
+    res: EnsureResult,
+    paths: Paths,
+    make_ctx: Callable[[], SystemContext] | None,
+    *,
+    fs_root: Path = Path("/"),
+) -> None:
+    """``discover.conf`` erzeugen, wenn sie fehlt: erst voll (kurze Gerätesuche), sonst Start-Config. Schreibt
+    nichts anderes als discover.conf und state.json, startet nichts."""
+    if paths.discover_conf.exists():
+        return
+    text: str | None = None
+    mode = "start"
+    if make_ctx is not None:
+        try:
+            from pwairplay.services.apply import _ids, prepare
+            from pwairplay.services.discover import update_known
+
+            ctx = make_ctx()
+            p = prepare(ctx, avahi_timeout=PRESTART_AVAHI_S)
+            # Mit Altlast im Haupt-PipeWire: die Übergangsregeln (ohne Duplikate); apply stellt später um.
+            text = p.active_text if p.transition else p.full_text
+            mode = "uebergang" if p.transition else "voll"
+            res.warnings += p.warnings
+            state = update_known(p.state, p.snap.services, _ids(p.report), p.legacy, ctx.clock())
+            program_state.save(paths, state)
+        except Exception as exc:  # noqa: BLE001 - nie am Netz/Avahi/gi scheitern (Neustart-Schleife)
+            res.warnings.append(
+                _("Gerätesuche nicht möglich ({detail}), Start-Config ohne Geräteliste.").format(
+                    detail=str(exc)[:200] or type(exc).__name__
+                )
+            )
+            text = None
+    if text is None:
+        legacy = bool(legacy_discover_offline(paths.config_dir.parent, fs_root))
+        text, warns = start_config(paths, legacy=legacy)
+        res.warnings += warns
+        mode = "start"
+    try:
+        if _write_conf(paths, text):
+            res.config_created, res.config_mode = True, mode
+    except OSError as exc:
+        res.error = (
+            "config_write_failed",
+            _("{path} nicht schreibbar: {detail}").format(
+                path=paths.discover_conf, detail=exc.strerror or exc
+            ),
+        )
+
+
+def prestart(
+    paths: Paths, make_ctx: Callable[[], SystemContext] | None, *, fs_root: Path = Path("/")
+) -> EnsureResult:
+    """ExecStartPre: nur ``discover.conf`` sicherstellen (kein systemctl)."""
+    res = EnsureResult(prestart=True, config_path=str(paths.discover_conf))
+    ensure_config(res, paths, make_ctx, fs_root=fs_root)
+    return res
+
+
+# ---------------------------------------------------------------- ensure (Tray/Mensch)
+
+
+def ensure(
+    ctx: SystemContext,
+    *,
+    refresh: bool = False,
+    fs_root: Path = Path("/"),
+    on_step: Callable[[str], None] | None = None,
+    wait_s: float = START_WAIT_S,
+) -> EnsureResult:
+    from pwairplay.services.apply import _systemctl, apply, unit_info, verify
+
+    def step(text: str) -> None:
+        if on_step is not None:
+            on_step(text)
+
+    paths = ctx.paths
+    res = EnsureResult(prestart=False, config_path=str(paths.discover_conf))
+    info = unit_info(ctx)
+    home = Path(ctx.env.get("HOME") or paths.config_dir.parent.parent)
+    res.unit_source = unit_source(info, home)
+    res.unit_path = info.fragment_path
+    res.enabled_before = info.unit_file_state
+    res.active_before = info.active_state
+    if info.error is not None:
+        res.error = (
+            "systemd_unavailable",
+            _("systemd-Benutzerinstanz nicht erreichbar: {detail}").format(detail=info.error),
+        )
+        return res
+    if info.masked:
+        res.error = (
+            "masked",
+            _(
+                "Der Suchdienst ist für diesen Benutzer abgeschaltet (maskiert, z. B. durch airplayctl uninstall). "
+                "Wieder einschalten: airplayctl install --yes"
+            ),
+        )
+        return res
+    if not info.loaded:
+        # Keine Unit (pipx ohne install): wie bisher der Tray → install --yes.
+        from pwairplay.services.install import install
+
+        step(_("Keine Unit vorhanden: airplayctl install --yes"))
+        inst = install(ctx, yes=True, on_step=on_step)
+        res.installed = True
+        res.applied = inst.apply
+        res.hints += inst.hints
+        if not inst.ok:
+            msg = "; ".join(inst.errors) or (inst.apply.error if inst.apply and inst.apply.error else "")
+            res.error = ("install_failed", msg or _("install fehlgeschlagen"))
+        res.config_created = paths.discover_conf.exists()
+        return res
+
+    try:
+        if not info.enabled:
+            step(_("systemctl --user enable {unit}").format(unit=DISCOVER_UNIT))
+            r = _systemctl(ctx, "enable", DISCOVER_UNIT)
+            if not r.ok:
+                res.warnings.append(
+                    _("Einschalten fehlgeschlagen: {detail}").format(detail=r.stderr.strip()[:200])
+                )
+            else:
+                res.enabled = True
+        starting = info.active_state in ("activating", "reloading")
+        if not paths.discover_conf.exists() and not info.active and not starting:
+            step(_("Regeln erzeugen und Suchdienst starten (apply)"))
+            try:
+                applied = apply(ctx, yes=True, wait_s=wait_s, on_step=on_step)
+                res.applied = applied
+                res.config_created = paths.discover_conf.exists()
+                res.config_mode = "voll" if res.config_created else None
+                if not applied.ok:
+                    res.error = ("apply_failed", applied.error or _("apply fehlgeschlagen"))
+                return _finish(ctx, res, refresh=False)
+            except PwairplayError as exc:
+                res.warnings.append(
+                    _("apply nicht möglich ({detail}), Start-Config ohne Geräteliste.").format(detail=exc)
+                )
+                ensure_config(res, paths, None, fs_root=fs_root)
+                if res.error is not None:
+                    return res
+        elif not paths.discover_conf.exists():
+            ensure_config(res, paths, lambda: ctx, fs_root=fs_root)
+            if res.error is not None:
+                return res
+        if not info.active and not starting:
+            step(_("systemctl --user start {unit}").format(unit=DISCOVER_UNIT))
+            r = _systemctl(ctx, "start", DISCOVER_UNIT)
+            ok, why, _pid = (False, r.stderr.strip()[:300], None) if not r.ok else verify(ctx, wait_s)
+            if not ok:
+                res.error = ("start_failed", _("Suchdienst startet nicht: {why}").format(why=why))
+                return res
+            res.started = True
+            return _finish(ctx, res, refresh=refresh)
+    except PwairplayError as exc:
+        res.error = ("start_failed", str(exc))
+        return res
+    return _finish(ctx, res, refresh=refresh)
+
+
+def _finish(ctx: SystemContext, res: EnsureResult, *, refresh: bool) -> EnsureResult:
+    from pwairplay.services.apply import apply, read_graph
+
+    graph = read_graph(ctx)
+    if graph is None:
+        return res
+    res.unmapped = unmapped_outputs(graph)
+    if res.unmapped and refresh and res.ok:
+        try:
+            applied = apply(ctx, yes=True)
+        except BusyStreaming:
+            res.hints.append(
+                _(
+                    "Über einen AirPlay-Ausgang läuft gerade Ton: Neu einlesen (apply) später, dann bekommen die neuen "
+                    "Geräte eigene Ausgänge."
+                )
+            )
+            return res
+        except PwairplayError as exc:
+            res.warnings.append(_("apply nicht möglich: {detail}").format(detail=exc))
+            return res
+        res.applied = applied
+        if applied.ok:
+            res.refreshed = True
+            g2 = read_graph(ctx)
+            res.unmapped = unmapped_outputs(g2) if g2 is not None else res.unmapped
+        else:
+            res.error = ("apply_failed", applied.error or _("apply fehlgeschlagen"))
+    elif res.unmapped and not refresh:
+        res.hints.append(
+            _(
+                "Neue Geräte haben noch keinen eigenen Ausgang airplay.<id>: airplayctl apply --yes (bzw. Neu einlesen)."
+            )
+        )
+    return res

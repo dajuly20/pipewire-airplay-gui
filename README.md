@@ -1,10 +1,26 @@
 # PipeWire AirPlay GUI (RAOP) – `pipewire-airplay-gui`
 
+**Code:** https://github.com/dajuly20/pipewire-airplay-gui · **Downloads:** [Releases](https://github.com/dajuly20/pipewire-airplay-gui/releases)
+
+```bash
+wget https://github.com/dajuly20/pipewire-airplay-gui/releases/download/v0.1.0/pipewire-airplay-gui_0.1.0_all.deb
+sudo apt install ./pipewire-airplay-gui_0.1.0_all.deb
+```
+
+Bei 0.1.0 danach einmal `airplayctl install --yes` (ohne sudo). Ab 0.1.1 startet alles nach der Installation von
+selbst.
+
+**Erste Schritte:**
+1. `airplayctl check` – prüft, ob alles da ist (ändert nichts).
+2. Tray-Symbol (rote Note) anklicken → Lautsprecher wählen; er wird zum Standardausgang.
+3. Im Tray „Alle Ziele …“ öffnet das Fenster mit allen Lautsprechern, Ausblenden (★) und Diagnose.
+4. `airplayctl status` – zeigt Lautsprecher, Adressen, Ausgänge und was gerade wohin spielt.
+
 > **Installieren:** `.deb` aus den GitHub-Releases, `pipx` oder klonen + `make install` – siehe [Installation](#installation) · Ausführlich: [INSTALL.md](INSTALL.md).
 
-> **Stand: Version 0.1.0 (Alpha).** Heute gibt es die Kommandozeile `airplayctl` mit `check`, `install`,
-> `apply`, `status`, `uninstall`, `hide` und `show`: Sie richtet den eigenen Suchdienst ein, und die AirPlay-Lautsprecher erscheinen
-> als Ausgänge. Dazu gibt es einen ersten **Tray** mit Fenster (`pipewire-airplay-gui`, Probestand). Als Paket gibt
+> **Stand: Version 0.1.1 (Alpha).** Heute gibt es die Kommandozeile `airplayctl` mit `check`, `install`,
+> `ensure`, `apply`, `status`, `uninstall`, `hide` und `show`. Mit dem `.deb` richtet sich der eigene Suchdienst
+> nach der Installation selbst ein, und die AirPlay-Lautsprecher erscheinen als Ausgänge. Dazu gibt es einen ersten **Tray** mit Fenster (`pipewire-airplay-gui`, Probestand). Als Paket gibt
 > es bisher nur das `.deb` (Debian, Ubuntu, Linux Mint); AUR, PPA, COPR, Flatpak und Snap sind geplant. Ein
 > Hörtest mit dem neuen Suchdienst steht noch aus.
 
@@ -51,15 +67,18 @@ Geplant (Fenster, Phase 2):
   - GNOME: nur mit der Erweiterung „AppIndicator and KStatusNotifierItem Support“.
 - Rechner und Lautsprecher im selben Netz.
 
-Ob alles da ist, prüft `airplayctl check` (und `airplayctl install` vor dem Einrichten). Ohne Oberfläche läuft
+Ob alles da ist, prüft `airplayctl check` (bei fehlenden Paketen mit dem passenden Befehl für Debian/Ubuntu/Mint,
+Fedora, Arch oder openSUSE). Ohne Oberfläche läuft
 `airplayctl` auch allein, zum Beispiel per SSH. Für das Tray-Symbol braucht es zusätzlich `gir1.2-gtk-3.0` und je
 nach Desktop `gir1.2-xapp-1.0` (Cinnamon) bzw. `gir1.2-ayatanaappindicator3-0.1` (übrige); `airplayctl check` meldet,
 was fehlt. Ohne Tray-Bereich öffnet sich ein Fenster.
 
 ## Installation
 
-Drei Wege, alle für Version 0.1.0. Nach dem Installieren richtet jeder Benutzer einmal `airplayctl install --yes`
-ein (bei `make install` passiert das automatisch). PipeWire wird dabei nie neu gestartet.
+Drei Wege. Mit dem `.deb` ab 0.1.1 ist danach nichts mehr zu tun: der Suchdienst ist für alle Benutzer
+eingeschaltet, startet sofort und bei jeder Anmeldung und richtet sich beim ersten Start selbst ein
+(`airplayctl install` ist optional). Bei pipx richtet jeder Benutzer einmal `airplayctl install --yes` ein, bei
+`make install` passiert das automatisch. PipeWire wird dabei nie neu gestartet.
 
 | Weg | Für | Programm liegt | Entfernen |
 |---|---|---|---|
@@ -75,31 +94,37 @@ Das Paket aus den [GitHub-Releases](https://github.com/dajuly20/pipewire-airplay
 ```bash
 wget https://github.com/dajuly20/pipewire-airplay-gui/releases/download/v0.1.0/pipewire-airplay-gui_0.1.0_all.deb
 sudo apt install ./pipewire-airplay-gui_0.1.0_all.deb
-airplayctl install --yes        # einmal je Benutzer, ohne sudo: Suchdienst einrichten und starten, Tray starten
+airplayctl install --yes        # nur bei 0.1.0: einmal je Benutzer, ohne sudo
 ```
 
-Das Paket legt Programm, Starter im Menü, Symbol und den Tray-Autostart (`/etc/xdg/autostart/`) an. Den
-Suchdienst richtet erst `airplayctl install --yes` ein, für deinen Benutzer. Bis dahin zeigt der Tray „Suchdienst
-nicht eingerichtet“.
+Das Paket legt Programm, Starter im Menü, Symbol, den Tray-Autostart (`/etc/xdg/autostart/`) und ab 0.1.1 den
+Suchdienst `/usr/lib/systemd/user/pipewire-airplay-gui-discover.service` an. Der ist für alle Benutzer
+eingeschaltet; die Installation startet ihn in laufenden Sitzungen sofort, sonst startet er bei der nächsten
+Anmeldung. Beim ersten Start erzeugt er seine Config selbst (`airplayctl ensure --prestart`, mit kurzer
+Gerätesuche). Der Tray startet bei der nächsten Anmeldung – oder gleich über das Anwendungsmenü („PipeWire AirPlay“).
 
 **Aktualisieren:** neues `.deb` laden und wieder mit `sudo apt install ./…deb` installieren.
 
 **Entfernen:**
 
 ```bash
-airplayctl uninstall --yes                  # Einrichtung entfernen (mit Sicherung), für jeden Benutzer, der es eingerichtet hat
-sudo apt remove pipewire-airplay-gui        # Programm entfernen (purge entfernt auch den Tray-Autostart in /etc)
+sudo apt remove pipewire-airplay-gui        # ab 0.1.1: hält den Suchdienst in laufenden Sitzungen an, entfernt alles
+airplayctl uninstall --yes                  # nur für dich abschalten, Paket bleibt (Suchdienst maskiert, Tray-Autostart aus)
 ```
 
-**Pflicht: erst `airplayctl uninstall --yes`, dann `apt remove`.** Der Suchdienst ist ein eigener
+Ab 0.1.1 genügt `apt remove`; `airplayctl uninstall --yes` braucht es nur noch, wenn ein Benutzer es für sich
+abschalten will, während das Paket bleibt (wieder einschalten: `airplayctl install --yes`), oder um eine Einrichtung
+aus 0.1.0 (`~/.config/systemd/user/…`) samt Sicherung zu entfernen. Für 0.1.0 gilt noch:
+
+**0.1.0: erst `airplayctl uninstall --yes`, dann `apt remove`.** Der Suchdienst ist ein eigener
 `/usr/bin/pipewire`-Prozess; `apt remove` allein beendet ihn nicht, er läuft weiter und legt weiter
 AirPlay-Ausgänge an. Schon ohne uninstall entfernt? Paket wieder installieren, `airplayctl uninstall --yes`,
 dann erneut `sudo apt remove pipewire-airplay-gui`. Ohne Paket geht es von Hand:
 `systemctl --user disable --now pipewire-airplay-gui-discover.service`, die Unit unter
 `~/.config/systemd/user/` löschen, `systemctl --user daemon-reload`.
 
-Nach `airplayctl uninstall` bei noch installiertem Paket startet der Tray beim nächsten Anmelden aus
-`/etc/xdg/autostart/` und zeigt „nicht eingerichtet“, bis das Paket entfernt ist.
+Bei 0.1.0 startete der Tray nach `airplayctl uninstall` beim nächsten Anmelden wieder aus `/etc/xdg/autostart/`;
+ab 0.1.1 legt `uninstall` dafür eine abschaltende Datei in `~/.config/autostart/` an.
 
 ### b) pipx (alle Distributionen)
 
@@ -506,7 +531,8 @@ nicht plötzlich aus dem Laptop.
 |---|---|---|
 | `airplayctl check [--json]` | Voraussetzungen, Suchdienst, alte Einrichtung, Firewall prüfen | nein |
 | `airplayctl status [--json]` | Lautsprecher, Adressen, Ausgänge, Programme, Suchdienst anzeigen | nein |
-| `airplayctl install [--yes] [--force]` | einrichten und starten | nur mit `--yes` |
+| `airplayctl install [--yes] [--force]` | einrichten und starten (nach dem `.deb` ab 0.1.1 optional) | nur mit `--yes` |
+| `airplayctl ensure [--refresh] [--json]` | Einrichtung sicherstellen: fehlende Config erzeugen, eigenen Dienst einschalten und starten (nie neu starten); ohne Unit wie `install --yes`; `--refresh` holt für neue Geräte eigene Ausgänge nach | ja, idempotent |
 | `airplayctl apply [--yes] [--force] [--quiet] [--json]` | Regeln neu erzeugen, nur den eigenen Suchdienst neu starten | nur mit `--yes` |
 | `airplayctl uninstall [--yes] [--force] [--restore …] [--json]` | Einrichtung entfernen bzw. zurückholen | nur mit `--yes` |
 | `airplayctl hide <id>… \| --direct [--yes] [--no-apply] [--force] [--json]` | Ziele ausblenden (kein Ausgang); `--direct` = nur Ziele über Music Assistant behalten | nur mit `--yes` |

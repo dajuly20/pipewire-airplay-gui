@@ -14,7 +14,8 @@ zu Hause auf Cinnamon. Music Assistant ist nur ein Ziel, keine Integration.
 | `KONZEPT-GUI-v1.md`, `REVIEW-2026-12-05.md` | Vorgeschichte, Review von setup-airplay.sh |
 | `BACKLOG.md` | Product Backlog + aktueller Sprint |
 | `Makefile` | `make install` (check → Altlasten entfernen → pipx → `airplayctl install --yes`, startet den Suchdienst sofort), `make uninstall`, `check` (ruft `airplayctl check`), `status`, `test` |
-| `src/pwairplay/cli/__init__.py` | `airplayctl` mit `check`, `status`, `apply`, `install`, `uninstall`, `hide`, `show` (ändernde Befehle ohne `--yes` = Probelauf) |
+| `src/pwairplay/cli/__init__.py` | `airplayctl` mit `check`, `status`, `apply`, `install`, `ensure`, `uninstall`, `hide`, `show` (ändernde Befehle ohne `--yes` = Probelauf; `ensure` ist idempotent) |
+| `src/pwairplay/services/ensure.py` | R-10 (0.1.1): `ensure --prestart` (ExecStartPre der Paket-Unit: fehlende discover.conf erzeugen, voll oder Start-Config, kein systemctl) und `ensure` (Tray: einschalten/starten, nie restart; ohne Unit → install; maskiert → nichts) |
 | `src/pwairplay/config/__init__.py` | ADR-0003: `config.yaml` (nur Mensch) + `settings.yaml` (nur Programm) laden, prüfen, zusammenführen (Listen vereinigt, sonst config.yaml gewinnt); `update_settings` = einziger Schreibweg (atomar, `.bak`, unbekannte Schlüssel bleiben); Fehler → apply verweigert, Exit 78 |
 | `src/pwairplay/services/busy.py`, `hide_now.py` | S2-16: „belegt“ nur bei hörbarem Ton (Pegel am Monitor ≥ −60 dBFS, nur betroffene Ausgänge); Ausblenden ohne Neustart = eigene `airplay.<id>`-Nodes zerstören (`OwnNodeDestroyGrant`), Neustart nachgeholt (`apply-pending`) |
 | `src/pwairplay/services/visibility.py` | S2-9 Ziele aus-/einblenden: `set_hidden`, `hidden_ids`, `only_music_assistant`, `show_all`, `visibility` (Zeilen fürs Fenster, `locked` = in config.yaml/Muster), `is_music_assistant`; speichert `rules.hide_ids` in settings.yaml, wirksam per apply |

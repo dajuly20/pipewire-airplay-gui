@@ -1,3 +1,15 @@
+pipewire-airplay-gui (0.1.1) unstable; urgency=medium
+
+  * Startet nach der Installation von selbst (R-10): User-Unit
+    pipewire-airplay-gui-discover.service unter /usr/lib/systemd/user,
+    global eingeschaltet, richtet sich beim ersten Start selbst ein
+    (airplayctl ensure --prestart); Sofortstart in laufenden Sitzungen.
+  * airplayctl ensure, uninstall maskiert bei installiertem Paket nur für
+    den Benutzer, Paketnamen je Distribution in airplayctl check.
+    Einzelheiten in CHANGELOG.md.
+
+ -- Julian Wiche <7774238+dajuly20@users.noreply.github.com>  Sun, 06 Dec 2026 20:00:00 +0100
+
 pipewire-airplay-gui (0.1.0) unstable; urgency=medium
 
   * Erste installierbare Version (Alpha), Einzelheiten in CHANGELOG.md:

@@ -289,7 +289,7 @@ def test_select_output_releases_remembered_targets(tmp_path: Path) -> None:
     assert run_sync(mon.select_output(ONKYO), ctx.loop, timeout=10) == []
     assert r.calls == [
         ("wpctl", "set-default", "412"),
-        ("pw-metadata", "-n", "default", "501", "target.object", "-1"),
+        ("pw-metadata", "-n", "default", "--", "501", "target.object", "-1"),
     ]
     guard_argv(audio.release_target_argv(501, "target.node"))
     with pytest.raises(ValueError):
@@ -536,3 +536,23 @@ def test_tray_icons_red_note_and_distinct() -> None:
         texts[st] = svg
     assert "#e01b24" in texts[IconState.IDLE]  # Grundform: rote Note
     assert len(set(texts.values())) == len(texts)  # jeder Zustand eigene Form
+
+
+def test_release_target_argv_ends_options_before_minus_one() -> None:
+    """Julian live 13.12.: ``pw-metadata -n default 501 target.object -1`` → „invalid option -- '1'“.
+    Vor den Positionsargumenten muss ``--`` stehen, und der Guard muss das erlauben."""
+    from pwairplay.system.command import validate_argv
+
+    argv = audio.release_target_argv(501, "target.object")
+    assert argv[:4] == ["pw-metadata", "-n", "default", "--"]
+    assert argv[-1] == "-1"
+    validate_argv(argv)
+
+
+def test_error_text_for_popup_is_one_short_line() -> None:
+    exc = RuntimeError(
+        "pw-metadata: invalid option -- '1'\npw-metadata [options] [ id [ key ]]\n  -h, --help ..."
+    )
+    text = audio._first_line(exc)
+    assert "\n" not in text and text.startswith("pw-metadata: invalid option")
+    assert len(audio._first_line(RuntimeError("x" * 500))) <= 160

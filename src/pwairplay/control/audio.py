@@ -59,7 +59,9 @@ def release_target_argv(stream_id: int, key: str) -> list[str]:
     """Gemerktes Ziel eines Streams freigeben (Wert -1 = dem Standardausgang folgen, ADR-0005 Abschnitt 4)."""
     if key not in ("target.object", "target.node"):
         raise ValueError(f"kein Ziel-Schlüssel: {key!r}")
-    return ["pw-metadata", "-n", "default", str(int(stream_id)), key, "-1"]
+    # "--" vor den Positionsargumenten: sonst hält pw-metadata den Wert "-1" für eine Option
+    # ("invalid option -- '1'", Julian live 13.12.).
+    return ["pw-metadata", "-n", "default", "--", str(int(stream_id)), key, "-1"]
 
 
 def mute_argv(stream_serial: int, mute: bool) -> list[str]:
@@ -135,6 +137,13 @@ def set_mute(ctx: SystemContext, serials: Sequence[int], mute: bool) -> Op[list[
     return _each(ctx, [mute_argv(ser, mute) for ser in serials])
 
 
+def _first_line(exc: Exception, limit: int = 160) -> str:
+    """Kurzer Fehlertext für Tray/Popup: erste nicht leere Zeile, gekürzt (keine Hilfe-Ausgaben im Popup)."""
+    lines = [ln.strip() for ln in str(exc).splitlines() if ln.strip()]
+    text = lines[0] if lines else type(exc).__name__
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def _each(ctx: SystemContext, argvs: Sequence[Sequence[str]]) -> Op[list[str]]:
     def flow() -> Generator[Op[Any], Any, list[str]]:
         errors: list[str] = []
@@ -142,7 +151,7 @@ def _each(ctx: SystemContext, argvs: Sequence[Sequence[str]]) -> Op[list[str]]:
             try:
                 yield _checked(ctx, argv, PACTL_TIMEOUT_S)
             except PwairplayError as exc:
-                errors.append(f"{' '.join(argv[:2])}: {exc}")
+                errors.append(f"{' '.join(argv[:2])}: {_first_line(exc)}")
         return errors
 
     return spawn(flow(), ctx.loop)

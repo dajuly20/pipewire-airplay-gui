@@ -19,6 +19,11 @@ Alle nennenswerten Änderungen an pipewire-airplay-gui. Format nach
   (`peer_unreachable`, `no_session` oder leer); die Textausgabe zeigt „Gerät
   nicht verbunden – airplayctl reconnect <id>“.
 
+### Behoben
+- „Ausgang wählen“ gibt gemerkte Stream-Ziele jetzt wirklich frei: `pw-metadata … target.object -1` las `-1` als
+  Option, das Popup zeigte dann die komplette Hilfe von pw-metadata. Jetzt mit `--` davor; im Fehlerfall zeigt das
+  Popup nur noch eine kurze Zeile.
+
 ### Geändert
 - ADR-0005, Nachtrag „S3-6 Zombie-Sinks“.
 

@@ -30,6 +30,7 @@ Depends: ${python3:Depends},
          avahi-daemon,
          systemd,
 Recommends: pipewire-pulse,
+            nftables,
             gir1.2-gtk-3.0,
             gir1.2-ayatanaappindicator3-0.1 | gir1.2-xapp-1.0,
 Description: AirPlay speakers (RAOP) as PipeWire outputs, with tray and CLI
@@ -43,5 +44,11 @@ Description: AirPlay speakers (RAOP) as PipeWire outputs, with tray and CLI
  pipewire-airplay-gui. The discovery service is a systemd user unit that is
  enabled for all users and sets itself up on first start; nobody has to run
  "airplayctl install" after installing the package.
+ .
+ An optional system service (pipewire-airplay-gui-counters) counts, per
+ speaker, the packets the discovery service sends and receives, using an
+ nftables table that only counts and never blocks. It runs as a dynamic
+ user with CAP_NET_ADMIN only and lets the tray show the transfer rate and
+ whether the speaker still answers. Without nftables it stays inactive.
  .
  Only AirPlay 1 (RAOP) is supported, not AirPlay 2.

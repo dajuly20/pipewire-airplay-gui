@@ -4,6 +4,16 @@
 # airplayctl ensure nach einer Neuinstallation selbst auf).
 set -e
 
+# S3-15 (ADR-0007 §7): Rückfall, falls prerm die Tabelle nicht entfernen konnte (Python-Dateien sind hier schon
+# weg). Löscht nur die eigene Tabelle inet pwairplay; fehlt sie, passiert nichts.
+case "$1" in
+remove | purge)
+	if [ -z "${DPKG_ROOT:-}" ] && [ -x /usr/sbin/nft ]; then
+		/usr/sbin/nft delete table inet pwairplay >/dev/null 2>&1 || true
+	fi
+	;;
+esac
+
 if [ "$1" = "purge" ]; then
 	rm -rf -- "${DPKG_ROOT:-}/var/lib/pipewire-airplay-gui" || true
 fi

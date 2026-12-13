@@ -500,6 +500,11 @@ Klick das Menü. Ohne Tray-Bereich öffnet sich ein Fenster.
   (ausgeschaltet?)“ statt „streamt“, verbindet nach 30 s einmal von selbst neu (gedrosselt); nach drei Fehlversuchen: „antwortet nicht“.
   „Neu verbinden“ steht bei jedem eigenen AirPlay-Ausgang immer zur Verfügung, auch wenn das Tray nichts erkennt
   (z. B. wenn Music Assistant auf dem Gerät inzwischen etwas anderes spielt).
+- **Übertragung und Herzschlag (S3-15, kommt in 0.1.4, nur `.deb`):** Je Lautsprecher zeigen Tray, Fenster und
+  `airplayctl status`, wie viel gesendet wird und ob das Gerät noch antwortet („Empfänger antwortet seit 14 s nicht
+  mehr“). Die Zahlen liefert der Systemdienst `pipewire-airplay-gui-counters` (nftables, zählt nur). Music-Assistant-
+  Ziele teilen sich die Adresse des MA-Rechners, dort gelten die Zahlen gemeinsam. Ohne den Dienst (pipx, kein
+  nftables): „nicht verfügbar“.
 - **Neue Geräte (ab 0.1.3):** Taucht ein neues Gerät auf, während etwas über AirPlay verbunden ist (auch pausiert)
   oder ein AirPlay-Ziel Standardausgang ist, startet der Suchdienst **nicht** neu. Stattdessen erscheint die blaue
   Leiste „Neue Geräte gefunden … Jetzt übernehmen“; ohne Klick wird übernommen, sobald Ruhe ist. Bei jedem Neustart

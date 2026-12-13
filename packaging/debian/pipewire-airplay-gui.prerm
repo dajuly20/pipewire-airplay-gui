@@ -1,6 +1,7 @@
 #!/bin/sh
 # R-10 (0.1.1): Bei "apt remove" den eigenen Suchdienst in laufenden Sitzungen anhalten (nur diese Unit,
 # nie pipewire/pipewire-pulse/wireplumber, ADR-0005). Bei Upgrade bleibt er laufen.
+# Den System-Zähldienst (S3-15) stoppt das Snippet von dh_installsystemd (Platzhalter unten).
 set -e
 
 UNIT=pipewire-airplay-gui-discover.service
@@ -24,5 +25,13 @@ if [ "$1" = "remove" ]; then
 fi
 
 #DEBHELPER#
+
+# S3-15 (ADR-0007 §7): Nach dem Stoppen des Zähldienstes (Snippet oben) dessen nftables-Tabelle, traffic.json und
+# den leeren Laufzeitordner entfernen. Nur bei remove/deconfigure; bei upgrade bleiben Tabelle und Zähler.
+case "$1" in
+remove | deconfigure)
+	[ -x /usr/bin/python3 ] && /usr/bin/python3 -I -m pwairplay_counters --remove >/dev/null 2>&1 || true
+	;;
+esac
 
 exit 0

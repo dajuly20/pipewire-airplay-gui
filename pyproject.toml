@@ -88,7 +88,7 @@ ignore = ["E501"]
 # ---------------------------------------------------------------- mypy
 [tool.mypy]
 python_version = "3.10"
-files = ["src/pwairplay"]
+files = ["src/pwairplay", "src/pwairplay_counters"]
 strict = true
 warn_unreachable = true
 

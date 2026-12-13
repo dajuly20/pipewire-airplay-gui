@@ -41,7 +41,8 @@ sudo apt install ./pipewire-airplay-gui_0.1.3_all.deb
 ```
 
 `apt` installiert die Abhängigkeiten mit (PipeWire-Werkzeuge und RAOP-Module, `pactl`, WirePlumber, Avahi,
-Python-GObject, PyYAML; empfohlen: GTK 3 und AppIndicator bzw. XApp für den Tray). Das Paket legt ab:
+Python-GObject, PyYAML; empfohlen: GTK 3 und AppIndicator bzw. XApp für den Tray, ab 0.1.4 `nftables` für den
+Zähldienst). Das Paket legt ab:
 Programme `/usr/bin/airplayctl` und `/usr/bin/pipewire-airplay-gui`, Starter im Menü, Symbol, AppStream-Daten und
 den Tray-Autostart `/etc/xdg/autostart/io.github.dajuly20.PipewireAirplayGui.desktop`.
 
@@ -96,6 +97,20 @@ Ab 0.1.3: Neue Geräte werden nicht mehr mitten im Abspielen übernommen. Läuft
 zeigt der Tray die Leiste „Neue Geräte gefunden … Jetzt übernehmen“; sonst wird in Ruhe übernommen. Vor jedem
 Neustart des Suchdienstes werden die eigenen Ausgänge getrennt und danach Standardausgang und Streams zurückgeholt.
 
+Ab 0.1.4 (S3-15, ADR-0007): Das Paket bringt zusätzlich den **Systemdienst `pipewire-airplay-gui-counters`** mit und
+schaltet ihn ein. Er legt die nftables-Tabelle `inet pwairplay` an, die nur zählt (nichts sperren, nichts
+freigeben), und zwar nur die Pakete des eigenen Suchdienstes je Lautsprecher. Daraus zeigen Tray und
+`airplayctl status` Übertragungsrate und ob der Empfänger noch antwortet. Der Dienst läuft als flüchtiger Benutzer
+mit nur der Berechtigung `CAP_NET_ADMIN`. Ohne `nftables` startet er nicht; die Anzeige sagt dann „nicht verfügbar“.
+
+```bash
+systemctl status pipewire-airplay-gui-counters                 # läuft er?
+sudo systemctl disable --now pipewire-airplay-gui-counters     # abschalten (Tabelle bleibt bis zum Entfernen)
+sudo nft delete table inet pwairplay                           # Tabelle von Hand löschen (optional)
+```
+
+`apt remove` stoppt den Dienst und löscht Tabelle und `/run/pipewire-airplay-gui/traffic.json`.
+
 ---
 
 ## B) pipx (alle Distributionen)
@@ -114,7 +129,9 @@ pipx install --system-site-packages git+https://github.com/dajuly20/pipewire-air
 airplayctl install --yes
 ```
 
-`--system-site-packages` ist nötig, damit das Programm PyGObject (`gi`) aus der Distribution sieht. Meldet die
+`--system-site-packages` ist nötig, damit das Programm PyGObject (`gi`) aus der Distribution sieht. Den
+Zähldienst für Übertragungsrate und Herzschlag (ab 0.1.4) installiert pipx bewusst nicht: Er braucht
+Systemrechte und kommt nur aus dem `.deb`; ohne ihn zeigt das Tray „nicht verfügbar“. Meldet die
 Shell `command not found`, einmal `pipx ensurepath` ausführen und ein neues Terminal öffnen.
 
 **3. Aktualisieren:** `pipx install --force --system-site-packages git+https://github.com/dajuly20/pipewire-airplay-gui@v<neue-version>`,

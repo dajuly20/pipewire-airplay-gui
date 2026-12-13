@@ -31,6 +31,12 @@ if [[ "${1:-}" == "--inside" ]]; then
 	unit=pipewire-airplay-gui-discover.service
 	test -f /usr/lib/systemd/user/$unit || { echo "FEHLER: Paket-Unit fehlt"; exit 1; }
 	ls -l /etc/systemd/user/*.wants/$unit || { echo "FEHLER: Unit nicht global eingeschaltet"; exit 1; }
+	# S3-15: Zähldienst als System-Unit, eingeschaltet; Modul aus dem Systempfad importierbar (python3 -I).
+	cunit=pipewire-airplay-gui-counters.service
+	test -f /usr/lib/systemd/system/$cunit || { echo "FEHLER: Zähldienst-Unit fehlt"; exit 1; }
+	ls -l /etc/systemd/system/multi-user.target.wants/$cunit || { echo "FEHLER: Zähldienst nicht eingeschaltet"; exit 1; }
+	python3 -I -c 'import pwairplay_counters, sys; assert pwairplay_counters.__file__.startswith("/usr/lib/python3/"), pwairplay_counters.__file__; print("import pwairplay_counters ok")' \
+		|| { echo "FEHLER: pwairplay_counters nicht im Systempfad"; exit 1; }
 	as 'airplayctl ensure --prestart' || { echo "FEHLER: ensure --prestart"; exit 1; }
 	as 'grep -q "airplay.config.mode" ~/.local/state/pipewire-airplay-gui/discover.conf' \
 		|| { echo "FEHLER: keine discover.conf"; exit 1; }
@@ -41,7 +47,8 @@ if [[ "${1:-}" == "--inside" ]]; then
 	appstreamcli validate --no-net /usr/share/metainfo/io.github.dajuly20.PipewireAirplayGui.metainfo.xml
 	apt-get purge -y -qq pipewire-airplay-gui >/dev/null
 	if [[ -e /etc/xdg/autostart/io.github.dajuly20.PipewireAirplayGui.desktop ]] || command -v airplayctl >/dev/null \
-		|| ls /etc/systemd/user/*.wants/$unit >/dev/null 2>&1; then
+		|| ls /etc/systemd/user/*.wants/$unit >/dev/null 2>&1 \
+		|| ls /etc/systemd/system/*.wants/$cunit >/dev/null 2>&1 || [[ -e /usr/lib/systemd/system/$cunit ]]; then
 		echo "FEHLER: nach purge bleibt etwas übrig"; exit 1
 	fi
 	echo "OK: Installationstest bestanden"

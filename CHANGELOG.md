@@ -18,6 +18,14 @@ Alle nennenswerten Änderungen an pipewire-airplay-gui. Format nach
 - `status --json`: Feld `link` je Ausgang (`connected`, `not_connected`, `unknown`) und `link_reason`
   (`peer_unreachable`, `no_session` oder leer); die Textausgabe zeigt „Gerät
   nicht verbunden – airplayctl reconnect <id>“.
+- **Übertragungsrate und Empfänger-Herzschlag je Lautsprecher** (S3-15, ADR-0007): Der neue Systemdienst
+  `pipewire-airplay-gui-counters` zählt mit einer eigenen nftables-Tabelle (`inet pwairplay`, nur zählen, nie
+  blockieren) die Pakete des Suchdienstes je Ziel und schreibt alle 2 s `/run/pipewire-airplay-gui/traffic.json`.
+  Tray, Fenster und `airplayctl status` zeigen daraus „Übertragung: … Mbit/s raus · Antworten …/s“ und warnen, wenn
+  ein Empfänger seit über 10 s nicht mehr antwortet; `status --json` hat je Ausgang das Feld `traffic`. Der Dienst
+  läuft als flüchtiger Benutzer mit nur `CAP_NET_ADMIN`. Das `.deb` schaltet ihn bei der Installation ein,
+  `nftables` ist empfohlen (ohne nft bleibt er aus, die Anzeige sagt „nicht verfügbar“). pipx und `make install`
+  installieren ihn nicht.
 - **„Neu verbinden“ immer sichtbar** für jeden eigenen AirPlay-Ausgang (Popup-Zeile, Knopf neben „Trennen“,
   Fensterzeile, Diagnose, Menü „Neu verbinden ▸“), weil sich nicht jede verworfene Sitzung erkennen lässt (z. B.
   Music Assistant spielt auf dem Gerät inzwischen etwas anderes). Die Automatik verbindet weiter nur hängende

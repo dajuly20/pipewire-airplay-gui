@@ -29,6 +29,16 @@ execute_before_dh_installsystemduser:
 override_dh_installsystemduser:
 	dh_installsystemduser --name=pipewire-airplay-gui-discover
 
+# Zähldienst als System-Unit (S3-15, ADR-0007 §7): /usr/lib/systemd/system/pipewire-airplay-gui-counters.service,
+# bei der Installation eingeschaltet und gestartet (Julian 13.12.; dh_installsystemd-Standard: enable + start,
+# bei Upgrade Neustart nach dem Entpacken). Code kommt nur aus dem Systempaket (python3 -I -m pwairplay_counters).
+execute_before_dh_installsystemd:
+	install -m644 src/pwairplay_counters/systemd/pipewire-airplay-gui-counters.service \
+		debian/pipewire-airplay-gui.pipewire-airplay-gui-counters.service
+
+override_dh_installsystemd:
+	dh_installsystemd --name=pipewire-airplay-gui-counters
+
 # CHANGELOG.md liegt als Doku bei; changelog.gz bleibt debian/changelog (natives Paket).
 override_dh_installchangelogs:
 	dh_installchangelogs -XCHANGELOG.md

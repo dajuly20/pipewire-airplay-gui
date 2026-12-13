@@ -5,6 +5,8 @@ Alle nennenswerten Änderungen an pipewire-airplay-gui. Format nach
 
 ## [Unveröffentlicht]
 
+## [0.1.5] – 2026-12-13
+
 ### Behoben
 - **Tray zeigte keine Übertragungsrate** (0.1.4): Das Tray verglich den Zeitstempel des Zähldienstes (Zeit seit dem
   Rechnerstart) mit der Uhrzeit und hielt deshalb jeden Stand für veraltet. Jetzt erscheint die Rate in der Karte
@@ -158,7 +160,8 @@ PipeWire 1.0.5), auf anderen Systemen noch wenig erprobt.
 - Programme, die Pegel aller Ausgänge mitlesen (z. B. pavucontrol), wecken alle AirPlay-Lautsprecher.
 - Tray und Fenster sind ein erster Stand; „Kein Ton? Reparieren“, Programme- und Regeln-Seite fehlen noch.
 
-[Unveröffentlicht]: https://github.com/dajuly20/pipewire-airplay-gui/compare/v0.1.4...HEAD
+[Unveröffentlicht]: https://github.com/dajuly20/pipewire-airplay-gui/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/dajuly20/pipewire-airplay-gui/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/dajuly20/pipewire-airplay-gui/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/dajuly20/pipewire-airplay-gui/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/dajuly20/pipewire-airplay-gui/compare/v0.1.1...v0.1.2

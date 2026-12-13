@@ -1,3 +1,10 @@
+pipewire-airplay-gui (0.1.5) unstable; urgency=medium
+
+  * Tray zeigt die Übertragungsrate wieder an: Alter der Zählerstände in der
+    Zeitbasis des Zähldienstes (CLOCK_BOOTTIME) statt gegen die Uhrzeit.
+
+ -- Julian Wiche <7774238+dajuly20@users.noreply.github.com>  Sun, 13 Dec 2026 18:30:00 +0100
+
 pipewire-airplay-gui (0.1.4) unstable; urgency=medium
 
   * Hängende AirPlay-Ausgänge erkennen (Gerät ohne Strom oder im Standby):

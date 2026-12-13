@@ -759,3 +759,31 @@ def test_terminate_via_pidfd_on_own_child() -> None:
     finally:
         if child.poll() is None:
             child.kill()
+
+
+def _add_proc_raw(root: Path, pid: int, exe: str, cmdline: bytes, start: int, uid: int = UID) -> None:
+    add_proc(root, pid, exe, ["x"], start, uid)
+    (root / str(pid) / "cmdline").write_bytes(cmdline)
+
+
+def test_s3_9_single_string_cmdline_is_detected(tmp_path: Path) -> None:
+    """Julian live 13.12.: Chrome/Electron überschreiben den Prozesstitel, die ganze Befehlszeile steht als ein
+    Eintrag (ohne NUL-Trennung, mit Leerzeichen) in /proc/<pid>/cmdline. Vorher wurde so kein Audio-Dienst
+    erkannt (Mikro der Claude-App tot, Chrome spielte ins Leere)."""
+    root = tmp_path / "proc"
+    root.mkdir()
+    (root / "stat").write_text("cpu 0 0\nbtime 1796500000\n")
+    one = (CLAUDE + " " + " ".join(HELPER) + " --enable-features=A,B").encode()
+    _add_proc_raw(root, 10873, CLAUDE, one, 3000)  # Electron, ein String ohne NUL am Ende
+    _add_proc_raw(root, 14479, CHROME, (CHROME + " " + " ".join(HELPER)).encode() + b"\0", 3000)  # mit NUL
+    _add_proc_raw(root, 500, CHROME, (CHROME + " --type=renderer --utility-sub-type=audio").encode(), 3000)
+    _add_proc_raw(root, 501, "/usr/bin/firefox", ("/usr/bin/firefox " + " ".join(HELPER)).encode(), 3000)
+    found = sorted(i.pid for i in rp.stale_helpers(root, 5000, UID))
+    assert found == [10873, 14479]
+
+
+def test_s3_9_helper_args_only_splits_single_entry() -> None:
+    assert rp.helper_args(("/a b/c", "--type=utility")) == ("/a b/c", "--type=utility")
+    assert rp.helper_args(("/x --type=utility  --y",)) == ("/x", "--type=utility", "--y")
+    assert rp.helper_args(("/x",)) == ("/x",)
+    assert rp.helper_args(()) == ()

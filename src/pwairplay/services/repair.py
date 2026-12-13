@@ -414,9 +414,22 @@ def repair_mics(
 # ---------------------------------------------------------------- b) Audio-Hilfsprozesse
 
 
+def helper_args(argv: Sequence[str]) -> tuple[str, ...]:
+    """Argumente für die **Erkennung** eines Audio-Dienstes.
+
+    S3-9 (Julian live 13.12.): Chrome und Electron (Claude-App) überschreiben ihren Prozesstitel; dann steht in
+    ``/proc/<pid>/cmdline`` die ganze Befehlszeile als **ein** Eintrag ohne NUL-Trennung. Nur in diesem Fall
+    (genau ein Eintrag mit Leerzeichen) wird nach Leerzeichen geteilt. Nur für die Erkennung: Die
+    Identitätsprüfung vor dem Signal (``signals.same_process``) vergleicht weiter die rohe Befehlszeile, dazu
+    Programmdatei, Benutzer und Startzeit."""
+    if len(argv) == 1 and " " in argv[0]:
+        return tuple(a for a in argv[0].split(" ") if a)
+    return tuple(argv)
+
+
 def is_audio_helper(ident: signals.ProcIdentity) -> bool:
     """Audio-Dienst von Chrome bzw. der Claude-App: Befehlszeile **und** Programmdatei passen."""
-    argv = ident.argv
+    argv = helper_args(ident.argv)
     sub = any(a == "--utility-sub-type=audio" or a.startswith("--utility-sub-type=audio.") for a in argv)
     return "--type=utility" in argv and sub and ident.exe in AUDIO_APPS
 

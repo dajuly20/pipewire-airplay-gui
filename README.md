@@ -495,8 +495,8 @@ Klick das Menü. Ohne Tray-Bereich öffnet sich ein Fenster.
 - **Lautstärke:** Regler im Popup oder Mausrad über dem Symbol, nur für AirPlay-Ziele, höchstens 100 %.
 - **Neu einlesen** (`airplayctl apply --yes --json`, nur der eigene Suchdienst), **Fenster öffnen …**, **Beenden**.
 - **Gerät nicht verbunden (S3-11, kommt in 0.1.4):** War ein Lautsprecher ohne Strom oder im Standby, kann sein Ausgang
-  weiter „laufen“, ohne dass etwas ankommt. Das Tray zeigt dann „Gerät nicht verbunden“ statt „streamt“, verbindet
-  nach 15 s einmal von selbst neu (gedrosselt) und bietet „Neu verbinden“; nach drei Fehlversuchen: „antwortet nicht“.
+  weiter „laufen“, ohne dass etwas ankommt. Das Tray zeigt dann „Gerät nicht verbunden“ bzw. „Gerät nicht erreichbar
+  (ausgeschaltet?)“ statt „streamt“, verbindet nach 30 s einmal von selbst neu (gedrosselt) und bietet „Neu verbinden“; nach drei Fehlversuchen: „antwortet nicht“.
 - **Neue Geräte (ab 0.1.3):** Taucht ein neues Gerät auf, während etwas über AirPlay verbunden ist (auch pausiert)
   oder ein AirPlay-Ziel Standardausgang ist, startet der Suchdienst **nicht** neu. Stattdessen erscheint die blaue
   Leiste „Neue Geräte gefunden … Jetzt übernehmen“; ohne Klick wird übernommen, sobald Ruhe ist. Bei jedem Neustart

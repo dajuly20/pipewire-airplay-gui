@@ -156,6 +156,9 @@ class Output:
     #: channelVolumes roh (linear, wie in pw-dump); ``volume`` = Kubikwurzel des Mittels (wie wpctl).
     #: Neues Feld ggü. ADR-0001 (ohne Erhöhung von schema_version).
     volume_raw: tuple[float, ...] = ()
+    #: S3-2/S3-11: RTSP-Verbindung des Suchdienstes zum Gerät (``connected`` | ``not_connected`` | ``unknown``),
+    #: gesetzt von ``services.linkstate.annotate``. Neues Feld ohne Erhöhung von schema_version.
+    link: str = "unknown"
 
 
 @dataclass(frozen=True, slots=True)

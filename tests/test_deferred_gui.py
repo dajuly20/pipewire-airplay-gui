@@ -223,7 +223,8 @@ def test_routing_note_cleared_on_clean_restart(tmp_path: Path) -> None:
 
 def test_monitor_builds_apply_only_in_reapply_and_apply_now() -> None:
     """K-g (statisch): ``apply``/``--force`` setzt der Monitor nur in reapply und apply_now zusammen; das
-    automatische Benennen/Nachholen ruft nur ``ensure --refresh --json``."""
+    automatische Benennen/Nachholen ruft nur ``ensure --refresh --json``, das automatische Neuverbinden (S3-11)
+    nur ``reconnect <id> --json`` – nie apply, nie --force."""
     import ast
     import inspect
 
@@ -242,16 +243,33 @@ def test_monitor_builds_apply_only_in_reapply_and_apply_now() -> None:
     with_force = {name for name, f in funcs.items() if "--force" in literals(f)}
     assert with_apply == {"reapply", "apply_now"}
     assert with_force == {"apply_now"}
-    for name in ("auto_name_new", "retry_deferred"):
+    # S3-11: ``reconnect`` setzt nur _run_reconnect zusammen, ohne --yes/--force/apply
+    with_reconnect = {name for name, f in funcs.items() if "reconnect" in argv_words(f)}
+    assert with_reconnect == {"_run_reconnect"}
+    rec_lists = [
+        [e.value for e in n.elts if isinstance(e, ast.Constant)]
+        for n in ast.walk(funcs["_run_reconnect"])
+        if isinstance(n, ast.List)
+    ]
+    # Automatik mit --if-zombie (Backend prüft frisch), Klick ohne
+    assert rec_lists == [["reconnect", "--if-zombie", "--json"], ["reconnect", "--json"]]
+    helper = {
+        "auto_name_new": "_ensure_refresh",
+        "retry_deferred": "_ensure_refresh",
+        "auto_reconnect": "_run_reconnect",
+    }
+    for name, via in [*helper.items(), ("_track_links", None)]:
         lits = literals(funcs[name])
-        assert not lits & {"apply", "--force", "--yes", "ensure"}
+        assert not lits & {"apply", "--force", "--yes", "ensure", "reconnect", "repair"}
         assert not any(isinstance(a, ast.Attribute) and a.attr == "runner" for a in ast.walk(funcs[name]))
         calls = {
             c.func.attr
             for c in ast.walk(funcs[name])
             if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
         }
-        assert "_ensure_refresh" in calls
+        if via is not None:
+            assert via in calls
+        assert not calls & {"reapply", "apply_now", "apply_force", "repair_run", "restart_audio", "reconnect"}
     ens = funcs["_ensure_refresh"]
     lists = [
         [e.value for e in n.elts if isinstance(e, ast.Constant)]

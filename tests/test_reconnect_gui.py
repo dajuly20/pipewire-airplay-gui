@@ -1,0 +1,777 @@
+"""S3-11 (GUI): Zombie-Ausgang (Sink RUNNING, ``link`` = not_connected) ehrlich anzeigen, Knopf „Neu verbinden“,
+automatisches Neuverbinden mit Gnadenfrist 15 s, Drossel 120 s und Abbruch nach 3 Versuchen. Nur Fakes, kein
+Live-System (nie ein echtes reconnect/apply)."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from pwairplay.model import OutputState
+from pwairplay.monitor import repair
+from pwairplay.monitor import tray as T
+from pwairplay.monitor.tray import IconState, TrayMonitor, TrayState
+from pwairplay.monitor.window import build_popup, build_window
+from pwairplay.services import hide_now, linkstate
+from pwairplay.services.discover import show_argv
+from pwairplay.system.command import CommandResult
+from pwairplay.system.fake import fake_paths
+from pwairplay.system.ops import run_sync
+from test_tray import LOCAL, ONKYO, _Actions, _gtk, refreshed, tray_ctx
+
+CTL = "/opt/bin/airplayctl"
+
+
+def _zombie(st: TrayState, link: str | None = T.LINK_NOT_CONNECTED) -> TrayState:
+    return replace(st, sinks=tuple(replace(s, link=link) if s.name == ONKYO else s for s in st.sinks))
+
+
+def _mon(tmp: Path) -> tuple[TrayMonitor, Any, Any, str]:
+    mon = refreshed(tray_ctx(tmp))
+    sink = mon.state.sink_by_name(ONKYO)
+    assert sink is not None and sink.state == OutputState.STREAMING
+    mon.state = _zombie(mon.state)
+    return mon, mon.ctx.runner, mon.ctx.loop, T.reconnect_key(sink)
+
+
+def _out(ok: bool, *, error: str | None = None, link: str = "connected", waited: float = 3.2) -> str:
+    return json.dumps(
+        {
+            "ok": ok,
+            "target": "x",
+            "sink": ONKYO,
+            "before": {"state": "running", "link": "not_connected"},
+            "after": {"state": "running", "link": link},
+            "waited_s": waited,
+            "error": error,
+        }
+    )
+
+
+def _argv(key: str) -> list[str]:
+    return [CTL, "reconnect", key, "--json"]
+
+
+# ---------------------------------------------------------------- rein
+
+
+def test_link_value_and_is_zombie() -> None:
+    assert T.link_value(None) is None
+    assert T.link_value("connected") == "connected"
+    assert T.link_value(SimpleNamespace(value="not_connected")) == "not_connected"  # Enum geht auch
+    assert T.link_value("komisch") == "unknown"
+    base = T.SinkInfo(1, "airplay.x", "X", True, True, OutputState.STREAMING, link="not_connected")
+    assert T.is_zombie(base)
+    assert not T.is_zombie(replace(base, link="unknown"))
+    assert not T.is_zombie(replace(base, link=None))  # älteres Backend: kein Zombie-Verhalten
+    assert not T.is_zombie(replace(base, state=OutputState.IDLE))
+    assert not T.is_zombie(replace(base, airplay=False))
+    assert not T.is_zombie(None)
+    assert T.reconnect_key(base) == "airplay.x"
+    assert T.reconnect_key(replace(base, target_id="onkyo")) == "airplay.x"  # type: ignore[arg-type]  # S3
+    assert T.can_reconnect(base) and not T.can_reconnect(replace(base, name="raop_sink.h.1.2.3.4.7000"))
+
+
+def test_sinks_from_reads_link_from_report(tmp_path: Path) -> None:
+    mon = refreshed(tray_ctx(tmp_path))
+    rep = mon.state.report
+    assert rep is not None
+    targets = tuple(
+        replace(t, outputs=tuple(replace(o, link="not_connected") for o in t.outputs)) for t in rep.targets
+    )
+    sinks = T.sinks_from(mon._snap.graph, replace(rep, targets=targets))  # type: ignore[union-attr]
+    onkyo = next(s for s in sinks if s.name == ONKYO)
+    assert onkyo.link == "not_connected" and T.is_zombie(onkyo)
+    assert next(s for s in sinks if s.name == LOCAL).link is None
+
+
+def test_refresh_annotates_link_with_main_pid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mon = TrayMonitor(tray_ctx(tmp_path), airplayctl=CTL)
+    pids: list[int | None] = []
+
+    def reader(pid: int | None, pending: bool) -> linkstate.LinkContext:
+        pids.append(pid)
+        assert not pending
+        return linkstate.LinkContext(pid, frozenset(), {})
+
+    def annotate(report: Any, _l: Any) -> Any:
+        ts = tuple(
+            replace(t, outputs=tuple(replace(o, link="not_connected") for o in t.outputs))
+            for t in report.targets
+        )
+        return replace(report, targets=ts)
+
+    monkeypatch.setattr(T.linkstate, "annotate", annotate)
+    mon.link_reader = reader
+    st = run_sync(mon.refresh(full=True), mon.ctx.loop, timeout=60)
+    assert pids == [10]  # MainPID des aktiven Suchdienstes
+    assert T.is_zombie(st.sink_by_name(ONKYO))
+    assert mon._zombie_since  # Takt zählt für die Gnadenfrist
+
+
+def test_apply_pending_means_no_zombie(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Steht ein Neustart des Suchdienstes an (``hide_now.apply_pending``), gilt ``link`` als unknown: kein
+    Zombie, keine Warnung, keine Automatik (wie ``airplayctl status``)."""
+    ctx = dataclasses.replace(tray_ctx(tmp_path), paths=fake_paths(tmp_path / "pwa"))
+    seen: list[bool] = []
+
+    def reader(pid: int | None, pending: bool) -> linkstate.LinkContext:
+        seen.append(pending)
+        return linkstate.LinkContext(pid, frozenset(), {}, pending=pending)
+
+    def annotate(report: Any, lctx: Any) -> Any:  # ohne pending: alle Ausgänge ohne Verbindung
+        link = "unknown" if lctx.pending else "not_connected"
+        ts = tuple(
+            replace(t, outputs=tuple(replace(o, link=link) for o in t.outputs)) for t in report.targets
+        )
+        return replace(report, targets=ts)
+
+    monkeypatch.setattr(T.linkstate, "annotate", annotate)
+    mon = TrayMonitor(ctx, airplayctl=CTL)
+    mon.link_reader = reader
+    marker = hide_now.pending_path(ctx)
+    assert marker is not None
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("pid=10\n", encoding="utf-8")  # gleiche MainPID wie der laufende Suchdienst
+    st = run_sync(mon.refresh(full=True), ctx.loop, timeout=60)
+    assert seen == [True]
+    assert not T.zombie_sinks(st)
+    m = T.build_menu(st)
+    assert m.reconnect == () and not any("nicht verbunden" in p for p in m.problems)
+    row = next(x for x in build_window(st).rows if x.sink_key == ONKYO)
+    assert not row.zombie and row.dot == "live"
+    ctx.loop.time += 10 * T.ZOMBIE_GRACE_S  # type: ignore[attr-defined]
+    assert mon.auto_reconnect() is None
+    marker.unlink()  # Neustart erledigt → Zombie wird wieder erkannt
+    st = run_sync(mon.refresh(full=True), ctx.loop, timeout=60)
+    assert seen[-1] is False and T.is_zombie(st.sink_by_name(ONKYO))
+
+
+def test_fake_context_reads_no_proc(tmp_path: Path) -> None:
+    assert TrayMonitor(tray_ctx(tmp_path), airplayctl=CTL).link_reader is None
+
+
+# ---------------------------------------------------------------- Anzeige
+
+
+def test_zombie_display_menu_popup_window(tmp_path: Path) -> None:
+    mon, _r, _l, key = _mon(tmp_path)
+    st = mon.state
+    assert T.icon_state(st) == IconState.WARNING
+    m = T.build_menu(st)
+    assert "streamt" not in m.tooltip and "Gerät nicht verbunden" in m.tooltip
+    assert m.header.startswith("Gerät nicht verbunden: ")
+    assert any(p.endswith(": Gerät nicht verbunden") for p in m.problems)
+    assert [(e.key, e.running) for e in m.reconnect] == [(key, False)] and m.reconnect_sensitive
+    assert m.reconnect[0].label.endswith(" neu verbinden")
+    onkyo_entry = next(e for e in m.outputs if e.key == ONKYO)
+    assert onkyo_entry.label.endswith("– Gerät nicht verbunden")
+    pm = build_popup(st)
+    assert pm.np_kind == "warn" and pm.np_label == "Gerät nicht verbunden"
+    assert next(i for i in pm.items if i.key == ONKYO).chip == "nicht verbunden"
+    assert pm.reconnect == m.reconnect
+    wm = build_window(st)
+    row = next(r for r in wm.rows if r.sink_key == ONKYO)
+    assert row.zombie and row.dot == "warn" and row.label_text == "Gerät nicht verbunden"
+    assert row.state_line.startswith("Gerät nicht verbunden") and not row.playing
+    assert row.reconnect_key == key and not row.reconnecting
+    assert any(s.label == "Gerät" and s.kind == "bad" for s in row.steps)
+    assert row.verdict is not None and row.verdict.level == "warn" and "nicht verbunden" in row.verdict.title
+    assert "0 streamen" in wm.summary
+
+
+def test_diag_not_connected_but_sleeping_is_idle(tmp_path: Path) -> None:
+    """S4: ``not_connected`` ohne laufenden Sink ist kein Fehler, sondern „keine Sitzung (schläft)“."""
+    st = refreshed(tray_ctx(tmp_path)).state
+    idle = replace(
+        st,
+        sinks=tuple(
+            replace(s, link="not_connected", state=OutputState.IDLE) if s.name == ONKYO else s
+            for s in st.sinks
+        ),
+    )
+    row = next(r for r in build_window(idle).rows if r.sink_key == ONKYO)
+    step = next(s for s in row.steps if s.label == "Gerät")
+    assert step.kind == "idle" and step.detail == "keine Sitzung (schläft)"
+    assert not row.zombie and row.reconnect_key is None
+    row = next(r for r in build_window(_zombie(st)).rows if r.sink_key == ONKYO)
+    assert next(s for s in row.steps if s.label == "Gerät").kind == "bad"
+
+
+@pytest.mark.parametrize("link", [None, "unknown"])
+def test_unknown_or_missing_link_shows_as_before(tmp_path: Path, link: str | None) -> None:
+    mon = refreshed(tray_ctx(tmp_path))
+    st = _zombie(mon.state, link)
+    assert T.icon_state(st) == IconState.STREAMING
+    assert T.build_menu(st).reconnect == () and build_popup(st).np_label == "streamt"
+    row = next(r for r in build_window(st).rows if r.sink_key == ONKYO)
+    assert row.dot == "live" and row.reconnect_key is None
+    assert not any(s.label == "Gerät" for s in row.steps)
+
+
+def test_connected_link_shows_device_step(tmp_path: Path) -> None:
+    st = _zombie(refreshed(tray_ctx(tmp_path)).state, "connected")
+    row = next(r for r in build_window(st).rows if r.sink_key == ONKYO)
+    assert row.dot == "live" and any(s.label == "Gerät" and s.kind == "ok" for s in row.steps)
+
+
+# ---------------------------------------------------------------- Knopf
+
+
+def test_button_reconnects_with_spinner_and_event(tmp_path: Path) -> None:
+    mon, r, loop, key = _mon(tmp_path)
+    r.add(_argv(key), _out(True))
+    op = mon.reconnect(key)
+    assert op is not None
+    assert mon.reconnecting == key and mon.state.reconnecting == key and not mon.state.reconnect_free
+    m = T.build_menu(mon.state)
+    assert (
+        m.reconnect[0].running
+        and not m.reconnect_sensitive
+        and not m.reconnect[0].label.endswith("verbinden")
+    )
+    assert not m.reapply_sensitive and not mon._may_ensure()  # kein ensure/Neu einlesen während reconnect
+    assert next(x for x in build_window(mon.state).rows if x.sink_key == ONKYO).reconnecting
+    assert mon.reconnect(key) is None and mon.auto_reconnect() is None  # nie zwei gleichzeitig
+    res = run_sync(op, loop, timeout=10)
+    assert res.ok and res.waited_s == 3.2
+    assert r.calls.count(tuple(_argv(key))) == 1
+    assert mon.state.reconnecting is None and mon.state.reconnect_free
+    assert any("verbinden" in e and "neu verbunden (3.2 s)" in e for e in mon.events)
+
+
+def test_button_failure_shows_warning(tmp_path: Path) -> None:
+    mon, r, loop, key = _mon(tmp_path)
+    r.add(_argv(key), _out(False, error="Gerät antwortet nicht", link="not_connected"), returncode=1)
+    op = mon.reconnect(key)
+    assert op is not None
+    res = run_sync(op, loop, timeout=10)
+    assert not res.ok and res.error == "Gerät antwortet nicht"
+    probs = T.build_menu(mon.state).problems
+    assert any("Neu verbinden fehlgeschlagen – Gerät antwortet nicht" in p for p in probs)
+    assert any("fehlgeschlagen" in e for e in mon.events)
+    assert mon._auto_fails == {}  # Klick zählt nicht für die Automatik
+
+
+def _coded(code: str, error: str | None = None, rc: int = 1) -> CommandResult:
+    data = {"ok": False, "target": "x", "sink": ONKYO, "error": error, "code": code, "note": None}
+    return CommandResult(("x",), rc, json.dumps(data), "")
+
+
+def test_outcome_codes_and_note() -> None:
+    out = T.reconnect_outcome(_coded("not_connected"), "k", "Onkyo")
+    assert (
+        not out.ok and out.code == "not_connected" and out.error == "Gerät danach weiterhin nicht verbunden"
+    )
+    out = T.reconnect_outcome(_coded("discover_not_running", "Suchdienst läuft nicht (x)", 4), "k", "O")
+    assert out.error == "Suchdienst läuft nicht"
+    assert T.reconnect_outcome(_coded("command_failed", "pactl: kaputt"), "k", "O").error == "pactl: kaputt"
+    # Sink lief nicht: ok mit Hinweis, auch wenn danach (noch) nicht verbunden
+    ok = json.dumps(
+        {
+            "ok": True,
+            "after": {"state": "suspended", "link": "not_connected"},
+            "waited_s": 0.0,
+            "error": None,
+            "code": None,
+            "note": "verbindet beim nächsten Abspielen",
+        }
+    )
+    out = T.reconnect_outcome(CommandResult(("x",), 0, ok, ""), "k", "O")
+    assert out.ok and out.note == "verbindet beim nächsten Abspielen"
+    assert not T.reconnect_outcome(CommandResult(("x",), 1, "kaputt", "fehler"), "k", "O").unsupported
+
+
+def _auto(key: str) -> list[str]:
+    return [CTL, "reconnect", key, "--if-zombie", "--json"]
+
+
+def _code(code: str, *, ok: bool = False) -> str:
+    return json.dumps({"ok": ok, "target": None, "sink": ONKYO, "error": None if ok else "x", "code": code})
+
+
+def _grace(mon: TrayMonitor, loop: Any) -> Any:
+    """Zombie zum ersten Mal sehen, Gnadenfrist abwarten, automatischen Versuch starten."""
+    assert mon.auto_reconnect() is None
+    loop.time += T.ZOMBIE_GRACE_S
+    op = mon.auto_reconnect()
+    assert op is not None
+    return op
+
+
+def _pids(r: Any, *pids: int) -> None:
+    """``systemctl --user show``: nacheinander diese MainPIDs (für vorher/nachher)."""
+    seq = iter(pids)
+
+    def show(key: tuple[str, ...]) -> CommandResult:
+        pid = next(seq, pids[-1])
+        out = (
+            f"LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\nMainPID={pid}\n"
+        )
+        return CommandResult(key, 0, out, "")
+
+    r.responses[tuple(show_argv())] = show
+
+
+def test_success_note_in_event(tmp_path: Path) -> None:
+    mon, r, loop, key = _mon(tmp_path)
+    data = {
+        "ok": True,
+        "after": {"state": "idle", "link": "not_connected"},
+        "waited_s": 0.0,
+        "error": None,
+        "code": None,
+        "note": "verbindet beim nächsten Abspielen",
+    }
+    r.add(_argv(key), json.dumps(data))
+    op = mon.reconnect(key)
+    assert op is not None and run_sync(op, loop, timeout=10).ok
+    assert any("neu verbunden – verbindet beim nächsten Abspielen" in e for e in mon.events)
+
+
+# ---------------------------------------------------------------- Automatik
+
+
+def test_auto_uses_if_zombie_click_does_not(tmp_path: Path) -> None:
+    """B1: Automatik immer ``reconnect <sink.name> --if-zombie --json``, der Klick ohne --if-zombie."""
+    mon, r, loop, key = _mon(tmp_path)
+    assert key == ONKYO  # node.name, nie die Ziel-ID
+    r.add(_auto(key), _out(True))
+    run_sync(_grace(mon, loop), loop, timeout=10)
+    r.add(_argv(key), _out(True))
+    op = mon.reconnect(key)
+    assert op is not None
+    run_sync(op, loop, timeout=10)
+    rec = [c for c in r.calls if c[1:2] == ("reconnect",)]
+    assert rec == [tuple(_auto(key)), tuple(_argv(key))]
+
+
+def test_not_zombie_is_no_failure_and_restarts_grace(tmp_path: Path) -> None:
+    mon, r, loop, key = _mon(tmp_path)
+    r.add(_auto(key), _code("not_zombie", ok=True))
+    res = run_sync(_grace(mon, loop), loop, timeout=10)
+    assert res.ok and res.code == "not_zombie"
+    assert mon._auto_fails == {} and key not in mon._success_at and key not in mon._zombie_since
+    assert any("kein Zombie mehr" in e for e in mon.events)
+    loop.time += 1
+    assert mon.auto_reconnect() is None and mon._zombie_since[key] == loop.time  # Gnadenfrist neu
+
+
+def test_auto_grace_throttle_give_up_and_reset(tmp_path: Path) -> None:
+    mon, r, loop, key = _mon(tmp_path)
+    r.add(_auto(key), _out(False, error="aus", link="not_connected"), returncode=1)
+    assert mon.auto_reconnect() is None  # zum ersten Mal gesehen
+    loop.time += T.ZOMBIE_GRACE_S - 1
+    assert mon.auto_reconnect() is None  # Gnadenfrist läuft
+    loop.time += 1
+    for n in (1, 2, 3):
+        op = mon.auto_reconnect()
+        assert op is not None, n
+        assert not run_sync(op, loop, timeout=10).ok
+        assert any(f"Versuch {n} von 3" in e for e in mon.events)
+        loop.time += T.RECONNECT_THROTTLE_S - 1
+        assert mon.auto_reconnect() is None  # Drossel: höchstens einmal je 120 s
+        loop.time += 1
+    assert r.calls.count(tuple(_auto(key))) == 3
+    assert mon.auto_reconnect() is None  # aufgegeben
+    loop.time += 10 * T.RECONNECT_THROTTLE_S
+    assert mon.auto_reconnect() is None and r.calls.count(tuple(_auto(key))) == 3
+    name = mon.state.sink_by_name(ONKYO).display  # type: ignore[union-attr]
+    give_up = f"{name}: Gerät antwortet nicht – eingeschaltet? Neu verbinden"
+    probs = T.build_menu(mon.state).problems
+    assert give_up in probs and not any(p.endswith(": Gerät nicht verbunden") for p in probs)
+    assert T.build_menu(mon.state).reconnect  # Knopf bleibt
+    # connected zählt erst nach 60 s am Stück (S1)
+    zombie = mon.state
+    mon.state = _zombie(zombie, "connected")
+    assert mon.auto_reconnect() is None
+    loop.time += T.RECONNECT_CONFIRM_S - 1
+    mon.auto_reconnect()
+    assert key in mon._given_up  # 59 s reichen nicht
+    loop.time += 1
+    mon.auto_reconnect()
+    assert (
+        mon._auto_fails == {} and mon._given_up == set() and give_up not in T.build_menu(mon.state).problems
+    )
+    mon.state = zombie
+    op = _grace(mon, loop)
+    assert any("Versuch 1 von 3" in e for e in list(mon.events)[-2:])
+    run_sync(op, loop, timeout=10)
+
+
+def test_relapse_after_success_counts_as_failure(tmp_path: Path) -> None:
+    """S1: Gerät nimmt kurz an und schickt dann RST → „Erfolg“ mit Rückfall innerhalb von 5 min zählt als
+    Fehlversuch; nach 3 solchen Runden ist Schluss (keine Endlosschleife)."""
+    mon, r, loop, key = _mon(tmp_path)
+    r.add(_auto(key), _out(True))
+    op = _grace(mon, loop)
+    for n in (1, 2, 3):
+        assert run_sync(op, loop, timeout=10).ok
+        assert key in mon._success_at
+        loop.time += 5
+        mon.auto_reconnect()  # nächster Takt: wieder Zombie
+        assert mon._auto_fails[key] == n and key not in mon._success_at
+        loop.time += T.RECONNECT_THROTTLE_S
+        op = mon.auto_reconnect()
+        if n < 3:
+            assert op is not None
+    assert op is None and key in mon._given_up
+    assert sum("wieder verloren" in e for e in mon.events) == 3
+    assert r.calls.count(tuple(_auto(key))) == 3
+
+
+def test_success_confirmed_after_60s_and_late_relapse_is_new_episode(tmp_path: Path) -> None:
+    mon, r, loop, key = _mon(tmp_path)
+    zombie = mon.state
+    mon._auto_fails[key] = 2
+    r.add(_auto(key), _out(True))
+    run_sync(_grace(mon, loop), loop, timeout=10)
+    assert mon._auto_fails[key] == 2  # noch nicht bestätigt
+    mon.state = _zombie(zombie, "connected")
+    mon.auto_reconnect()
+    loop.time += T.RECONNECT_CONFIRM_S
+    mon.auto_reconnect()
+    assert mon._auto_fails == {} and key not in mon._success_at
+    # ohne bestätigten Erfolg, aber nach mehr als 5 min: kein Fehlversuch
+    mon._success_at[key] = loop.time
+    mon.state = _zombie(zombie, "unknown")
+    loop.time += T.RECONNECT_RELAPSE_S + 1
+    mon.auto_reconnect()
+    mon.state = zombie
+    mon.auto_reconnect()
+    assert mon._auto_fails == {}
+
+
+def test_at_most_five_automatic_attempts_per_hour(tmp_path: Path) -> None:
+    mon, r, loop, key = _mon(tmp_path)
+    r.add(
+        _auto(key), _code("not_zombie", ok=True)
+    )  # zählt nie als Fehlversuch – nur die Stundengrenze greift
+    t0 = loop.time
+    mon.auto_reconnect()
+    loop.time += T.ZOMBIE_GRACE_S
+    done = 0
+    while loop.time < t0 + T.RECONNECT_HOUR_S - T.RECONNECT_THROTTLE_S:
+        op = mon.auto_reconnect()
+        if op is not None:
+            run_sync(op, loop, timeout=10)
+            done += 1
+        loop.time += 5
+    assert done == T.RECONNECT_HOURLY_MAX
+    first = mon._auto_times[key][0]
+    while loop.time < first + T.RECONNECT_HOUR_S:
+        assert mon.auto_reconnect() is None
+        loop.time += 30
+    loop.time = first + T.RECONNECT_HOUR_S
+    assert mon.auto_reconnect() is not None  # älteste Stunde vorbei
+
+
+def test_not_own_final_only_with_same_main_pid(tmp_path: Path) -> None:
+    """S2: not_own nur endgültig, wenn die MainPID vor und nach dem Aufruf gleich war."""
+    mon, r, loop, key = _mon(tmp_path)
+    r.add(_auto(key), _code("not_own"), returncode=1)
+    _pids(r, 10, 11)  # Suchdienst wurde dazwischen neu gestartet
+    run_sync(_grace(mon, loop), loop, timeout=10)
+    assert key not in mon._never_auto and mon._auto_fails == {}  # ignoriert
+    loop.time += T.RECONNECT_THROTTLE_S
+    _pids(r, 11, 11)
+    op = mon.auto_reconnect()
+    assert op is not None
+    run_sync(op, loop, timeout=10)
+    assert key in mon._never_auto
+    loop.time += 10 * T.RECONNECT_THROTTLE_S
+    assert mon.auto_reconnect() is None and r.calls.count(tuple(_auto(key))) == 2
+
+
+def test_never_auto_cleared_by_click_and_by_confirmed_connection(tmp_path: Path) -> None:
+    mon, r, loop, key = _mon(tmp_path)
+    zombie = mon.state
+    r.add(_auto(key), _code("not_own"), returncode=1)
+    run_sync(_grace(mon, loop), loop, timeout=10)  # gleiche MainPID (10/10) → keine Automatik mehr
+    assert key in mon._never_auto
+    r.add(_argv(key), _out(False, error="aus", link="not_connected"), returncode=1)
+    op = mon.reconnect(key)  # Klick leert es
+    assert op is not None and key not in mon._never_auto
+    run_sync(op, loop, timeout=10)
+    loop.time += T.RECONNECT_THROTTLE_S
+    run_sync(mon.auto_reconnect(), loop, timeout=10)  # type: ignore[arg-type]  # wieder not_own → gesperrt
+    assert key in mon._never_auto
+    mon.state = _zombie(zombie, "connected")  # ≥ 60 s connected leert es auch
+    mon.auto_reconnect()
+    loop.time += T.RECONNECT_CONFIRM_S
+    mon.auto_reconnect()
+    assert key not in mon._never_auto
+
+
+def test_unknown_output_counts_as_normal_failure(tmp_path: Path) -> None:
+    """Sink kann bei gleicher MainPID während des Aufrufs verschwinden (mDNS) → kein Dauer-Aus, nur Fehlversuch."""
+    mon, r, loop, key = _mon(tmp_path)
+    r.add(_auto(key), _code("unknown_output"), returncode=1)
+    op = _grace(mon, loop)
+    for n in (1, 2, 3):
+        run_sync(op, loop, timeout=10)
+        assert key not in mon._never_auto and mon._auto_fails[key] == n
+        loop.time += T.RECONNECT_THROTTLE_S
+        op = mon.auto_reconnect()
+    assert op is None and key in mon._given_up  # nach 3 Fehlversuchen wie üblich aufgegeben
+
+
+def test_manual_click_resets_give_up(tmp_path: Path) -> None:
+    mon, r, loop, key = _mon(tmp_path)
+    r.add(_auto(key), _out(False, error="aus", link="not_connected"), returncode=1)
+    r.add(_argv(key), _out(False, error="aus", link="not_connected"), returncode=1)
+    mon.auto_reconnect()
+    loop.time += T.ZOMBIE_GRACE_S
+    for _n in range(3):
+        op = mon.auto_reconnect()
+        assert op is not None
+        run_sync(op, loop, timeout=10)
+        loop.time += T.RECONNECT_THROTTLE_S
+    assert key in mon._given_up and mon.auto_reconnect() is None
+    op = mon.reconnect(key)  # von Hand
+    assert op is not None and key not in mon._given_up
+    run_sync(op, loop, timeout=10)
+    loop.time += T.RECONNECT_THROTTLE_S
+    op = mon.auto_reconnect()  # Automatik wieder an
+    assert op is not None
+    run_sync(op, loop, timeout=10)
+    assert mon._auto_fails[key] == 1
+
+
+def test_interruption_restarts_grace(tmp_path: Path) -> None:
+    mon, r, loop, key = _mon(tmp_path)
+    zombie = mon.state
+    mon.auto_reconnect()
+    loop.time += 10
+    mon.state = _zombie(zombie, "unknown")  # kein Zombie mehr (Takt dazwischen)
+    assert mon.auto_reconnect() is None and key not in mon._zombie_since
+    mon.state = zombie
+    loop.time += 10
+    assert mon.auto_reconnect() is None  # Gnadenfrist beginnt neu
+    loop.time += T.ZOMBIE_GRACE_S - 1
+    assert mon.auto_reconnect() is None
+    loop.time += 1
+    r.add(_auto(key), _out(True))
+    op = mon.auto_reconnect()
+    assert op is not None and run_sync(op, loop, timeout=10).ok
+
+
+@pytest.mark.parametrize("change", ["pid", "node"])
+def test_main_pid_or_node_change_restarts_grace(tmp_path: Path, change: str) -> None:
+    """S5: neuer Suchdienst (MainPID) bzw. neuer Ausgang (Node-ID) → Zombie-Zeit beginnt neu."""
+    mon, r, loop, key = _mon(tmp_path)
+    zombie = replace(mon.state, discover_pid=10)
+    mon.state = zombie
+    mon.auto_reconnect()
+    loop.time += 10
+    if change == "pid":
+        mon.state = replace(zombie, discover_pid=11)
+    else:
+        mon.state = replace(
+            zombie, sinks=tuple(replace(s, node_id=999) if s.name == ONKYO else s for s in zombie.sinks)
+        )
+    assert mon.auto_reconnect() is None and mon._zombie_since[key] == loop.time
+    loop.time += T.ZOMBIE_GRACE_S - 1
+    assert mon.auto_reconnect() is None
+    loop.time += 1
+    r.add(_auto(key), _out(True))
+    assert mon.auto_reconnect() is not None
+
+
+def test_unreadable_pipewire_does_not_reset(tmp_path: Path) -> None:
+    mon, _r, loop, key = _mon(tmp_path)
+    zombie = mon.state
+    mon.auto_reconnect()
+    mon.state = replace(zombie, pipewire_error="weg", sinks=())
+    loop.time += T.ZOMBIE_GRACE_S
+    assert mon.auto_reconnect() is None  # PipeWire weg: nichts tun …
+    assert key in mon._zombie_since  # … und die Zeit nicht verwerfen
+
+
+def test_no_auto_reconnect_while_apply_or_repair_runs(tmp_path: Path) -> None:
+    mon, r, loop, key = _mon(tmp_path)
+    mon.auto_reconnect()
+    loop.time += T.ZOMBIE_GRACE_S
+    out = {"ok": True, "error": None, "apply": {"ok": True, "busy": False, "busy_outputs": []}}
+    r.add([CTL, "apply", "--yes", "--json"], json.dumps(out))
+    aop = mon.apply_now(force=False)
+    assert mon.actions_running and not mon.state.reconnect_free
+    assert mon.auto_reconnect() is None and mon.reconnect(key) is None
+    assert not T.build_menu(mon.state).reconnect_sensitive
+    run_sync(aop, loop, timeout=10)
+    r.add(repair.repair_argv(CTL, execute=True), "{}")
+    rop = mon.repair_run()
+    assert mon.auto_reconnect() is None
+    run_sync(rop, loop, timeout=10)
+    assert not mon.actions_running
+    r.add(_auto(key), _out(True))
+    op = mon.auto_reconnect()
+    assert op is not None
+    run_sync(op, loop, timeout=10)
+    assert [c for c in r.calls if c[1:2] == ("reconnect",)] == [tuple(_auto(key))]
+
+
+# ---------------------------------------------------------------- raop_sink.* (S3)
+
+
+def test_raop_sink_zombie_only_shown_never_reconnected(tmp_path: Path) -> None:
+    """S3: raop_sink.*-Zombie mit zugeordneter Ziel-ID → nur Anzeige („Neu einlesen“ hilft), nie ein reconnect
+    (insbesondere nicht auf airplay.<id>)."""
+    mon, r, loop, _key = _mon(tmp_path)
+    legacy = "raop_sink.onkyo.local.192.168.188.197.7000"
+    st = mon.state
+    onkyo = st.sink_by_name(ONKYO)
+    assert onkyo is not None and onkyo.target_id is not None
+    mon.state = replace(st, sinks=tuple(replace(s, name=legacy) if s.name == ONKYO else s for s in st.sinks))
+    st = mon.state
+    assert T.is_zombie(st.sink_by_name(legacy)) and not T.can_reconnect(st.sink_by_name(legacy))  # type: ignore[arg-type]
+    m = T.build_menu(st)
+    assert m.reconnect == () and any("„Neu einlesen“ hilft" in p for p in m.problems)
+    assert build_popup(st).reconnect == ()
+    row = next(x for x in build_window(st).rows if x.id == str(onkyo.target_id))
+    assert row.zombie and row.reconnect_key is None
+    assert row.verdict is not None and "Neu einlesen" in row.verdict.text
+    assert mon.reconnect(legacy) is None  # auch von Hand nicht
+    for _n in range(5):
+        assert mon.auto_reconnect() is None
+        loop.time += T.RECONNECT_THROTTLE_S
+    assert not any(c[1:2] == ("reconnect",) for c in r.calls)  # weder raop_sink.* noch airplay.<id>
+
+
+# ---------------------------------------------------------------- Kompatibilität
+
+
+def test_missing_link_never_reconnects(tmp_path: Path) -> None:
+    mon = refreshed(tray_ctx(tmp_path))
+    loop: Any = mon.ctx.loop
+    for _n in range(5):
+        assert mon.auto_reconnect() is None
+        loop.time += T.RECONNECT_THROTTLE_S
+    assert not any("reconnect" in c for c in mon.ctx.runner.calls)  # type: ignore[attr-defined]
+
+
+def test_exit_2_unknown_command_disables_button_and_automatic(tmp_path: Path) -> None:
+    mon, r, loop, key = _mon(tmp_path)
+    r.add(_auto(key), "", returncode=2, stderr="airplayctl: error: argument cmd: invalid choice: 'reconnect'")
+    res = run_sync(_grace(mon, loop), loop, timeout=10)
+    assert res.unsupported and not mon.state.reconnect_supported
+    assert T.build_menu(mon.state).reconnect == () and build_popup(mon.state).reconnect == ()
+    row = next(x for x in build_window(mon.state).rows if x.sink_key == ONKYO)
+    assert row.zombie and row.reconnect_key is None  # Anzeige bleibt ehrlich, nur ohne Knopf
+    loop.time += 10 * T.RECONNECT_THROTTLE_S
+    assert mon.auto_reconnect() is None and mon.reconnect(key) is None
+    assert r.calls.count(tuple(_auto(key))) == 1
+    assert any("Automatik für diese Sitzung aus" in e for e in mon.events)
+
+
+def test_exit_2_without_if_zombie_disables_only_automatic(tmp_path: Path) -> None:
+    """Älteres airplayctl mit reconnect, aber ohne --if-zombie: Automatik aus (unsicher), Knopf bleibt."""
+    mon, r, loop, key = _mon(tmp_path)
+    r.add(_auto(key), "", returncode=2, stderr="airplayctl: error: unrecognized arguments: --if-zombie")
+    res = run_sync(_grace(mon, loop), loop, timeout=10)
+    assert res.unsupported and mon.state.reconnect_supported and T.build_menu(mon.state).reconnect
+    loop.time += 10 * T.RECONNECT_THROTTLE_S
+    assert mon.auto_reconnect() is None and r.calls.count(tuple(_auto(key))) == 1
+    r.add(_argv(key), _out(True))
+    op = mon.reconnect(key)
+    assert op is not None and run_sync(op, loop, timeout=10).ok
+
+
+def test_exit_2_other_error_is_plain_failure() -> None:
+    res = CommandResult(
+        ("x",), 2, "", "airplayctl reconnect: error: the following arguments are required: ZIEL"
+    )
+    out = T.reconnect_outcome(res, "k", "O")
+    assert not out.unsupported and not out.ok
+
+
+# ---------------------------------------------------------------- statisch: was die GUI ohne Klick aufruft
+
+
+def _app_calls() -> dict[str, set[str]]:
+    """TrayApp-Methode → Monitor-Methoden, die sie aufruft (über ``mon`` bzw. ``self.monitor``)."""
+    import ast
+
+    src = (Path(T.__file__).parent.parent / "gui" / "app.py").read_text(encoding="utf-8")
+    cls = next(n for n in ast.parse(src).body if isinstance(n, ast.ClassDef) and n.name == "TrayApp")
+    out: dict[str, set[str]] = {}
+    for f in cls.body:
+        if not isinstance(f, ast.FunctionDef):
+            continue
+        names: set[str] = set()
+        for c in ast.walk(f):
+            if not (isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)):
+                continue
+            v = c.func.value
+            on_mon = (isinstance(v, ast.Name) and v.id == "mon") or (
+                isinstance(v, ast.Attribute) and v.attr == "monitor"
+            )
+            if on_mon:
+                names.add(c.func.attr)
+        out[f.name] = names
+    return out
+
+
+def test_gui_tick_only_calls_automatic_monitor_steps() -> None:
+    """Nach jedem Einlesen ruft die GUI nur die automatischen Schritte (Einrichtung, Benennen, Nachholen, Neu
+    verbinden) – nie apply, repair oder reconnect von Hand."""
+    assert _app_calls()["_maybe_setup"] == {"auto_setup", "auto_name_new", "retry_deferred", "auto_reconnect"}
+
+
+def test_reconnect_only_from_click_and_auto_only_from_tick() -> None:
+    """S6 (über ganz TrayApp): ``mon.reconnect`` nur in ``TrayApp.reconnect`` (Klick), ``auto_reconnect`` nur in
+    ``_maybe_setup``."""
+    calls = _app_calls()
+    assert {n for n, c in calls.items() if "reconnect" in c} == {"reconnect"}
+    assert {n for n, c in calls.items() if "auto_reconnect" in c} == {"_maybe_setup"}
+
+
+# ---------------------------------------------------------------- GTK (nur mit Display)
+
+
+def test_gtk_reconnect_buttons(tmp_path: Path) -> None:
+    _gtk()
+    from pwairplay.gui.popup import PopupPanel
+    from pwairplay.gui.tray.menu import build_menu as gtk_menu
+    from pwairplay.gui.window import MainWindow
+
+    mon, _r, _l, key = _mon(tmp_path)
+    st = mon.state
+    acts = _Actions()
+    menu = gtk_menu(T.build_menu(st), acts, mnemonic=True)  # type: ignore[arg-type]
+    item = [i for i in menu.get_children() if (i.get_label() or "").endswith(" neu verbinden")]
+    assert len(item) == 1 and item[0].get_sensitive()
+    item[0].activate()
+    assert acts.calls == [("reconnect", (key,))]
+    panel = PopupPanel(acts)  # type: ignore[arg-type]
+    panel.update(build_popup(st))
+    assert panel.reconnect_box.get_visible() and panel.np_label.get_text() == "GERÄT NICHT VERBUNDEN"
+    btn, spinner = panel.reconnect_buttons[key]
+    btn.clicked()
+    assert acts.calls[-1] == ("reconnect", (key,))
+    panel.update(build_popup(replace(st, reconnecting=key, reconnect_free=False)))
+    btn, spinner = panel.reconnect_buttons[key]
+    assert not btn.get_sensitive() and spinner.get_visible()
+    panel.update(build_popup(_zombie(st, "connected")))
+    assert not panel.reconnect_box.get_visible()
+    win = MainWindow(None, acts, no_tray=False)  # type: ignore[arg-type]
+    win.update(build_window(st))
+    row = next(w for w in win.rows.values() if w.row.sink_key == ONKYO)
+    assert row.reconnect_line.get_visible() and row.reconnect_btn.get_sensitive()
+    row.reconnect_btn.clicked()
+    assert acts.calls[-1] == ("reconnect", (key,))
+    win.select_diag(row.row.id)
+    assert win.diag_reconnect.get_visible()
+    win.diag_reconnect_btn.clicked()
+    assert acts.calls[-1] == ("reconnect", (key,))
+    win.update(build_window(replace(st, reconnecting=key, reconnect_free=False)))
+    assert not row.reconnect_btn.get_sensitive() and row.reconnect_spinner.get_visible()
+    win.update(build_window(_zombie(st, "unknown")))
+    assert not row.reconnect_line.get_visible() and not win.diag_reconnect.get_visible()
+    win.destroy()

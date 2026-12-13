@@ -169,11 +169,48 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
         if named is not None:
             named.add_done(lambda _o: self.refresh(full=True))
             return
-        if self._applying or self._busy_text or self._vis_running:
-            return  # läuft schon ein apply/hide/show: nicht dazwischen nachholen
+        if self._applying or self._busy_text or self._vis_running or self._repair_running():
+            return  # läuft schon ein apply/hide/show/repair: nicht dazwischen nachholen oder neu verbinden
         retried = mon.retry_deferred()  # S3-1: aufgeschobenen Neustart nachholen, sobald AirPlay frei ist
         if retried is not None:
             retried.add_done(lambda _o: self.refresh(full=True))
+            return
+        # S3-11: Zombie-Ausgang ≥ 15 s → einmal neu verbinden (gedrosselt, höchstens 3 Versuche in Folge)
+        healed = mon.auto_reconnect()
+        if healed is not None:
+            self._watch_reconnect(healed)
+
+    def _repair_running(self) -> bool:
+        return self._repair_flow is not None and self._repair_flow.running
+
+    # ---------------------------------------------------------------- S3-11: Neu verbinden
+    def reconnect(self, key: str) -> None:
+        """Knopf „Neu verbinden“ (Popup, Fenster, Diagnose, Menü): ``airplayctl reconnect <id> --json``. Nicht
+        parallel zu einem anderen reconnect, apply, hide/show oder repair."""
+        mon = self.monitor
+        if mon is None or self._applying or self._busy_text or self._vis_running or self._repair_running():
+            self._render()
+            return
+        op = mon.reconnect(key)
+        if op is None:
+            self._render()
+            return
+        self._watch_reconnect(op)
+
+    def _watch_reconnect(self, op: Any) -> None:
+        self._render()  # Spinner an
+
+        def done(o: Any) -> None:
+            exc = o.exception()
+            if exc is not None:
+                _log(f"Neu verbinden: {exc}")
+            elif not o.result().ok:
+                _log(f"Neu verbinden fehlgeschlagen: {o.result().name} – {o.result().error}")
+            if self.frontend is not None:
+                self.frontend.invalidate()
+            self.refresh(full=True)  # frischer Zustand (link) gleich danach
+
+        op.add_done(done)
 
     def retry_setup(self) -> None:
         """Knopf „Erneut versuchen“ nach fehlgeschlagener Einrichtung (nur auf Klick, kein Schleifen-Retry)."""

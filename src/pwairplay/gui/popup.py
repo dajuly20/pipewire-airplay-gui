@@ -23,7 +23,7 @@ from pwairplay.gui import style  # noqa: E402
 from pwairplay.gui.style import add  # noqa: E402
 from pwairplay.gui.tray import TrayActions  # noqa: E402
 from pwairplay.i18n import _  # noqa: E402
-from pwairplay.monitor.tray import ADOPT_LABEL  # noqa: E402
+from pwairplay.monitor.tray import ADOPT_LABEL, RECONNECT_LABEL, ReconnectEntry  # noqa: E402
 from pwairplay.monitor.window import PopupItem, PopupModel  # noqa: E402
 
 VOLUME_DEBOUNCE_MS = 150
@@ -53,6 +53,9 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
         self._updating = False
         self._volume_source = 0
         self._play_icon: bool | None = None
+        self._reconnect_key: tuple[tuple[ReconnectEntry, ...], bool] | None = None
+        #: S3-11: Schlüssel → (Knopf, Spinner) der Leiste „Neu verbinden“
+        self.reconnect_buttons: dict[str, tuple[Any, Any]] = {}
 
         head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         head.set_margin_start(16)
@@ -117,6 +120,13 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
         self.problems.set_margin_end(16)
         self.problems.set_no_show_all(True)
         self.pack_start(self.problems, False, False, 0)
+        # S3-11: Zombie-Ausgang → je Ausgang „Neu verbinden“ (mit Spinner, solange es läuft)
+        self.reconnect_box = add(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), "pa-warnbox")
+        self.reconnect_box.set_margin_start(12)
+        self.reconnect_box.set_margin_end(12)
+        self.reconnect_box.set_margin_bottom(8)
+        self.reconnect_box.set_no_show_all(True)
+        self.pack_start(self.reconnect_box, False, False, 0)
         # R-10: Einrichtung fehlgeschlagen → „Einrichtung erneut versuchen“
         self.setup_retry = add(Gtk.Button(label=_("Einrichtung erneut versuchen")), "pa-btn")
         self.setup_retry.set_halign(Gtk.Align.START)
@@ -267,11 +277,39 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
             self.setup_reenable.set_visible(model.setup_reenable)
             self.problems.set_text("\n".join(notes))
             self.problems.set_visible(bool(notes))
+            self._update_reconnect(model.reconnect, model.reconnect_sensitive)
             if model.items != self._items:
                 self._items = model.items
                 self._rebuild(model.items)
         finally:
             self._updating = False
+
+    def _update_reconnect(self, entries: tuple[ReconnectEntry, ...], sensitive: bool) -> None:
+        key = (entries, sensitive)
+        if key == self._reconnect_key:
+            return
+        self._reconnect_key = key
+        for child in self.reconnect_box.get_children():
+            self.reconnect_box.remove(child)
+        self.reconnect_buttons = {}
+        for e in entries:
+            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            line.pack_start(_label(e.name, ellipsize=True), True, True, 0)
+            spinner = Gtk.Spinner()
+            btn = add(Gtk.Button(label=RECONNECT_LABEL), "pa-btn")
+            btn.set_tooltip_text(
+                _("Baut die Verbindung zu {name} neu auf (nur dieser Ausgang)").format(name=e.name)
+            )
+            btn.set_sensitive(sensitive and not e.running)
+            btn.connect("clicked", lambda _b, k=e.key: self._actions.reconnect(k))
+            line.pack_start(spinner, False, False, 0)
+            line.pack_start(btn, False, False, 0)
+            self.reconnect_box.pack_start(line, False, False, 0)
+            line.show_all()
+            spinner.set_visible(e.running)
+            (spinner.start if e.running else spinner.stop)()
+            self.reconnect_buttons[e.key] = (btn, spinner)
+        self.reconnect_box.set_visible(bool(entries))
 
     def _rebuild(self, items: tuple[PopupItem, ...]) -> None:
         for child in self.items_box.get_children():

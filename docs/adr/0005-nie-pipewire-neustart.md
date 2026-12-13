@@ -388,3 +388,39 @@ Standard und Stream kamen nie zurück. Danach hing der Receiver (raop-sink 1.0.5
    AirPlay als belegt. Der Suspend-Block hat eine Gesamtfrist von 2 s. Ausgänge der Auffangregel werden über
    die neuen Regeln auf `airplay.<id>` abgebildet; Namen, die nicht wieder entstehen, melden `sink_not_expected`
    sofort, statt auf sie zu warten.
+
+## Nachtrag S3-6 (13.12.2026): Zombie-Sinks erkennen und neu verbinden (S3-2, S3-11)
+
+**Anlass (live 13.12.):** raop-sink (PipeWire 1.0.5) merkt nicht, wenn das Gerät die RTSP-Verbindung verliert
+(ohne Strom, Standby, TCP-RST vom Gerät). Der Ausgang bleibt RUNNING/IDLE, Streams laufen hinein, zu Ziel-IP:Port
+besteht keine TCP-Verbindung mehr und es gibt keinen neuen Versuch; im Journal des Suchdienstes steht jede Sekunde
+„error sending control packet: -9“. `pactl suspend-sink <name> 1` behebt es (TEARDOWN, beim nächsten Abspielen
+ANNOUNCE/SETUP/RECORD neu).
+
+1. **Erkennung nur lesend, ohne neue externe Befehle** (`services/linkstate.py`): ESTABLISHED-Verbindungen aus
+   `/proc/<MainPID>/net/tcp` und `tcp6`, gefiltert auf die Socket-Inodes aus `/proc/<MainPID>/fd` (sonst zählten
+   Sockets des Haupt-PipeWire oder eines alten Zusatzdienstes im selben Netz-Namensraum mit). Ziel je Ausgang:
+   `airplay.<id>` → IP aus der Regel der Config, mit der der Prozess läuft (`-c <pfad>` aus `/proc/<MainPID>/cmdline`,
+   `node.name` → `raop.ip`), bei `status` ergänzt um die Adressen des Ziels; Port aus dem Statusbericht (mDNS) bzw.
+   `state.json`. `raop_sink.<rechner>.<ip>.<port>` trägt beides im Namen. Der Port entscheidet mit: Direkt- und
+   Music-Assistant-Ziel desselben Geräts haben dieselbe IP. Ergebnis `connected` | `not_connected` | `unknown`
+   (`/proc` nicht lesbar, IP/Port unbekannt, fremder Ausgang). Der Journal-Hinweis „-9“ wird nicht benutzt, er ist
+   nicht ausgangsgenau.
+2. **Zombie** = Sink `running` und `not_connected`. Die Gnadenfrist (Neuaufbau beim Onkyo bis 9 s bis RECORD)
+   entscheidet der Tray, nicht das Backend.
+3. **`airplayctl status`:** je Ausgang Feld `link` (ohne Erhöhung von `schema_version`); Text bei RUNNING +
+   `not_connected`: „Gerät nicht verbunden – airplayctl reconnect <id>“.
+4. **`airplayctl reconnect <id|airplay.<id>> [--json]`:** nur eigener `airplay.*`-Ausgang des laufenden Suchdienstes
+   (Client-PID == MainPID), dann `routing.reconnect_output` (bestehender enger Suspend-Grant, wird weiter nur in
+   `routing.py` erzeugt). Lief der Sink, wird bis 12 s auf `connected` gewartet; sonst „verbindet beim nächsten
+   Abspielen“. Keine Rückfrage: das unterbricht nur diesen einen Ausgang kurz, kein Dienst wird neu gestartet.
+   JSON `{ok, target, sink, before:{state,link}, after:{state,link}, waited_s, error, code, note}`; Exit 0 bei
+   Erfolg, 4 Suchdienst läuft nicht, sonst 1.
+5. Automatisches Neu-Verbinden (gedrosselt) und der Knopf im Tray sind Sache der GUI (S3-11 Teil 2).
+6. **Nach Review (B1):** Die Automatik ruft `airplayctl reconnect <airplay.id> --if-zombie`. Suspendiert wird nur,
+   wenn die frische Prüfung `running` + `not_connected` ergibt, sonst `ok=true`, `code="not_zombie"`, kein Eingriff.
+   „Nicht verbunden“ heißt: zur Ziel-IP besteht auf **keinem** Port eine Verbindung des Suchdienstes, die nicht
+   einem anderen eigenen Ausgang mit derselben IP gehört. Ein veralteter Port macht also keinen Zombie, der Port
+   trennt nur Ausgänge mit gleicher IP. Steht `apply_pending` an, ist `link` immer `unknown`. Das /proc-Lesen ist
+   gegen PID-Wiederverwendung gesichert (Startzeit vorher = nachher). `raop_sink.*` →
+   `code="not_supported_fallback"`, ungültige Namen (nicht `airplay.[a-z0-9][a-z0-9-]{0,47}`) → `invalid`.

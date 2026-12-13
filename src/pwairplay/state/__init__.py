@@ -534,6 +534,8 @@ def _target_json(t: Target) -> dict[str, Any]:
                 "volume_raw": list(o.volume_raw),
                 "muted": o.muted,
                 "is_default": o.is_default,
+                # S3-11: connected | not_connected | unknown (services.linkstate.annotate)
+                "link": o.link,
             }
             for o in t.outputs
         ],

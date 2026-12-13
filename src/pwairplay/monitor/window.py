@@ -15,13 +15,20 @@ from pwairplay.control import audio
 from pwairplay.i18n import _
 from pwairplay.model import AddressState, Found, Label, OutputState, Target
 from pwairplay.monitor.tray import (
+    LINK_CONNECTED,
+    LINK_NOT_CONNECTED,
+    NOT_CONNECTED_TEXT,
     MenuModel,
+    ReconnectEntry,
     SinkInfo,
     TrayState,
     active_airplay_sink,
     build_menu,
+    can_reconnect,
     clean_text,
     is_legacy_sink,
+    is_zombie,
+    reconnect_key,
 )
 from pwairplay.services.visibility import is_music_assistant
 from pwairplay.state.messages import LABEL_TEXTS, REASON_TEXTS, text
@@ -113,6 +120,12 @@ class TargetRow:
     #: S2-17: Ausgang stammt aus der alten Einrichtung (raop_sink.* im Haupt-PipeWire) – obwohl ausgeblendet
     legacy_output: bool = False
     legacy_tooltip: str = ""
+    #: S3-11: Ausgang läuft, Gerät aber nicht verbunden (statt „streamt“ → „Gerät nicht verbunden“)
+    zombie: bool = False
+    #: S3-11: Schlüssel für „Neu verbinden“ (None = kein Knopf), läuft gerade, bedienbar
+    reconnect_key: str | None = None
+    reconnecting: bool = False
+    reconnect_sensitive: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,10 +154,11 @@ class WindowModel:
     deferred_note: str | None = None
 
 
-def _summary(targets: Sequence[Target]) -> str:
-    """„4 sichtbar · 1 ausgeblendet · 1 streamt · 3 Adressen repariert“ (passt zum Popup „4 Ziele“)."""
+def _summary(targets: Sequence[Target], zombies: frozenset[str] = frozenset()) -> str:
+    """„4 sichtbar · 1 ausgeblendet · 1 streamt · 3 Adressen repariert“ (passt zum Popup „4 Ziele“). Zombie-Ziele
+    (S3-11) zählen nicht als „streamt“."""
     hidden = sum(1 for t in targets if t.hidden)
-    streaming = sum(1 for t in targets if t.label == Label.STREAMING)
+    streaming = sum(1 for t in targets if t.label == Label.STREAMING and str(t.id) not in zombies)
     repaired = sum(1 for t in targets if t.address.state == AddressState.REPAIRED)
     parts = [_("{n} sichtbar").format(n=len(targets) - hidden)]
     if hidden:
@@ -263,9 +277,15 @@ def _checks(state: TrayState, t: Target, sinks: Sequence[SinkInfo]) -> tuple[tup
     if any(s.state == OutputState.ERROR for s in sinks):
         out.append(Check("bad", _("Ausgang hängt (Fehlerzustand)")))
         first(_("Der Ausgang hängt – „Neu einlesen“ legt ihn neu an."), "bad")
+    zombie = any(is_zombie(s) for s in sinks)
+    if zombie:
+        out.append(Check("bad", _("Ausgang läuft, aber keine Verbindung zum Gerät – der Ton geht ins Leere")))
+        first(zombie_guess(sinks), "warn")
     if t.programs:
         apps = ", ".join(dict.fromkeys(clean_text(p.app_name, 30) for p in t.programs))
-        if t.label == Label.STREAMING:
+        if zombie:
+            out.append(Check("warn", _("Programm spielt, kommt aber nicht an: {apps}").format(apps=apps)))
+        elif t.label == Label.STREAMING:
             out.append(Check("ok", _("Stream verbunden: {apps}").format(apps=apps)))
         else:
             out.append(Check("info", _("Programm verbunden, spielt gerade nicht: {apps}").format(apps=apps)))
@@ -295,6 +315,20 @@ def _checks(state: TrayState, t: Target, sinks: Sequence[SinkInfo]) -> tuple[tup
             out.append(Check("warn", clean_text(issue.message, 200)))
     final = guess or (_("Alles in Ordnung."), "ok")
     return tuple(out), final[0], final[1]
+
+
+ZOMBIE_GUESS = _(
+    "Das Gerät hat die Verbindung beendet (ohne Strom, Standby?). Gerät einschalten und „Neu verbinden“."
+)
+ZOMBIE_GUESS_LEGACY = _(
+    "Das Gerät hat die Verbindung beendet (ohne Strom, Standby?). Dieser Ausgang lässt sich nicht einzeln neu "
+    "verbinden – Gerät einschalten und „Neu einlesen“."
+)
+
+
+def zombie_guess(sinks: Sequence[SinkInfo]) -> str:
+    """S3-11: „Neu verbinden“ nur für eigene airplay.*-Ausgänge, sonst hilft „Neu einlesen“."""
+    return ZOMBIE_GUESS if any(is_zombie(s) and can_reconnect(s) for s in sinks) else ZOMBIE_GUESS_LEGACY
 
 
 def pending_visibility(state: TrayState) -> tuple[str, ...]:
@@ -400,6 +434,7 @@ def build_window(state: TrayState, busy_outputs: Sequence[str] = (), wait: str |
         )
     bus_known = menu.play_bus is not None  # einmal berechnet, nicht je Zeile
     rows = [_enrich(state, t, r, bus_known) for t, r in zip(targets, rows, strict=True)]
+    rows = [_with_reconnect(state, menu.reconnect, menu.reconnect_sensitive, r) for r in rows]
     rows.sort(key=lambda r: not r.shown)  # angezeigte (★) zuerst, ausgeblendete ans Ende (stabil)
     hints = _general_hints(state)
     note = default_note(state)
@@ -410,7 +445,7 @@ def build_window(state: TrayState, busy_outputs: Sequence[str] = (), wait: str |
     service, service_level = _service(state)
     pend = pending_text(state, busy_outputs, wait)
     return WindowModel(
-        summary=_summary(targets),
+        summary=_summary(targets, frozenset(r.id for r in rows if r.zombie)),
         service=service,
         service_level=service_level,
         hints=tuple(hints),
@@ -481,10 +516,13 @@ def _enrich(state: TrayState, t: Target, r: TargetRow, bus_known: bool = False) 
     port = f":{t.port}" if a.used and t.port else ""
     apps = ", ".join(dict.fromkeys(clean_text(p.app_name, 30) for p in t.programs))
     legacy = t.hidden and any(is_legacy_sink(s) for s in sinks)
+    zombie = not t.hidden and any(is_zombie(s) for s in sinks)
     if legacy:
         dot, line = "hidden", _("verborgen · alte Einrichtung")
     elif t.hidden:
         dot, line = "hidden", _("verborgen")
+    elif zombie:  # S3-11: nie „streamt“, wenn das Gerät nicht verbunden ist
+        dot, line = "warn", NOT_CONNECTED_TEXT + (f" · {apps}" if apps else "")
     else:
         dot = {
             "streaming": "live",
@@ -496,19 +534,39 @@ def _enrich(state: TrayState, t: Target, r: TargetRow, bus_known: bool = False) 
         line = r.label_text + (f" · {apps}" if apps and t.label in (Label.STREAMING, Label.PAUSED) else "")
     has_stream = r.active and bool(t.programs) and t.label in (Label.STREAMING, Label.PAUSED)
     steps, verdict = _steps(state, t, sinks, r, bus_known)
+    if zombie:
+        r = replace(r, label_text=NOT_CONNECTED_TEXT, level="warn")
     return replace(
         r,
+        zombie=zombie,
         dot=dot,
         state_line=line,
         addr=(a.used + port) if a.used else _("keine brauchbare Adresse"),
         was=was,
         has_stream=has_stream,
-        playing=t.label == Label.STREAMING,
+        playing=t.label == Label.STREAMING and not zombie,
         steps=steps,
         verdict=verdict,
         legacy_output=legacy,
         legacy_tooltip=LEGACY_TIP if legacy else "",
     )
+
+
+def _with_reconnect(
+    state: TrayState, entries: Sequence[ReconnectEntry], sensitive: bool, r: TargetRow
+) -> TargetRow:
+    """S3-11: Knopf „Neu verbinden“ in Zeile und Diagnose, wenn ein Ausgang des Ziels Zombie ist."""
+    if not r.zombie:
+        return r
+    keys = {
+        reconnect_key(s)
+        for s in state.sinks
+        if s.target_id is not None and str(s.target_id) == r.id and is_zombie(s) and can_reconnect(s)
+    }
+    entry = next((e for e in entries if e.key in keys), None)
+    if entry is None:
+        return r
+    return replace(r, reconnect_key=entry.key, reconnecting=entry.running, reconnect_sensitive=sensitive)
 
 
 def _steps(
@@ -536,14 +594,26 @@ def _steps(
         out.append(DiagStep("bad", _("Ausgang"), _("kein Ausgang angelegt")))
     elif any(s.state == OutputState.ERROR for s in sinks):
         out.append(DiagStep("bad", _("Ausgang"), _("Fehlerzustand · ") + clean_text(sinks[0].name, 60)))
+    elif any(is_zombie(s) for s in sinks):
+        out.append(DiagStep("bad", _("Ausgang"), _("läuft ins Leere · ") + clean_text(sinks[0].name, 60)))
     elif t.label == Label.STREAMING:
         out.append(DiagStep("ok", _("Ausgang"), _("streamt · ") + clean_text(sinks[0].name, 60)))
     else:
         out.append(DiagStep("idle", _("Ausgang"), _("bereit, schläft · ") + clean_text(sinks[0].name, 60)))
+    links = {s.link for s in sinks}
+    if not t.hidden:  # S3-11: nur bei bekanntem ``link`` (unknown/fehlend: Anzeige wie bisher)
+        if any(is_zombie(s) for s in sinks):  # bad nur, wenn der Sink läuft (Review S4)
+            out.append(DiagStep("bad", _("Gerät"), _("nicht verbunden (keine RTSP-Sitzung)")))
+        elif LINK_NOT_CONNECTED in links:
+            out.append(DiagStep("idle", _("Gerät"), _("keine Sitzung (schläft)")))
+        elif LINK_CONNECTED in links:
+            out.append(DiagStep("ok", _("Gerät"), _("verbunden (RTSP-Sitzung steht)")))
+    zombie = any(is_zombie(s) for s in sinks)
     if t.programs:
         apps = ", ".join(dict.fromkeys(clean_text(p.app_name, 30) for p in t.programs))
         mpris = _(" (MPRIS eindeutig)") if r.active and bus_known else ""
-        out.append(DiagStep("ok" if t.label == Label.STREAMING else "idle", _("Programme"), apps + mpris))
+        kind: StepKind = "ok" if t.label == Label.STREAMING and not zombie else "idle"
+        out.append(DiagStep(kind, _("Programme"), apps + mpris))
     else:
         out.append(DiagStep("idle", _("Programme"), _("keine")))
     readers = sorted({x for s in sinks for x in state.readers.get(s.node_id, ())})
@@ -561,7 +631,9 @@ def _steps(
     for issue in report.issues if report is not None else ():
         if issue.target_id == t.id:
             out.append(DiagStep("bad", _("Hinweis"), clean_text(issue.message, 200)))
-    if r.guess_level in ("warn", "bad"):
+    if zombie and not t.hidden:
+        verdict = Verdict("warn", _("Vermutung: Gerät nicht verbunden"), zombie_guess(sinks))
+    elif r.guess_level in ("warn", "bad"):
         verdict = Verdict(r.guess_level, _("Vermutung: {text}").format(text=r.guess.rstrip(".")), r.guess)
     elif t.label == Label.STREAMING:
         why = (
@@ -692,6 +764,8 @@ class PopupModel:
     setup_reenable: bool = False  # Knopf „Wieder einschalten“ (nach airplayctl uninstall, Unit maskiert)
     deferred_note: str | None = None  # S3-1: blaue Leiste „Neue Geräte gefunden …“ + „Jetzt übernehmen“
     adopt_sensitive: bool = True  # S3-1: gesperrt, solange ``ensure --refresh`` läuft
+    reconnect: tuple[ReconnectEntry, ...] = ()  # S3-11: „Neu verbinden“ je Zombie-Ausgang
+    reconnect_sensitive: bool = True
 
 
 def build_popup(
@@ -712,6 +786,8 @@ def build_popup(
     no_output = False
     if m.icon == IconState.ERROR:
         kind, label = "bad", (m.problems[0] if m.problems else _("Fehler"))
+    elif np is not None and is_zombie(np.sink):  # S3-11: läuft ins Leere – nicht „streamt“
+        kind, label = "warn", NOT_CONNECTED_TEXT
     elif m.icon == IconState.WARNING:
         kind, label = "warn", (m.problems[0] if m.problems else _("nicht erreichbar"))
     elif (
@@ -823,6 +899,8 @@ def build_popup(
         setup_note=m.setup_note if not m.setup_retry else None,
         setup_retry=m.setup_retry,
         setup_reenable=m.setup_reenable,
+        reconnect=m.reconnect,
+        reconnect_sensitive=m.reconnect_sensitive,
     )
 
 
@@ -839,6 +917,8 @@ def _chip(state: TrayState, sink: SinkInfo | None, t: Target) -> tuple[str, str]
         return "warn", text(LABEL_TEXTS, "missing")
     if sink.state == OutputState.ERROR:
         return "bad", text(LABEL_TEXTS, "error")
+    if is_zombie(sink):
+        return "warn", _("nicht verbunden")
     on_sink = [st for st in state.streams if st.sink_id == sink.node_id]
     if any(st.running for st in on_sink):
         return "live", text(LABEL_TEXTS, "streaming")

@@ -15,6 +15,7 @@ Rein (ohne System, getestet): :func:`sinks_from`, :func:`streams_from`, :func:`n
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -36,7 +37,7 @@ from pwairplay.i18n import _
 from pwairplay.model import Label, OutputState, StatusReport, StrEnum, Target, TargetId
 from pwairplay.monitor import repair
 from pwairplay.monitor.repair import RepairReport, RestartReport
-from pwairplay.services import program_state
+from pwairplay.services import hide_now, linkstate, program_state
 from pwairplay.services import visibility as vis
 from pwairplay.services.discover import UnitInfo, parse_show, show_argv
 from pwairplay.services.ensure import unmapped_outputs
@@ -46,7 +47,7 @@ from pwairplay.state.graph import PwGraph, PwNode
 from pwairplay.state.messages import LABEL_TEXTS, text
 from pwairplay.system.command import CommandResult
 from pwairplay.system.ops import Op, gather, settle, spawn
-from pwairplay.system.proc import ancestors
+from pwairplay.system.proc import LiveProc, ancestors
 
 if TYPE_CHECKING:
     from pwairplay.system.context import SystemContext
@@ -71,6 +72,25 @@ LABEL_MAX = 60
 EVENTS_MAX = 200
 #: S3-1: aufgeschobenes ``ensure --refresh`` höchstens so oft nachholen (seit dem letzten Aufruf)
 DEFERRED_RETRY_S = 60.0
+#: S3-11: so lange muss ein Ausgang ununterbrochen Zombie sein (über mehrere Takte), bevor der Tray neu verbindet
+ZOMBIE_GRACE_S = 15.0
+#: S3-11: höchstens ein automatischer Versuch je Ausgang in dieser Zeit
+RECONNECT_THROTTLE_S = 120.0
+#: S3-11: nach so vielen erfolglosen automatischen Versuchen in Folge keine Automatik mehr für den Ausgang
+RECONNECT_MAX_FAILS = 3
+#: ``airplayctl reconnect`` wartet bis ~12 s auf die neue Sitzung (Onkyo bis 9 s)
+RECONNECT_TIMEOUT_S = 30.0
+#: S3-11 (Review S1): ein „Erfolg“ zählt erst, wenn ``connected`` so lange am Stück hält …
+RECONNECT_CONFIRM_S = 60.0
+#: … und ein Zombie innerhalb dieser Zeit nach einem „Erfolg“ zählt als Fehlversuch (Gerät nimmt an, dann RST)
+RECONNECT_RELAPSE_S = 300.0
+#: höchstens so viele automatische Versuche je Ausgang und Stunde
+RECONNECT_HOURLY_MAX = 5
+RECONNECT_HOUR_S = 3600.0
+#: ``link`` je Ausgang (``airplayctl status --json``): RTSP-Sitzung zum Gerät steht / steht nicht / unklar
+LINK_CONNECTED = "connected"
+LINK_NOT_CONNECTED = "not_connected"
+LINK_UNKNOWN = "unknown"
 
 
 class IconState(StrEnum):
@@ -118,6 +138,8 @@ class SinkInfo:
     target_name: str | None = None
     label: Label | None = None
     hidden: bool = False
+    #: S3-11: ``link`` des Ausgangs (connected | not_connected | unknown); None = älteres Backend ohne das Feld
+    link: str | None = None
 
     @property
     def display(self) -> str:
@@ -218,6 +240,16 @@ class TrayState:
     routing_note: str | None = None
     #: S3-1: ``ensure --refresh`` des Trays läuft gerade → „Neu einlesen“/„Jetzt übernehmen“ gesperrt
     ensure_running: bool = False
+    #: S3-11: Schlüssel (Ziel-ID bzw. node.name) des Ausgangs, der gerade neu verbunden wird; None = keiner
+    reconnecting: str | None = None
+    #: S3-11: „Neu verbinden“ jetzt möglich (kein reconnect, apply, ensure, repair, hide/show läuft)
+    reconnect_free: bool = True
+    #: S3-11: False = dieses airplayctl kennt ``reconnect`` nicht (Exit 2) → kein Knopf, keine Automatik
+    reconnect_supported: bool = True
+    #: S3-11: Warnungen je Ausgang (Schlüssel → Text): Neu verbinden fehlgeschlagen bzw. Automatik aufgegeben
+    reconnect_notes: Mapping[str, str] = field(default_factory=dict)
+    #: MainPID des laufenden Suchdienstes (None = läuft nicht/unbekannt); S3-11: Wechsel = neue Gnadenfrist
+    discover_pid: int | None = None
 
     def sink(self, node_id: int | None) -> SinkInfo | None:
         return next((s for s in self.sinks if s.node_id == node_id), None)
@@ -269,6 +301,16 @@ class OutputEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class ReconnectEntry:
+    """S3-11: Knopf „Neu verbinden“ für einen Zombie-Ausgang."""
+
+    key: str  # Ziel-ID bzw. node.name (Argument für ``airplayctl reconnect``)
+    name: str  # Anzeigename
+    label: str  # Text im Menü
+    running: bool = False  # wird gerade neu verbunden (Spinner)
+
+
+@dataclass(frozen=True, slots=True)
 class MenuModel:
     header: str
     tooltip: str
@@ -294,6 +336,10 @@ class MenuModel:
     deferred_note: str | None = None
     #: S3-1: „Neu einlesen“ und „Jetzt übernehmen“ bedienbar (False, solange ``ensure --refresh`` läuft)
     reapply_sensitive: bool = True
+    #: S3-11: „Neu verbinden“ je Zombie-Ausgang
+    reconnect: tuple[ReconnectEntry, ...] = ()
+    #: S3-11: Knöpfe „Neu verbinden“ bedienbar (nicht während reconnect, apply, ensure, repair)
+    reconnect_sensitive: bool = True
 
 
 # ---------------------------------------------------------------- Texte
@@ -347,10 +393,12 @@ def _is_airplay_node(node: PwNode) -> bool:
 def sinks_from(graph: PwGraph, report: StatusReport | None = None) -> tuple[SinkInfo, ...]:
     """Alle Audio-Ausgänge (AirPlay und lokal) mit Ziel aus dem Statusbericht."""
     by_node: dict[int, Target] = {}
+    links: dict[int, str | None] = {}
     if report is not None:
         for tgt in report.targets:
             for o in tgt.outputs:
                 by_node[o.node_id] = tgt
+                links[o.node_id] = link_value(getattr(o, "link", None))
     out: list[SinkInfo] = []
     for node in sorted(graph.nodes.values(), key=lambda n: n.id):
         if node.media_class != "Audio/Sink":
@@ -373,9 +421,56 @@ def sinks_from(graph: PwGraph, report: StatusReport | None = None) -> tuple[Sink
                 target_name=t.name if t is not None else None,
                 label=t.label if t is not None else None,
                 hidden=bool(t.hidden) if t is not None else False,
+                link=links.get(node.id),
             )
         )
     return tuple(out)
+
+
+def link_value(raw: object) -> str | None:
+    """``link`` eines Ausgangs (Text oder Enum) → connected | not_connected | unknown; None = Feld fehlt (älteres
+    Backend: kein Zombie-Verhalten). Unbekannte Werte gelten als unknown."""
+    if raw is None:
+        return None
+    value = str(getattr(raw, "value", raw))
+    return value if value in (LINK_CONNECTED, LINK_NOT_CONNECTED, LINK_UNKNOWN) else LINK_UNKNOWN
+
+
+def is_zombie(sink: SinkInfo | None) -> bool:
+    """S3-11: AirPlay-Ausgang läuft (RUNNING), hat aber keine Verbindung zum Gerät – Ton geht ins Leere."""
+    return (
+        sink is not None
+        and sink.airplay
+        and sink.state == OutputState.STREAMING
+        and sink.link == LINK_NOT_CONNECTED
+    )
+
+
+def zombie_sinks(state: TrayState) -> tuple[SinkInfo, ...]:
+    return tuple(s for s in state.sinks if is_zombie(s))
+
+
+def reconnect_key(sink: SinkInfo) -> str:
+    """Argument für ``airplayctl reconnect``: immer der node.name des Ausgangs, nie die Ziel-ID (Review S3: ein
+    raop_sink.*-Ausgang mit zugeordnetem Ziel darf nicht auf ``airplay.<id>`` umgelenkt werden)."""
+    return sink.name
+
+
+def can_reconnect(sink: SinkInfo) -> bool:
+    """Nur eigene ``airplay.*``-Ausgänge lassen sich einzeln neu verbinden; raop_sink.* nur anzeigen."""
+    return sink.name.startswith("airplay.")
+
+
+#: S3-11: Anzeige statt „streamt“, wenn der Ausgang läuft, das Gerät aber nicht verbunden ist
+NOT_CONNECTED_TEXT = _("Gerät nicht verbunden")
+RECONNECT_LABEL = _("Neu verbinden")
+
+
+LEGACY_ZOMBIE_TEXT = _("{name}: Gerät nicht verbunden – „Neu einlesen“ hilft")
+
+
+def give_up_text(name: str) -> str:
+    return _("{name}: Gerät antwortet nicht – eingeschaltet? Neu verbinden").format(name=name)
 
 
 def streams_from(graph: PwGraph) -> tuple[StreamInfo, ...]:
@@ -584,6 +679,8 @@ def icon_state(state: TrayState) -> IconState:
         return IconState.WARNING
     if act is not None and act.label in (Label.UNREACHABLE, Label.BUSY, Label.MISSING):
         return IconState.WARNING
+    if any(is_zombie(s) for s in state.sinks):  # S3-11: läuft, aber Gerät nicht verbunden – nie „streamt“
+        return IconState.WARNING
     if any(s.airplay and s.state == OutputState.STREAMING for s in state.sinks):
         return IconState.STREAMING
     if act is not None and act.state == OutputState.IDLE:
@@ -648,6 +745,8 @@ def output_entries(state: TrayState) -> tuple[OutputEntry, ...]:
             label = (
                 _("{name} – {state}").format(name=name, state=text(LABEL_TEXTS, t.label.value))
                 if bad
+                else _("{name} – {state}").format(name=name, state=NOT_CONNECTED_TEXT)
+                if any(is_zombie(s) for s in sinks)
                 else name
             )
             entries.append(OutputEntry(sink.name, label, ICON_SPEAKER, sink.is_default, not bad, True))
@@ -672,6 +771,8 @@ def _header(state: TrayState, np: NowPlaying | None) -> str:
         app = clean_text(player.process if player and player.process else "?", 30)
     title = clean_text(player.title, 45) if player is not None and player.title else ""
     target = _sink_label(state, np.sink)
+    if is_zombie(np.sink):  # S3-11: Ton geht ins Leere – nicht „Jetzt läuft“
+        return _("{state}: {app} → {target}").format(state=NOT_CONNECTED_TEXT, app=app, target=target)
     paused = (player is not None and player.status == "Paused") or (
         np.stream is not None and not np.stream.running
     )
@@ -696,6 +797,12 @@ def _problems(state: TrayState) -> tuple[str, ...]:
         out.append(_("AirPlay-Suchdienst läuft nicht – „Neu einlesen“ startet ihn"))
     if any(s.airplay and s.state == OutputState.ERROR for s in state.sinks):
         out.append(_("Ein AirPlay-Ausgang hängt"))
+    for z in zombie_sinks(state):  # S3-11 (aufgegebene stehen unten mit eigenem Text)
+        if not can_reconnect(z):  # raop_sink.*: kein Einzel-Neuverbinden
+            out.append(LEGACY_ZOMBIE_TEXT.format(name=clean_text(z.display)))
+        elif reconnect_key(z) not in state.reconnect_notes:
+            out.append(_("{name}: {state}").format(name=clean_text(z.display), state=NOT_CONNECTED_TEXT))
+    out.extend(state.reconnect_notes.values())
     act = active_airplay_sink(state)
     if act is not None and act.label in (Label.UNREACHABLE, Label.BUSY, Label.MISSING):
         out.append(
@@ -730,6 +837,8 @@ def build_menu(state: TrayState) -> MenuModel:
             IconState.WARNING: problems[0] if problems else _("Warnung"),
             IconState.ERROR: problems[0] if problems else _("Fehler"),
         }.get(icon, _("bereit"))
+        if is_zombie(act):  # S3-11: das aktive Ziel selbst ist nicht verbunden
+            st = NOT_CONNECTED_TEXT
         tooltip = _("{target}: {state}").format(target=clean_text(act.display), state=st)
     elif problems:
         tooltip = problems[0]
@@ -739,6 +848,7 @@ def build_menu(state: TrayState) -> MenuModel:
         tooltip = _("Kein AirPlay-Ausgang aktiv")
     setup = state.setup
     vt = volume_target(state)
+    reconnect = reconnect_entries(state)
     return MenuModel(
         header=_header(state, np),
         tooltip=tooltip,
@@ -758,8 +868,29 @@ def build_menu(state: TrayState) -> MenuModel:
         setup_retry=setup is not None and setup.failed,
         setup_reenable=setup is not None and setup.off,
         deferred_note=deferred_text(state.deferred_devices) if state.refresh_deferred else None,
-        reapply_sensitive=not state.ensure_running,
+        reapply_sensitive=not state.ensure_running and state.reconnecting is None,
+        reconnect=reconnect,
+        reconnect_sensitive=state.reconnect_free,
     )
+
+
+def reconnect_entries(state: TrayState) -> tuple[ReconnectEntry, ...]:
+    """S3-11: „Neu verbinden“ für jeden Zombie-Ausgang (je Schlüssel einmal); keiner, wenn airplayctl
+    ``reconnect`` nicht kennt."""
+    if not state.reconnect_supported:
+        return ()
+    out: dict[str, ReconnectEntry] = {}
+    for z in zombie_sinks(state):
+        if not can_reconnect(z):
+            continue
+        key = reconnect_key(z)
+        name = clean_text(z.display)
+        running = state.reconnecting == key
+        label = (_("{name}: wird neu verbunden …") if running else _("{name} neu verbinden")).format(
+            name=name
+        )
+        out.setdefault(key, ReconnectEntry(key, name, label, running))
+    return tuple(out.values())
 
 
 # ---------------------------------------------------------------- S3-1: aufgeschobener Neustart, Routing
@@ -1072,6 +1203,75 @@ def visibility_outcome(res: CommandResult) -> VisibilityOutcome:
     return VisibilityOutcome(True, written, False, None, note=default_moved_text(applied))
 
 
+# ---------------------------------------------------------------- S3-11: Neu verbinden
+
+
+@dataclass(frozen=True, slots=True)
+class ReconnectResult:
+    """Ergebnis von ``airplayctl reconnect <id> --json`` (Schema: ``ok``, ``target``, ``sink``, ``before``/``after``
+    {state, link}, ``waited_s``, ``error``)."""
+
+    ok: bool
+    key: str
+    name: str
+    error: str | None = None
+    #: Exit 2 ohne JSON (argparse): ``code`` = unsupported_command (kein reconnect) bzw. unsupported_flag
+    #: (kein --if-zombie)
+    unsupported: bool = False
+    waited_s: float | None = None
+    link_after: str | None = None
+    #: Code des Backends: invalid | discover_not_running | unreadable | unknown_output | not_own |
+    #: command_failed | not_connected | not_zombie (ok, nichts getan) | not_supported_fallback (raop_sink.*)
+    code: str | None = None
+    #: Hinweis auch bei Erfolg (z. B. „verbindet beim nächsten Abspielen“)
+    note: str | None = None
+
+
+#: S3-11: bei diesem Code ist der Ausgang kein eigener → keine Automatik (nur bei gleicher MainPID)
+RECONNECT_NO_AUTO_CODES = frozenset({"not_own"})
+# ``unknown_output`` zählt als normaler Fehlversuch: der Sink kann bei gleicher MainPID während des Aufrufs
+# verschwinden (mDNS entfernt ein ausgeschaltetes Gerät).
+
+
+def reconnect_outcome(res: CommandResult, key: str, name: str) -> ReconnectResult:
+    """Auswertung; Erfolg = ``ok`` und Exit 0 und danach nicht ``not_connected``."""
+    data = _json_dict(res)
+    if data is None:
+        err_text = res.stderr or ""
+        if res.returncode == 2 and ("invalid choice" in err_text or "unrecognized arguments" in err_text):
+            command = "invalid choice" in err_text
+            return ReconnectResult(
+                False,
+                key,
+                name,
+                _("airplayctl kennt „reconnect“ nicht")
+                if command
+                else _("airplayctl kennt „reconnect --if-zombie“ nicht"),
+                unsupported=True,
+                code="unsupported_command" if command else "unsupported_flag",
+            )
+        tail = " / ".join((res.stderr or res.stdout).strip().splitlines()[-2:]) or f"Exit {res.returncode}"
+        return ReconnectResult(False, key, name, clean_text(tail, 200))
+    raw_after = data.get("after")
+    after: dict[str, Any] = raw_after if isinstance(raw_after, dict) else {}
+    link_after = link_value(after.get("link"))
+    waited = data.get("waited_s")
+    waited_s = float(waited) if isinstance(waited, (int, float)) and not isinstance(waited, bool) else None
+    code = str(data["code"]) if data.get("code") else None
+    note = clean_text(str(data["note"]), 160) if data.get("note") else None
+    # Erfolg entscheidet das Backend (es wartet bis 12 s und meldet sonst ok=false, code not_connected).
+    ok = data.get("ok") is True and res.returncode == 0
+    err = None
+    if not ok:
+        if code == "discover_not_running":
+            err = _("Suchdienst läuft nicht")
+        elif code == "not_connected" and not data.get("error"):
+            err = _("Gerät danach weiterhin nicht verbunden")
+        else:
+            err = _error_text(data.get("error")) or f"Exit {res.returncode}"
+    return ReconnectResult(ok, key, name, err, waited_s=waited_s, link_after=link_after, code=code, note=note)
+
+
 # ---------------------------------------------------------------- Einrichtung beim Start (R-10)
 
 
@@ -1190,6 +1390,10 @@ def find_airplayctl(env: Mapping[str, str], argv0: str | None = None) -> str | N
 # ---------------------------------------------------------------- mit System
 
 
+def _live_link_reader(main_pid: int | None, pending: bool) -> linkstate.LinkContext:
+    return linkstate.read_context(main_pid, pending=pending)
+
+
 def live_context() -> SystemContext:
     """Echter Kontext auf dem GLib-Hauptloop (für das Tray-Programm). Braucht python3-gi."""
     from pwairplay.system.context import SystemContext
@@ -1235,6 +1439,31 @@ class TrayMonitor:
         #: S3-1: wird gerufen, wenn ein Aufschub erledigt ist (GUI setzt dann ihre Belegt-Meldung zurück)
         self.on_deferred_cleared: Callable[[], None] | None = None
         self._routing_note: str | None = None
+        #: laufende ändernde Aufrufe (S3-11: solange keine Automatik „Neu verbinden“)
+        self._apply_op: Op[Any] | None = None
+        self._vis_op: Op[Any] | None = None
+        self._repair_op: Op[Any] | None = None
+        #: S3-11: Neu verbinden (je Schlüssel = Ziel-ID bzw. node.name)
+        self._reconnect_op: Op[ReconnectResult] | None = None
+        self._reconnect_key: str | None = None
+        self._reconnect_supported = True
+        self._zombie_since: dict[str, float] = {}  # seit wann ununterbrochen Zombie (Loop-Zeit)
+        self._last_auto: dict[str, float] = {}  # letzter automatischer Versuch
+        self._auto_fails: dict[str, int] = {}  # erfolglose automatische Versuche in Folge
+        self._given_up: set[str] = set()  # Automatik aus, bis ≥ 60 s connected oder Klick
+        self._never_auto: set[str] = set()  # nie automatisch (not_own/unknown_output bei gleicher MainPID)
+        self._auto_supported = True  # False: airplayctl ohne --if-zombie → keine Automatik (unsicher)
+        self._zombie_ident: dict[str, tuple[int | None, int]] = {}  # (MainPID, Node-ID) beim Beginn
+        self._connected_since: dict[str, float] = {}
+        self._success_at: dict[str, float] = {}  # „Erfolg“, noch nicht 60 s bestätigt
+        self._auto_times: dict[str, list[float]] = {}  # automatische Versuche der letzten Stunde
+        self._reconnect_notes: dict[str, str] = {}
+        #: S3-11: Verbindungszustand je Ausgang lesen (nur lesend aus /proc des Suchdienstes); None = nicht lesen
+        #: (Fakes ohne echtes /proc). Tests setzen hier einen eigenen Leser ein.
+        #: Aufruf: ``link_reader(main_pid, pending)``; ``pending`` = Neustart steht an (alles unknown).
+        self.link_reader: Callable[[int | None, bool], linkstate.LinkContext] | None = (
+            _live_link_reader if isinstance(ctx.proc, LiveProc) else None
+        )
 
     # -- Einlesen
     def refresh(self, *, full: bool = False) -> Op[TrayState]:
@@ -1282,6 +1511,13 @@ class TrayMonitor:
             loaded = info.loaded
             running = info.active if loaded else None
         configured = service_configured(info, ctx.paths.discover_conf.is_file())
+        if self.link_reader is not None and snap.graph is not None:
+            # S3-11: ``link`` je eigenem Ausgang bei jedem Takt frisch (Zombie-Erkennung, Gnadenfrist)
+            main_pid = info.main_pid if info is not None and info.active else None
+            with contextlib.suppress(OSError, ValueError, PwairplayError):  # sonst unknown: wie bisher
+                # Neustart des Suchdienstes steht an → Config auf der Platte passt nicht: alles unknown (wie status)
+                pending = bool(main_pid) and hide_now.apply_pending(ctx, main_pid)
+                report = linkstate.annotate(report, self.link_reader(main_pid, pending))
         graph = snap.graph or PwGraph()
         sinks = sinks_from(graph, report)
         sinks = self._with_pending(sinks, ctx.loop.now())
@@ -1316,8 +1552,10 @@ class TrayMonitor:
             unmapped=tuple(unmapped_outputs(graph)) if snap.graph is not None else (),
             pipewire_error=snap.pipewire_error,
             local_hint=self._local_hint,
+            discover_pid=info.main_pid if info is not None and info.active else None,
         )
         self._diff_events(self.state, new_state)
+        self._track_links(new_state, ctx.loop.now())
         with_output = {str(s.target_id) for s in new_state.sinks if s.target_id is not None}
         self._recently_shown -= with_output  # Ausgang ist da → nicht mehr ausstehend
         self.state = replace(
@@ -1329,6 +1567,7 @@ class TrayMonitor:
             deferred_devices=self._deferred or (),
             routing_note=self._routing_note,
             ensure_running=self.ensure_running,
+            **self._reconnect_fields(),
         )
         return self.state
 
@@ -1426,7 +1665,7 @@ class TrayMonitor:
                 self.clear_deferred(_("neue Geräte übernommen (Neu einlesen)"))
             return out
 
-        return spawn(flow(), self.ctx.loop)
+        return self._track_action("_apply_op", spawn(flow(), self.ctx.loop))
 
     def mark_shown(self, ids: Sequence[str]) -> None:
         """S2-16: diese Ziele wurden eingeblendet; bis ihr Ausgang da ist, gilt das als ausstehend."""
@@ -1458,7 +1697,7 @@ class TrayMonitor:
                 self.clear_deferred(_("neue Geräte übernommen"))
             return out
 
-        return spawn(flow(), self.ctx.loop)
+        return self._track_action("_apply_op", spawn(flow(), self.ctx.loop))
 
     def apply_force(self) -> Op[ApplyNowResult]:
         return self.apply_now(force=True)
@@ -1470,7 +1709,10 @@ class TrayMonitor:
             return Op.failed(PwairplayError(_("airplayctl nicht gefunden")))
         if not args or args[0] not in ("hide", "show"):
             return Op.failed(PwairplayError("hide/show erwartet"))
-        return self.ctx.runner.run([self.airplayctl, *args, "--yes", "--json"], timeout=APPLY_TIMEOUT_S)
+        return self._track_action(
+            "_vis_op",
+            self.ctx.runner.run([self.airplayctl, *args, "--yes", "--json"], timeout=APPLY_TIMEOUT_S),
+        )
 
     # (Auswertung des Ergebnisses: :func:`visibility_outcome`)
 
@@ -1612,7 +1854,8 @@ class TrayMonitor:
                 self.log_event(_("reparatur"), repair.UNSUPPORTED)
             return rep
 
-        return spawn(flow(), self.ctx.loop)
+        op = spawn(flow(), self.ctx.loop)
+        return self._track_action("_repair_op", op) if execute else op
 
     def restart_audio(self) -> Op[RestartReport]:
         """Notfall-Neustart als airplayctl-Prozess; nur aus ``RepairFlow`` nach der Rückfrage mit Warnung."""
@@ -1629,7 +1872,7 @@ class TrayMonitor:
             self.log_event(_("neustart"), repair.outcome_event(repair.restart_result(rep)))
             return rep
 
-        return spawn(flow(), self.ctx.loop)
+        return self._track_action("_repair_op", spawn(flow(), self.ctx.loop))
 
     def auto_name_new(self) -> Op[tuple[str, ...]] | None:
         """Neue Geräte über die Auffangregel (``airplay.managed`` ohne ``airplay.<id>``) bekommen einen eigenen,
@@ -1695,6 +1938,254 @@ class TrayMonitor:
 
         return self._track_ensure(spawn(flow(), self.ctx.loop))
 
+    # -- S3-11: Zombie-Ausgang neu verbinden
+    @property
+    def reconnecting(self) -> str | None:
+        """Schlüssel des Ausgangs, der gerade neu verbunden wird (None = keiner)."""
+        op = self._reconnect_op
+        return self._reconnect_key if op is not None and not op.done() else None
+
+    @property
+    def actions_running(self) -> bool:
+        """Läuft gerade apply, ensure (Einrichtung, Benennen, Nachholen), repair/Neustart oder hide/show?"""
+        return any(
+            op is not None and not op.done()
+            for op in (self._apply_op, self._vis_op, self._repair_op, self._name_op, self._setup_op)
+        )
+
+    def _track_action(self, attr: str, op: Op[Any]) -> Op[Any]:
+        setattr(self, attr, op)
+        self._publish()
+        op.add_done(lambda _o: self._publish())
+        return op
+
+    def _reconnect_fields(self) -> dict[str, Any]:
+        return {
+            "reconnecting": self.reconnecting,
+            "reconnect_free": self._may_reconnect(),
+            "reconnect_supported": self._reconnect_supported,
+            "reconnect_notes": dict(self._reconnect_notes),
+        }
+
+    def _may_reconnect(self) -> bool:
+        return (
+            bool(self.airplayctl)
+            and self._reconnect_supported
+            and self.state.pipewire_error is None
+            and self.reconnecting is None
+            and not self.actions_running
+        )
+
+    def _key_name(self, key: str) -> str:
+        sink = next((s for s in self.state.sinks if s.airplay and reconnect_key(s) == key), None)
+        return clean_text(sink.display) if sink is not None else clean_text(key)
+
+    def _track_links(self, state: TrayState, now: float) -> None:
+        """Zombie-Zeiten fortschreiben (nur ``airplay.*``): seit wann ununterbrochen Zombie, neu bei Wechsel von
+        MainPID oder Node-ID (S5). ``connected`` ≥ :data:`RECONNECT_CONFIRM_S` am Stück bestätigt einen Erfolg und
+        setzt Fehlversuche/Aufgeben zurück; ein Zombie bis :data:`RECONNECT_RELAPSE_S` nach einem „Erfolg“ zählt als
+        Fehlversuch (S1). PipeWire nicht lesbar → nichts ändern."""
+        if state.pipewire_error is not None:
+            return
+        present: set[str] = set()
+        zombies: set[str] = set()
+        for s in state.sinks:
+            if not s.airplay:
+                continue
+            key = reconnect_key(s)
+            present.add(key)
+            if s.link == LINK_CONNECTED:
+                if now - self._connected_since.setdefault(key, now) >= RECONNECT_CONFIRM_S:
+                    self._confirm_connected(key)
+            else:
+                self._connected_since.pop(key, None)
+            succ = self._success_at.get(key)
+            if succ is not None and now - succ > RECONNECT_RELAPSE_S:
+                del self._success_at[key]
+            if not (is_zombie(s) and can_reconnect(s)):
+                continue
+            zombies.add(key)
+            ident = (state.discover_pid, s.node_id)
+            if self._zombie_ident.get(key) != ident:
+                self._zombie_ident[key] = ident
+                self._zombie_since[key] = now
+            if self._success_at.pop(key, None) is not None:
+                name = clean_text(s.display)
+                self.log_event(
+                    _("verbinden"),
+                    _(
+                        "{name}: Verbindung nach dem Neuverbinden wieder verloren – zählt als Fehlversuch"
+                    ).format(name=name),
+                )
+                self._count_fail(key, name)
+        for key in list(self._zombie_since):
+            if key not in zombies:
+                del self._zombie_since[key]
+                self._zombie_ident.pop(key, None)
+        for key in list(self._reconnect_notes):
+            if key not in present:  # Ausgang weg: Warnung erledigt
+                del self._reconnect_notes[key]
+
+    def _confirm_connected(self, key: str) -> None:
+        self._auto_fails.pop(key, None)
+        self._given_up.discard(key)
+        self._never_auto.discard(key)
+        self._reconnect_notes.pop(key, None)
+        self._success_at.pop(key, None)
+
+    def _count_fail(self, key: str, name: str) -> None:
+        fails = self._auto_fails.get(key, 0) + 1
+        self._auto_fails[key] = fails
+        if fails >= RECONNECT_MAX_FAILS and key not in self._given_up:
+            self._given_up.add(key)
+            self._reconnect_notes[key] = give_up_text(name)
+            self.log_event(
+                _("verbinden"),
+                _("{name}: nach {n} Versuchen keine Automatik mehr – „Neu verbinden“ von Hand").format(
+                    name=name, n=fails
+                ),
+            )
+
+    def reconnect(self, key: str) -> Op[ReconnectResult] | None:
+        """Knopf „Neu verbinden“ (nur auf Klick): ``airplayctl reconnect <sink.name> --json`` (ohne --if-zombie).
+        Setzt Fehlversuche und Aufgeben der Automatik zurück. None = gerade nicht möglich (läuft schon ein
+        reconnect, apply, ensure, repair oder hide/show) bzw. kein eigener ``airplay.*``-Ausgang."""
+        if not self._may_reconnect() or not key.startswith("airplay."):
+            return None
+        self._auto_fails.pop(key, None)
+        self._given_up.discard(key)
+        self._never_auto.discard(key)
+        self._reconnect_notes.pop(key, None)
+        self.log_event(_("verbinden"), _("Neu verbinden: {name}").format(name=self._key_name(key)))
+        return self._run_reconnect(key, auto=False)
+
+    def auto_reconnect(self) -> Op[ReconnectResult] | None:
+        """Nach jedem Einlesen aufrufen: ist ein ``airplay.*``-Ausgang seit mindestens :data:`ZOMBIE_GRACE_S`
+        ununterbrochen Zombie, einmal ``reconnect <sink.name> --if-zombie`` – höchstens alle
+        :data:`RECONNECT_THROTTLE_S` und :data:`RECONNECT_HOURLY_MAX`-mal je Stunde und Ausgang, nach
+        :data:`RECONNECT_MAX_FAILS` Fehlschlägen in Folge nicht mehr (bis ≥ 60 s ``connected`` oder Klick). Nie
+        parallel zu einem anderen reconnect, apply, ensure oder repair. None = nichts zu tun."""
+        now = self.ctx.loop.now()
+        self._track_links(self.state, now)
+        self._publish()  # Warnungen (bestätigt, Rückfall) sofort sichtbar
+        if not self._auto_supported or not self._may_reconnect():
+            return None
+        for key, since in sorted(self._zombie_since.items()):
+            if key in self._given_up or key in self._never_auto or now - since < ZOMBIE_GRACE_S:
+                continue
+            if now - self._last_auto.get(key, -math.inf) < RECONNECT_THROTTLE_S:
+                continue
+            recent = [t for t in self._auto_times.get(key, ()) if now - t < RECONNECT_HOUR_S]
+            self._auto_times[key] = recent
+            if len(recent) >= RECONNECT_HOURLY_MAX:
+                continue
+            recent.append(now)
+            self._last_auto[key] = now
+            n = self._auto_fails.get(key, 0) + 1
+            self.log_event(
+                _("verbinden"),
+                _("automatisch: {name} seit {s} s nicht verbunden – Versuch {n} von {m}").format(
+                    name=self._key_name(key), s=int(now - since), n=n, m=RECONNECT_MAX_FAILS
+                ),
+            )
+            return self._run_reconnect(key, auto=True)
+        return None
+
+    def _read_main_pid(self) -> Generator[Op[Any], Any, int | None]:
+        """MainPID des Suchdienstes (nur lesend, ``systemctl --user show``); None = läuft nicht/unbekannt."""
+        try:
+            res: CommandResult = yield self.ctx.runner.run(show_argv(), timeout=SHOW_TIMEOUT_S)
+        except PwairplayError:
+            return None
+        if not res.ok:
+            return None
+        info = parse_show(res.stdout)
+        return info.main_pid if info.active else None
+
+    def _run_reconnect(self, key: str, *, auto: bool) -> Op[ReconnectResult]:
+        """Einziger Ort mit ``airplayctl reconnect`` (ohne --yes/--force, nie apply). Die Automatik immer mit
+        ``--if-zombie`` (das Backend prüft selbst frisch und tut sonst nichts), der Klick ohne."""
+        cmd = self.airplayctl or "airplayctl"
+        name = self._key_name(key)
+        argv = [cmd, "reconnect", key, "--if-zombie", "--json"] if auto else [cmd, "reconnect", key, "--json"]
+
+        def flow() -> Generator[Op[Any], Any, ReconnectResult]:
+            pid_before = yield from self._read_main_pid()
+            try:
+                res: CommandResult = yield self.ctx.runner.run(argv, timeout=RECONNECT_TIMEOUT_S)
+                out = reconnect_outcome(res, key, name)
+            except PwairplayError as exc:
+                out = ReconnectResult(False, key, name, clean_text(str(exc), 200))
+            same_pid = False
+            if out.code in RECONNECT_NO_AUTO_CODES:
+                pid_after = yield from self._read_main_pid()
+                same_pid = pid_before is not None and pid_before == pid_after
+            self._note_reconnect(out, auto=auto, same_pid=same_pid)
+            return out
+
+        self._reconnect_key = key
+        op = spawn(flow(), self.ctx.loop)
+        self._reconnect_op = op
+        self._publish()
+        op.add_done(lambda _o: self._publish())
+        return op
+
+    def _note_reconnect(self, out: ReconnectResult, *, auto: bool, same_pid: bool = False) -> None:
+        key, name = out.key, out.name
+        now = self.ctx.loop.now()
+        if out.unsupported:
+            self._auto_supported = False  # ohne --if-zombie wäre die Automatik unsicher
+            if out.code == "unsupported_command":
+                self._reconnect_supported = False
+            self.log_event(
+                _("verbinden"),
+                _("Dieses airplayctl kann noch nicht sicher neu verbinden – Automatik für diese Sitzung aus"),
+            )
+            if not auto:
+                self._reconnect_notes[key] = _(
+                    "{name}: Neu verbinden wird von diesem airplayctl nicht unterstützt"
+                ).format(name=name)
+            return
+        if out.code == "not_zombie":  # Backend sah frisch keinen Zombie: kein Fehlversuch, Gnadenfrist neu
+            self.log_event(_("verbinden"), _("{name}: kein Zombie mehr – nichts zu tun").format(name=name))
+            self._zombie_since.pop(key, None)
+            self._zombie_ident.pop(key, None)
+            return
+        if out.ok:
+            took = _(" ({s} s)").format(s=f"{out.waited_s:.1f}") if out.waited_s else ""
+            self.log_event(
+                _("verbinden"),
+                _("{name} neu verbunden").format(name=name) + took + (f" – {out.note}" if out.note else ""),
+            )
+            # zählt erst nach 60 s connected (S1); bis dahin gilt ein Rückfall als Fehlversuch
+            self._success_at[key] = now
+            self._reconnect_notes.pop(key, None)
+            self._zombie_since.pop(key, None)
+            self._zombie_ident.pop(key, None)
+            return
+        self.log_event(
+            _("verbinden"),
+            _("Neu verbinden fehlgeschlagen: {name} – {e}").format(name=name, e=out.error or "?"),
+        )
+        self._reconnect_notes[key] = _("{name}: Neu verbinden fehlgeschlagen – {e}").format(
+            name=name, e=out.error or "?"
+        )
+        if out.code == "not_supported_fallback":
+            self._never_auto.add(key)
+            self._reconnect_notes[key] = LEGACY_ZOMBIE_TEXT.format(name=name)
+            return
+        if out.code in RECONNECT_NO_AUTO_CODES:
+            # nur endgültig, wenn der Suchdienst derselbe blieb (sonst evtl. nur ein Neustart dazwischen)
+            if same_pid:
+                self._never_auto.add(key)
+                self.log_event(
+                    _("verbinden"),
+                    _("{name}: kein eigener Ausgang – keine Automatik").format(name=name),
+                )
+            return
+        if auto:
+            self._count_fail(key, name)
+
     @property
     def ensure_running(self) -> bool:
         """Läuft gerade ein ``ensure --refresh`` des Trays (Benennen bzw. Nachholen)?"""
@@ -1713,6 +2204,7 @@ class TrayMonitor:
             and st.pipewire_error is None
             and (self._name_op is None or self._name_op.done())
             and (self._setup_op is None or self._setup_op.done())
+            and self.reconnecting is None
         )
 
     def _ensure_refresh(
@@ -1812,6 +2304,7 @@ class TrayMonitor:
             deferred_devices=self._deferred or (),
             routing_note=self._routing_note,
             ensure_running=self.ensure_running,
+            **self._reconnect_fields(),
         )
 
     def clear_setup_note(self) -> None:

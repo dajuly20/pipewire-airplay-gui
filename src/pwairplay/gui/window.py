@@ -23,7 +23,7 @@ from pwairplay.gui import style  # noqa: E402
 from pwairplay.gui.style import add  # noqa: E402
 from pwairplay.gui.tray import TrayActions  # noqa: E402
 from pwairplay.i18n import _  # noqa: E402
-from pwairplay.monitor.tray import ADOPT_LABEL, clean_text  # noqa: E402
+from pwairplay.monitor.tray import ADOPT_LABEL, RECONNECT_LABEL, clean_text  # noqa: E402
 from pwairplay.monitor.window import (  # noqa: E402
     STEP_ICON,
     Check,
@@ -116,6 +116,17 @@ class TargetRowWidget(Gtk.Box):  # type: ignore[misc]
         self.repaired.set_no_show_all(True)
         for w in (self.name, self.state, self.addr, self.repaired):
             name_col.pack_start(w, False, False, 0)
+        # S3-11: Zombie-Ausgang → „Neu verbinden“ (Spinner, solange es läuft)
+        self.reconnect_line = _hbox(6)
+        self.reconnect_btn = _button(RECONNECT_LABEL, "pa-btn")
+        self.reconnect_btn.set_tooltip_text(_("Verbindung zum Gerät neu aufbauen (nur dieser Ausgang)"))
+        self.reconnect_btn.connect("clicked", self._on_reconnect)
+        self.reconnect_spinner = Gtk.Spinner()
+        self.reconnect_line.pack_start(self.reconnect_btn, False, False, 0)
+        self.reconnect_line.pack_start(self.reconnect_spinner, False, False, 0)
+        self.reconnect_line.set_no_show_all(True)
+        self.reconnect_btn.show()
+        name_col.pack_start(self.reconnect_line, False, False, 0)
         self.pack_start(name_col, True, True, 0)
 
         play_col = _sized(_hbox(6), COL_PLAY)
@@ -179,6 +190,10 @@ class TargetRowWidget(Gtk.Box):  # type: ignore[misc]
         if not self._updating and self._row.locked is None and not self._row.pending:
             self._actions.set_target_shown(self._row.id, not self._row.shown)
 
+    def _on_reconnect(self, _b: Any) -> None:
+        if self._row.reconnect_key is not None and not self._row.reconnecting:
+            self._actions.reconnect(self._row.reconnect_key)
+
     def _on_default(self, _b: Any) -> None:
         if self._row.sink_key:
             self._actions.select_output(self._row.sink_key)
@@ -214,6 +229,7 @@ class TargetRowWidget(Gtk.Box):  # type: ignore[misc]
             self.addr.set_text(row.addr)
             self.repaired.set_text(_("repariert · statt {was}").format(was=row.was) if row.was else "")
             self.repaired.set_visible(bool(row.was))
+            _set_reconnect(self.reconnect_line, self.reconnect_btn, self.reconnect_spinner, row)
             ctx = self.get_style_context()
             for cls, on in (("pa-row-live", row.dot == "live"), ("pa-row-hidden", not row.shown)):
                 (ctx.add_class if on else ctx.remove_class)(cls)
@@ -251,6 +267,16 @@ class TargetRowWidget(Gtk.Box):  # type: ignore[misc]
                 self.spinner.hide()
         finally:
             self._updating = False
+
+
+def _set_reconnect(line: Any, btn: Any, spinner: Any, row: TargetRow | None) -> None:
+    """S3-11: Knopf „Neu verbinden“ zeigen (nur bei Zombie), sperren und Spinner, solange es läuft."""
+    show = row is not None and row.reconnect_key is not None
+    line.set_visible(show)
+    btn.set_sensitive(show and row is not None and row.reconnect_sensitive and not row.reconnecting)
+    running = show and row is not None and row.reconnecting
+    spinner.set_visible(running)
+    (spinner.start if running else spinner.stop)()
 
 
 # ---------------------------------------------------------------- Fenster
@@ -672,6 +698,16 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
         self.verdict.pack_start(self.verdict_title, False, False, 0)
         self.verdict.pack_start(self.verdict_text, False, False, 0)
         self.diag_card.pack_end(self.verdict, False, False, 0)
+        # S3-11: Zombie-Ausgang des gewählten Ziels → „Neu verbinden“ direkt in der Diagnose
+        self.diag_reconnect = _hbox(6)
+        self.diag_reconnect_btn = _button(RECONNECT_LABEL, "pa-btn-primary")
+        self.diag_reconnect_btn.connect("clicked", self._on_diag_reconnect)
+        self.diag_reconnect_spinner = Gtk.Spinner()
+        self.diag_reconnect.pack_start(self.diag_reconnect_btn, False, False, 0)
+        self.diag_reconnect.pack_start(self.diag_reconnect_spinner, False, False, 0)
+        self.diag_reconnect.set_no_show_all(True)
+        self.diag_reconnect_btn.show()
+        self.diag_card.pack_end(self.diag_reconnect, False, False, 0)
         mid.pack_start(self.diag_card, True, True, 0)
         page.pack_start(mid, False, False, 0)
 
@@ -808,6 +844,11 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
         if self._model is None or not self._model.rows:
             return None
         return next((r for r in self._model.rows if r.id == self._diag_sel), self._model.rows[0])
+
+    def _on_diag_reconnect(self, _b: Any) -> None:
+        row = self._selected_row()
+        if row is not None and row.reconnect_key is not None and not row.reconnecting:
+            self._actions.reconnect(row.reconnect_key)
 
     def copy_text(self) -> str:
         row = self._selected_row()
@@ -968,6 +1009,7 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
                 self.diag_list.pack_start(b, False, False, 0)
             self.diag_list.show_all()
         row = self._selected_row()
+        _set_reconnect(self.diag_reconnect, self.diag_reconnect_btn, self.diag_reconnect_spinner, row)
         steps_key = (row.steps, row.verdict) if row is not None else None
         if steps_key != getattr(self, "_steps_key", 0):
             self._steps_key = steps_key

@@ -48,6 +48,10 @@ def build_menu(model: MenuModel, actions: TrayActions, *, mnemonic: bool) -> Any
     head.set_sensitive(False)
     for text in model.problems:
         add(_item(text, ICON_WARNING, mnemonic)).set_sensitive(False)
+    for rc in model.reconnect:  # S3-11: Zombie-Ausgang → „<Name> neu verbinden“
+        rec = add(_item(rc.label, ICON_REFRESH, mnemonic))
+        rec.set_sensitive(model.reconnect_sensitive and not rc.running)
+        rec.connect("activate", lambda _w, k=rc.key: actions.reconnect(k))
     # R-10: „AirPlay wird eingerichtet …“ / „Einrichtung fertig“ (ein Fehlertext steht schon in problems)
     if (
         model.setup_note and not model.setup_retry

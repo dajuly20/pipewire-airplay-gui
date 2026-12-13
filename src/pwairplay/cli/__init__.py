@@ -34,6 +34,7 @@ from pwairplay.model import StatusReport, Target
 if TYPE_CHECKING:
     from pwairplay.services.apply import ApplyResult
     from pwairplay.services.busy import BusyOutput
+    from pwairplay.services.linkstate import LinkSnapshot, ReconnectResult
     from pwairplay.services.visibility import VisibilityChange
     from pwairplay.system.context import SystemContext
 
@@ -246,6 +247,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--yes", action="store_true", help=_("wirklich reparieren (sonst Probelauf)"))
     p_rep.add_argument("--json", action="store_true", help=_("Ergebnis als JSON"))
     emergency.add_parser(sub)
+    p_rec = sub.add_parser(
+        "reconnect",
+        help=_("AirPlay-Ausgang neu mit dem Gerät verbinden (nur dieser Ausgang, kein Neustart)"),
+        description=_(
+            "Beendet die RAOP-Sitzung eines eigenen AirPlay-Ausgangs (pactl suspend-sink) und wartet bis 12 s, "
+            "bis die neue Verbindung zum Gerät steht. Hilft, wenn das Gerät ohne Strom oder im Standby war und der "
+            "Ausgang danach nicht mehr spielt. Unterbricht nur diesen einen Ausgang kurz; PipeWire und der "
+            "Suchdienst laufen weiter."
+        ),
+    )
+    p_rec.add_argument("target", metavar="ZIEL", help=_("Ziel-ID (airplayctl status) oder airplay.<id>"))
+    p_rec.add_argument(
+        "--if-zombie",
+        action="store_true",
+        help=_(
+            "nur eingreifen, wenn der Ausgang läuft und keine Verbindung zum Gerät hat (für die Automatik); "
+            "sonst nichts tun"
+        ),
+    )
+    p_rec.add_argument("--json", action="store_true", help=_("Ergebnis als JSON"))
     for p in (p_hide, p_show):
         p.add_argument(
             "--yes", action="store_true", help=_("wirklich speichern und anwenden (sonst Probelauf)")
@@ -291,8 +312,11 @@ def cmd_status(
     out: TextIO,
     err: TextIO,
     make_ctx: Callable[[], SystemContext] = _live_context,
+    *,
+    proc_root: Path = Path("/proc"),
 ) -> int:
     from pwairplay.config import status_config
+    from pwairplay.services import linkstate
     from pwairplay.state import build_status, to_json
     from pwairplay.system.ops import run_sync
 
@@ -322,11 +346,82 @@ def cmd_status(
         # Suchdienst-Zustand nicht ermittelbar: bleibt „none“
         with contextlib.suppress(PwairplayError):
             report = replace(report, discover=discover_status(ctx, report, cfg, state))
+    # S3-11: RTSP-Verbindung je eigenem Ausgang (nur lesend aus /proc des Suchdienstes)
+    # Neustart steht an (Config auf der Platte ≠ laufende Config): link bleibt unknown (Review S3-11 B1).
+    from pwairplay.services.hide_now import apply_pending
+
+    pid = report.discover.pid
+    pending = bool(pid) and apply_pending(ctx, pid)
+    report = linkstate.annotate(report, linkstate.read_context(pid, proc_root, pending=pending))
     if args.json:
         dump_json(to_json(report), out)
     else:
         out.write(format_status(report))
     return exit_code(report)
+
+
+def format_reconnect(res: ReconnectResult) -> str:
+    """Textausgabe von ``airplayctl reconnect``."""
+
+    def snap(s: LinkSnapshot | None) -> str:
+        if s is None:
+            return "?"
+        return f"{s.state or _('fehlt')}, {s.link}"
+
+    lines = []
+    if res.ok and res.code == "not_zombie":
+        lines.append(_("{sink}: kein Zombie, nichts getan").format(sink=res.sink))
+    elif res.ok:
+        lines.append(_("{sink}: neu verbunden").format(sink=res.sink))
+    else:
+        lines.append(_("{sink}: nicht neu verbunden").format(sink=res.sink))
+    if res.before is not None or res.after is not None:
+        lines.append("  " + _("vorher: {b}; nachher: {a}").format(b=snap(res.before), a=snap(res.after)))
+    if res.waited_s:
+        lines.append("  " + _("gewartet: {s:.1f} s").format(s=res.waited_s))
+    if res.note:
+        lines.append("  " + res.note)
+    if res.error:
+        lines.append("  " + _("Fehler: {e}").format(e=res.error))
+    return "\n".join(safe_text(line) for line in lines) + "\n"
+
+
+def cmd_reconnect(
+    args: argparse.Namespace,
+    out: TextIO,
+    err: TextIO,
+    make_ctx: Callable[[], SystemContext] = _live_context,
+    *,
+    proc_root: Path = Path("/proc"),
+) -> int:
+    """``airplayctl reconnect <id> [--if-zombie]`` (S3-11). Exit 0 = verbunden, verbindet beim nächsten Abspielen oder
+    (``--if-zombie``) kein Zombie (``code = "not_zombie"``);
+    4 = Suchdienst läuft nicht; 1 = unbekannter/fremder Ausgang, pactl-Fehler oder nach dem Warten nicht verbunden."""
+    from pwairplay.config import status_config
+    from pwairplay.services import linkstate, program_state
+    from pwairplay.services.apply import unit_info
+
+    ctx = _make_ctx_or_fail(err, make_ctx)
+    if ctx is None:
+        return EXIT_ERROR
+    cfg, _issues = status_config(ctx.paths)
+    state = program_state.load(ctx.paths)
+    info = unit_info(ctx)
+    res = linkstate.reconnect(
+        ctx,
+        args.target,
+        ports=linkstate.known_ports(state.targets, cfg),
+        main_pid=info.main_pid if info.active else None,
+        if_zombie=args.if_zombie,
+        proc_root=proc_root,
+    )
+    if args.json:
+        dump_json(res.to_json(), out)
+    else:
+        out.write(format_reconnect(res))
+    if res.ok:
+        return EXIT_OK
+    return EXIT_DISCOVER if res.code == "discover_not_running" else EXIT_ERROR
 
 
 def cmd_uninstall(
@@ -1092,12 +1187,17 @@ def _target_lines(t: Target) -> list[str]:
             extra.append(_("stumm"))
         if o.is_default:
             extra.append(_("Standardausgang"))
+        if o.link == "connected":
+            extra.append(_("Gerät verbunden"))
         lines.append(
             "  "
             + _("Ausgang #{id} {name}: {details}").format(
                 id=o.node_id, name=o.node_name, details=", ".join(extra)
             )
         )
+        if o.pw_state == "running" and o.link == "not_connected":
+            # S3-11 Zombie: Sink läuft, aber keine RTSP-Verbindung zum Gerät
+            lines.append("    " + _("Gerät nicht verbunden – airplayctl reconnect {id}").format(id=t.id))
     for p in t.programs:
         media = f" – {p.media_name}" if p.media_name else ""
         lines.append(
@@ -1178,6 +1278,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return cmd_emergency(args, sys.stdout, sys.stderr)
         if args.command in ("hide", "show"):
             return cmd_visibility(args, sys.stdout, sys.stderr)
+        if args.command == "reconnect":
+            return cmd_reconnect(args, sys.stdout, sys.stderr)
     except PwairplayError as exc:
         print(f"{PROG}: {safe_text(str(exc))}", file=sys.stderr)
         return EXIT_ERROR

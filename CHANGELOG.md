@@ -18,8 +18,18 @@ Alle nennenswerten Änderungen an pipewire-airplay-gui. Format nach
 - `status --json`: Feld `link` je Ausgang (`connected`, `not_connected`, `unknown`) und `link_reason`
   (`peer_unreachable`, `no_session` oder leer); die Textausgabe zeigt „Gerät
   nicht verbunden – airplayctl reconnect <id>“.
+- **„Neu verbinden“ immer sichtbar** für jeden eigenen AirPlay-Ausgang (Popup-Zeile, Knopf neben „Trennen“,
+  Fensterzeile, Diagnose, Menü „Neu verbinden ▸“), weil sich nicht jede verworfene Sitzung erkennen lässt (z. B.
+  Music Assistant spielt auf dem Gerät inzwischen etwas anderes). Die Automatik verbindet weiter nur hängende
+  Ausgänge neu.
+- **Diagnose: Box „LIVE“** je Ziel (Zustand, Verbindung, TCP-Details, Programme, letzte Änderung) und „Neu verbinden“
+  neben „Neu einlesen“. Für Fehlersuche: `tools/rtsp-watch.py` zeigt die RTSP-Header live je Ziel (braucht sudo).
 
 ### Behoben
+- **Neu einlesen nach Netzwechsel:** War der Rechner per WLAN und LAN verbunden und fiel eins weg, entfernte
+  PipeWires Suchdienst alle AirPlay-Ausgänge, obwohl die Geräte weiter erreichbar waren; „Neu einlesen“ meldete
+  „kein Neustart nötig“. Jetzt startet es den eigenen Suchdienst neu, wenn erwartete Ausgänge fehlen
+  (`restart_reason` `outputs_missing`, Feld `missing_before`), automatisch nur in Ruhe und höchstens alle 10 min.
 - „Ausgang wählen“ gibt gemerkte Stream-Ziele jetzt wirklich frei: `pw-metadata … target.object -1` las `-1` als
   Option, das Popup zeigte dann die komplette Hilfe von pw-metadata. Jetzt mit `--` davor; im Fehlerfall zeigt das
   Popup nur noch eine kurze Zeile.

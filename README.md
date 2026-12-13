@@ -493,10 +493,13 @@ Klick das Menü. Ohne Tray-Bereich öffnet sich ein Fenster.
   Ton dort stumm geschaltet, damit nichts laut aus dem Laptop kommt. Der Standardausgang bleibt. Mittelklick trennt
   **nicht** (auf Cinnamon heißt Mittelklick „stumm“).
 - **Lautstärke:** Regler im Popup oder Mausrad über dem Symbol, nur für AirPlay-Ziele, höchstens 100 %.
-- **Neu einlesen** (`airplayctl apply --yes --json`, nur der eigene Suchdienst), **Fenster öffnen …**, **Beenden**.
+- **Neu einlesen** (`airplayctl apply --yes --json`, nur der eigene Suchdienst; fehlen erwartete Ausgänge, etwa nach
+  einem Wechsel zwischen WLAN und LAN, startet es den Suchdienst neu), **Fenster öffnen …**, **Beenden**.
 - **Gerät nicht verbunden (S3-11, kommt in 0.1.4):** War ein Lautsprecher ohne Strom oder im Standby, kann sein Ausgang
   weiter „laufen“, ohne dass etwas ankommt. Das Tray zeigt dann „Gerät nicht verbunden“ bzw. „Gerät nicht erreichbar
-  (ausgeschaltet?)“ statt „streamt“, verbindet nach 30 s einmal von selbst neu (gedrosselt) und bietet „Neu verbinden“; nach drei Fehlversuchen: „antwortet nicht“.
+  (ausgeschaltet?)“ statt „streamt“, verbindet nach 30 s einmal von selbst neu (gedrosselt); nach drei Fehlversuchen: „antwortet nicht“.
+  „Neu verbinden“ steht bei jedem eigenen AirPlay-Ausgang immer zur Verfügung, auch wenn das Tray nichts erkennt
+  (z. B. wenn Music Assistant auf dem Gerät inzwischen etwas anderes spielt).
 - **Neue Geräte (ab 0.1.3):** Taucht ein neues Gerät auf, während etwas über AirPlay verbunden ist (auch pausiert)
   oder ein AirPlay-Ziel Standardausgang ist, startet der Suchdienst **nicht** neu. Stattdessen erscheint die blaue
   Leiste „Neue Geräte gefunden … Jetzt übernehmen“; ohne Klick wird übernommen, sobald Ruhe ist. Bei jedem Neustart
@@ -526,8 +529,8 @@ Aufbau wie im Mockup: dunkle Kopfleiste mit Logo, links die Bereiche **Ziele · 
   haben keinen Ausgang mehr, eingeblendete haben ihren Ausgang).
 - **Schnellwahl:** „Nur über Music Assistant“ (alle Direktwege aus, `airplayctl hide --direct`) und „Alle anzeigen“.
 - **Diagnose:** links die Ziele, rechts Prüfschritte (✓ ↻ ! –: Gefunden, Adresse, Ausgang, Programme, Mitleser,
-  Hinweise) und ein Urteil; „Diagnose kopieren“ legt den Text in die Zwischenablage. Darunter „AirPlay neu
-  einlesen“ (geht) sowie „Ton einer App zurückholen“ und „Stummes Gerät wiederbeleben“ (kommen in Sprint 3) und
+  Hinweise) und ein Urteil; „Diagnose kopieren“ legt den Text in die Zwischenablage. Je Ziel eine Box **LIVE**
+  (Zustand, Verbindung, TCP-Details, Programme, letzte Änderung). Darunter „AirPlay neu einlesen“, „Neu verbinden“ sowie „Ton einer App zurückholen“ und „Stummes Gerät wiederbeleben“ (kommen in Sprint 3) und
   **Letzte Ereignisse** (gefunden/weg, Adresse repariert, Stream startet/endet, Aktionen, Fehler; seit dem Start).
   Aufklappbar: „Bericht als Text“ (`airplayctl status`).
 - **Programme:** kommt; bis dahin „Erweiterten Mixer öffnen (pavucontrol)“ – Achtung: pavucontrol liest alle

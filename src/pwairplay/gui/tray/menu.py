@@ -12,7 +12,14 @@ from gi.repository import Gtk  # noqa: E402
 
 from pwairplay.gui.tray import TrayActions  # noqa: E402
 from pwairplay.i18n import _  # noqa: E402
-from pwairplay.monitor.tray import ADOPT_LABEL, ICON_EJECT, ICON_QUIT, ICON_REFRESH, MenuModel  # noqa: E402
+from pwairplay.monitor.tray import (  # noqa: E402
+    ADOPT_LABEL,
+    ICON_EJECT,
+    ICON_QUIT,
+    ICON_REFRESH,
+    RECONNECT_LABEL,
+    MenuModel,
+)
 
 ICON_WARNING = "dialog-warning-symbolic"
 ICON_WINDOW = "window-new-symbolic"
@@ -81,6 +88,16 @@ def build_menu(model: MenuModel, actions: TrayActions, *, mnemonic: bool) -> Any
     disc = add(_item(model.disconnect_label, ICON_EJECT, mnemonic))
     disc.set_sensitive(model.disconnect_sensitive)
     disc.connect("activate", lambda _w: actions.disconnect())
+    if model.reconnect_all:  # RECONNECT_ALWAYS: „Neu verbinden ▸“ mit allen eigenen airplay.*-Ausgängen
+        sub = Gtk.Menu()
+        for rc in model.reconnect_all:  # der aktive zuerst
+            it = _item(rc.label, None, mnemonic)
+            it.set_sensitive(model.reconnect_sensitive and not rc.running)
+            it.connect("activate", lambda _w, k=rc.key: actions.reconnect(k))
+            sub.append(it)
+        parent = add(_item(RECONNECT_LABEL, ICON_REFRESH, mnemonic))
+        parent.set_submenu(sub)
+        menu.reconnect_menu = sub  # für Tests
 
     add(Gtk.SeparatorMenuItem())
     add(_item(_("Ausgang"), None, mnemonic)).set_sensitive(False)

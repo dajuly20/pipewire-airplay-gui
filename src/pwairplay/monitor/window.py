@@ -127,6 +127,8 @@ class TargetRow:
     reconnect_key: str | None = None
     reconnecting: bool = False
     reconnect_sensitive: bool = True
+    #: Diagnose „Live“: (Bezeichnung, Wert) je Zeile, bei jedem Einlesen neu
+    live: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -435,7 +437,8 @@ def build_window(state: TrayState, busy_outputs: Sequence[str] = (), wait: str |
         )
     bus_known = menu.play_bus is not None  # einmal berechnet, nicht je Zeile
     rows = [_enrich(state, t, r, bus_known) for t, r in zip(targets, rows, strict=True)]
-    rows = [_with_reconnect(state, menu.reconnect, menu.reconnect_sensitive, r) for r in rows]
+    rows = [_with_reconnect(state, menu, r) for r in rows]
+    rows = [replace(r, live=live_lines(state, r.id)) for r in rows]
     rows.sort(key=lambda r: not r.shown)  # angezeigte (★) zuerst, ausgeblendete ans Ende (stabil)
     hints = _general_hints(state)
     note = default_note(state)
@@ -554,21 +557,82 @@ def _enrich(state: TrayState, t: Target, r: TargetRow, bus_known: bool = False) 
     )
 
 
-def _with_reconnect(
-    state: TrayState, entries: Sequence[ReconnectEntry], sensitive: bool, r: TargetRow
-) -> TargetRow:
-    """S3-11: Knopf „Neu verbinden“ in Zeile und Diagnose, wenn ein Ausgang des Ziels Zombie ist."""
-    if not r.zombie:
-        return r
-    keys = {
-        reconnect_key(s)
+#: Diagnose „Live“: Hinweis zum Kopieren (wird nie gestartet)
+RTSP_WATCH_CMD = "python3 tools/rtsp-watch.py"  # im Repo-Ordner von pipewire-airplay-gui ausführen
+RTSP_WATCH_HINT = _("Rohen AirPlay-Verkehr (RTSP-Header) mitlesen: {cmd} (braucht sudo)").format(
+    cmd=RTSP_WATCH_CMD
+)
+
+
+def _link_text(sink: SinkInfo) -> str:
+    if sink.link is None:
+        return _("– (Backend meldet keine Verbindung)")
+    if sink.link == LINK_CONNECTED:
+        return _("verbunden")
+    if sink.link == LINK_NOT_CONNECTED:
+        if sink.link_reason == "peer_unreachable":
+            return _("nicht erreichbar (peer_unreachable)")
+        return _("keine Sitzung") + (f" ({sink.link_reason})" if sink.link_reason else "")
+    return _("unbekannt")
+
+
+def live_lines(state: TrayState, target_id: str) -> tuple[tuple[str, str], ...]:
+    """Diagnose „Live“ für ein Ziel: je Ausgang Zustand, Verbindung, TCP-Details, Programme, letzte Änderung.
+    Nur Daten ohne root (pw-dump, /proc des eigenen Suchdienstes)."""
+    sinks = [s for s in state.sinks if s.target_id is not None and str(s.target_id) == target_id]
+    out: list[tuple[str, str]] = []
+    for s in sinks:
+        if len(sinks) > 1:
+            out.append((_("Ausgang"), clean_text(s.name, 80)))
+        out.append((_("Zustand"), s.pw_state or "–"))
+        out.append((_("Verbindung"), _link_text(s)))
+        if not state.conns_known:
+            out.append((_("TCP"), _("nicht gelesen")))
+        elif s.name not in state.conns:
+            out.append((_("TCP"), _("kein eigener Ausgang des Suchdienstes")))
+        elif not state.conns[s.name]:
+            out.append((_("TCP"), _("keine Verbindung zum Gerät")))
+        for c in state.conns.get(s.name, ()):
+            out.append(
+                (
+                    _("TCP"),
+                    _("{remote} · unbestätigt {q} B · Wiederholungen {n} · Retransmit-Timer {t}").format(
+                        remote=c.remote,
+                        q=c.tx_queue,
+                        n=c.retrnsmt,
+                        t=_("ja") if c.retransmit_timer else _("nein"),
+                    )
+                    + (_(" · antwortet nicht") if c.dead else ""),
+                )
+            )
+        apps = [
+            clean_text(st.app_name, 30) + (_(" (läuft)") if st.running else _(" (pausiert)"))
+            for st in state.streams
+            if st.sink_id == s.node_id
+        ]
+        out.append((_("Programme"), ", ".join(dict.fromkeys(apps)) or _("keine")))
+        out.append((_("Letzte Änderung"), state.changed_at.get(s.name, "–")))
+    return tuple(out)
+
+
+def _with_reconnect(state: TrayState, menu: MenuModel, r: TargetRow) -> TargetRow:
+    """S3-11: Knopf „Neu verbinden“ in Zeile und Diagnose: bei einem Zombie-Ausgang des Ziels, mit
+    :data:`~pwairplay.monitor.tray.RECONNECT_ALWAYS` bei jedem eigenen airplay.*-Ausgang (Zombie zuerst)."""
+    own = [
+        s
         for s in state.sinks
-        if s.target_id is not None and str(s.target_id) == r.id and is_zombie(s) and can_reconnect(s)
-    }
-    entry = next((e for e in entries if e.key in keys), None)
+        if s.target_id is not None and str(s.target_id) == r.id and can_reconnect(s) and not s.hidden
+    ]
+    zombies = {reconnect_key(s) for s in own if is_zombie(s)}
+    entry = next((e for e in menu.reconnect if e.key in zombies), None)
+    if entry is None:
+        keys = {reconnect_key(s) for s in own}
+        entry = next((e for e in menu.reconnect_all if e.key in keys), None)
     if entry is None:
         return r
-    return replace(r, reconnect_key=entry.key, reconnecting=entry.running, reconnect_sensitive=sensitive)
+    return replace(
+        r, reconnect_key=entry.key, reconnecting=entry.running, reconnect_sensitive=menu.reconnect_sensitive
+    )
 
 
 def _steps(
@@ -744,6 +808,9 @@ class PopupItem:
     sensitive: bool
     star: bool  # angezeigt (★)
     airplay: bool
+    #: „Neu verbinden“ in dieser Zeile (eigener airplay.*-Ausgang), None = kein Knopf
+    reconnect_key: str | None = None
+    reconnecting: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -773,6 +840,8 @@ class PopupModel:
     adopt_sensitive: bool = True  # S3-1: gesperrt, solange ``ensure --refresh`` läuft
     reconnect: tuple[ReconnectEntry, ...] = ()  # S3-11: „Neu verbinden“ je Zombie-Ausgang
     reconnect_sensitive: bool = True
+    #: aktiver Ausgang lässt sich neu verbinden → prominenter Knopf neben „Trennen“ (None = keiner)
+    np_reconnect: ReconnectEntry | None = None
 
 
 def build_popup(
@@ -854,6 +923,7 @@ def build_popup(
     if no_output:
         np_target = _("kein AirPlay-Ausgang verbunden")
     items: list[PopupItem] = []
+    all_rec = {r.key: r for r in m.reconnect_all}  # Schlüssel = node.name = OutputEntry.key
     for e in output_entries(state):
         sink = state.sink_by_name(e.key)
         t = targets.get(str(sink.target_id)) if sink is not None and sink.target_id else None
@@ -883,8 +953,11 @@ def build_popup(
                 sensitive=e.sensitive,
                 star=e.airplay and t is not None and not t.hidden or e.key.startswith("target:"),
                 airplay=e.airplay,
+                reconnect_key=rec.key if (rec := all_rec.get(e.key)) is not None else None,
+                reconnecting=rec is not None and rec.running,
             )
         )
+    np_rec = all_rec.get(m.reconnect_active) if m.reconnect_active else None
     return PopupModel(
         subtitle=_("{n} Ziele · AirPlay 1").format(n=n_targets),
         np_kind=kind,
@@ -910,6 +983,7 @@ def build_popup(
         setup_reenable=m.setup_reenable,
         reconnect=m.reconnect,
         reconnect_sensitive=m.reconnect_sensitive,
+        np_reconnect=np_rec,
     )
 
 

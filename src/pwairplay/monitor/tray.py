@@ -80,6 +80,10 @@ RECONNECT_THROTTLE_S = 120.0
 RECONNECT_MAX_FAILS = 3
 #: ``airplayctl reconnect`` wartet bis ~12 s auf die neue Sitzung (Onkyo bis 9 s)
 RECONNECT_TIMEOUT_S = 30.0
+#: Julian 13.12.: „Neu verbinden“ für jeden eigenen airplay.*-Ausgang zeigen, auch wenn ``link`` connected meldet
+#: (Sitzungsende beim Empfänger ist noch nicht sicher erkennbar, z. B. Music Assistant wechselt aufs Radio).
+#: Später nur bei Zombie/unsicher (S3-14) → dann False.
+RECONNECT_ALWAYS = True
 #: S3-11 (Review S1): ein „Erfolg“ zählt erst, wenn ``connected`` so lange am Stück hält …
 RECONNECT_CONFIRM_S = 60.0
 #: … und ein Zombie innerhalb dieser Zeit nach einem „Erfolg“ zählt als Fehlversuch (Gerät nimmt an, dann RST)
@@ -142,6 +146,8 @@ class SinkInfo:
     link: str | None = None
     #: S3-11: Grund zu not_connected: "peer_unreachable" (Gerät antwortet nicht, TCP hängt) | "no_session" | None
     link_reason: str | None = None
+    #: roher PipeWire-Zustand (running/idle/suspended …) für die Live-Box der Diagnose
+    pw_state: str = ""
 
     @property
     def display(self) -> str:
@@ -200,6 +206,17 @@ class SetupStatus:
 
 
 @dataclass(frozen=True, slots=True)
+class ConnInfo:
+    """Eine TCP-Verbindung des Suchdienstes zum Gerät (aus /proc, ohne root)."""
+
+    remote: str  # ip:port
+    tx_queue: int  # unbestätigte Bytes
+    retrnsmt: int  # Retransmit-Timeouts ohne Antwort
+    retransmit_timer: bool  # Retransmit-Timer aktiv
+    dead: bool  # Gegenstelle antwortet nicht mehr (Backend-Kriterium)
+
+
+@dataclass(frozen=True, slots=True)
 class TrayState:
     sinks: tuple[SinkInfo, ...] = ()
     streams: tuple[StreamInfo, ...] = ()
@@ -252,6 +269,12 @@ class TrayState:
     reconnect_notes: Mapping[str, str] = field(default_factory=dict)
     #: MainPID des laufenden Suchdienstes (None = läuft nicht/unbekannt); S3-11: Wechsel = neue Gnadenfrist
     discover_pid: int | None = None
+    #: Diagnose „Live“: TCP-Verbindungen des Suchdienstes je eigenem Ausgang (node.name → Verbindungen);
+    #: ``conns_known`` False = nicht gelesen bzw. nicht lesbar
+    conns: Mapping[str, tuple[ConnInfo, ...]] = field(default_factory=dict)
+    conns_known: bool = False
+    #: Diagnose „Live“: node.name → Uhrzeit der letzten Änderung von Zustand/Verbindung (HH:MM:SS)
+    changed_at: Mapping[str, str] = field(default_factory=dict)
 
     def sink(self, node_id: int | None) -> SinkInfo | None:
         return next((s for s in self.sinks if s.node_id == node_id), None)
@@ -342,6 +365,10 @@ class MenuModel:
     reconnect: tuple[ReconnectEntry, ...] = ()
     #: S3-11: Knöpfe „Neu verbinden“ bedienbar (nicht während reconnect, apply, ensure, repair)
     reconnect_sensitive: bool = True
+    #: :data:`RECONNECT_ALWAYS`: alle eigenen airplay.*-Ausgänge (aktiver zuerst) für Untermenü, Liste, Zeilen
+    reconnect_all: tuple[ReconnectEntry, ...] = ()
+    #: Schlüssel des aktiven Ausgangs, wenn er sich neu verbinden lässt (Knopf neben „Trennen“)
+    reconnect_active: str | None = None
 
 
 # ---------------------------------------------------------------- Texte
@@ -428,6 +455,7 @@ def sinks_from(graph: PwGraph, report: StatusReport | None = None) -> tuple[Sink
                 hidden=bool(t.hidden) if t is not None else False,
                 link=links.get(node.id),
                 link_reason=reasons.get(node.id),
+                pw_state=node.state,
             )
         )
     return tuple(out)
@@ -893,7 +921,37 @@ def build_menu(state: TrayState) -> MenuModel:
         reapply_sensitive=not state.ensure_running and state.reconnecting is None,
         reconnect=reconnect,
         reconnect_sensitive=state.reconnect_free,
+        reconnect_all=(all_ := reconnect_targets(state)),
+        reconnect_active=_active_reconnect(state, all_),
     )
+
+
+def reconnect_targets(state: TrayState) -> tuple[ReconnectEntry, ...]:
+    """:data:`RECONNECT_ALWAYS`: „Neu verbinden“ für jeden eigenen, angezeigten ``airplay.*``-Ausgang, der aktive
+    zuerst; raop_sink.* nie. Leer, wenn abgeschaltet oder airplayctl ``reconnect`` nicht kennt."""
+    if not RECONNECT_ALWAYS or not state.reconnect_supported:
+        return ()
+    act = active_airplay_sink(state)
+    cands = sorted(
+        (s for s in state.sinks if s.airplay and can_reconnect(s) and not s.hidden),
+        key=lambda s: (act is None or s.node_id != act.node_id, s.node_id),
+    )
+    out: dict[str, ReconnectEntry] = {}
+    for s in cands:
+        key = reconnect_key(s)
+        name = clean_text(s.display)
+        running = state.reconnecting == key
+        label = _("{name}: wird neu verbunden …").format(name=name) if running else name
+        out.setdefault(key, ReconnectEntry(key, name, label, running))
+    return tuple(out.values())
+
+
+def _active_reconnect(state: TrayState, entries: Sequence[ReconnectEntry]) -> str | None:
+    act = active_airplay_sink(state)
+    if act is None or not can_reconnect(act):
+        return None
+    key = reconnect_key(act)
+    return key if any(e.key == key for e in entries) else None
 
 
 def reconnect_entries(state: TrayState) -> tuple[ReconnectEntry, ...]:
@@ -1412,6 +1470,56 @@ def find_airplayctl(env: Mapping[str, str], argv0: str | None = None) -> str | N
 # ---------------------------------------------------------------- mit System
 
 
+def conn_info(c: linkstate.TcpConn) -> ConnInfo:
+    ip, port = c.remote
+    remote = f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+    return ConnInfo(remote, c.tx_queue, c.retrnsmt, c.timer == 1, c.dead)
+
+
+def conns_by_output(
+    report: StatusReport,
+    rule_ips: Mapping[str, str],
+    conns: Sequence[linkstate.TcpConn],
+    main_pid: int | None,
+) -> dict[str, tuple[ConnInfo, ...]]:
+    """Live-Box: Verbindungen je eigenem Ausgang des Suchdienstes. Ziel-Endpunkte wie ``linkstate.annotate``
+    (``endpoints_for`` mit Regel-IP, Port und Adressen aus dem Bericht); passt Port + IP oder nur die IP."""
+    ports = {str(t.id): t.port for t in report.targets if t.port}
+    ips = {str(t.id): [a for a in (t.address.used, *t.address.reported) if a] for t in report.targets}
+    out: dict[str, tuple[ConnInfo, ...]] = {}
+    for t in report.targets:
+        for o in t.outputs:
+            if not main_pid or o.client_pid != main_pid:
+                continue
+            eps = linkstate.endpoints_for(o.node_name, rule_ips=rule_ips, ports=ports, extra_ips=ips)
+            hosts = {ip for ip, _p in eps}
+            hit = [c for c in conns if c.remote in eps] or [c for c in conns if c.remote[0] in hosts]
+            out[o.node_name] = tuple(conn_info(c) for c in hit)
+    return out
+
+
+def _live_tcp_conns(main_pid: int | None) -> list[linkstate.TcpConn] | None:
+    """Übergang, bis das Backend eine öffentliche Funktion mit den TcpConn-Details liefert: ESTABLISHED-Verbindungen
+    des Suchdienst-Prozesses selbst (nur lesend aus /proc, wie ``linkstate.connections``)."""
+    if not main_pid or main_pid <= 0:
+        return None
+    inodes = linkstate.socket_inodes(main_pid)
+    if inodes is None:
+        return None
+    out: list[linkstate.TcpConn] = []
+    read = False
+    for name in ("tcp", "tcp6"):
+        try:
+            text_ = (linkstate.PROC / str(int(main_pid)) / "net" / name).read_text(
+                encoding="ascii", errors="replace"
+            )
+        except OSError:
+            continue
+        read = True
+        out += [c for c in linkstate.parse_proc_net_tcp(text_) if c.established and c.inode in inodes]
+    return out if read else None
+
+
 def _live_link_reader(main_pid: int | None, pending: bool) -> linkstate.LinkContext:
     return linkstate.read_context(main_pid, pending=pending)
 
@@ -1486,6 +1594,12 @@ class TrayMonitor:
         self.link_reader: Callable[[int | None, bool], linkstate.LinkContext] | None = (
             _live_link_reader if isinstance(ctx.proc, LiveProc) else None
         )
+        #: Diagnose „Live“: TCP-Details des Suchdienstes lesen; None = nicht lesen (Fakes)
+        self.tcp_reader: Callable[[int | None], Sequence[linkstate.TcpConn] | None] | None = (
+            _live_tcp_conns if isinstance(ctx.proc, LiveProc) else None
+        )
+        self._sig: dict[str, tuple[str, str | None, str | None]] = {}
+        self._changed_at: dict[str, str] = {}
 
     # -- Einlesen
     def refresh(self, *, full: bool = False) -> Op[TrayState]:
@@ -1533,13 +1647,21 @@ class TrayMonitor:
             loaded = info.loaded
             running = info.active if loaded else None
         configured = service_configured(info, ctx.paths.discover_conf.is_file())
+        conns: dict[str, tuple[ConnInfo, ...]] = {}
+        conns_known = False
         if self.link_reader is not None and snap.graph is not None:
             # S3-11: ``link`` je eigenem Ausgang bei jedem Takt frisch (Zombie-Erkennung, Gnadenfrist)
             main_pid = info.main_pid if info is not None and info.active else None
             with contextlib.suppress(OSError, ValueError, PwairplayError):  # sonst unknown: wie bisher
                 # Neustart des Suchdienstes steht an → Config auf der Platte passt nicht: alles unknown (wie status)
                 pending = bool(main_pid) and hide_now.apply_pending(ctx, main_pid)
-                report = linkstate.annotate(report, self.link_reader(main_pid, pending))
+                lctx = self.link_reader(main_pid, pending)
+                report = linkstate.annotate(report, lctx)
+                if self.tcp_reader is not None and not pending:
+                    raw = self.tcp_reader(main_pid)
+                    if raw is not None:
+                        conns = conns_by_output(report, lctx.rule_ips, raw, main_pid)
+                        conns_known = True
         graph = snap.graph or PwGraph()
         sinks = sinks_from(graph, report)
         sinks = self._with_pending(sinks, ctx.loop.now())
@@ -1575,6 +1697,9 @@ class TrayMonitor:
             pipewire_error=snap.pipewire_error,
             local_hint=self._local_hint,
             discover_pid=info.main_pid if info is not None and info.active else None,
+            conns=conns,
+            conns_known=conns_known,
+            changed_at=self._note_changes(sinks),
         )
         self._diff_events(self.state, new_state)
         self._track_links(new_state, ctx.loop.now())
@@ -1592,6 +1717,19 @@ class TrayMonitor:
             **self._reconnect_fields(),
         )
         return self.state
+
+    def _note_changes(self, sinks: Sequence[SinkInfo]) -> dict[str, str]:
+        """Live-Box: Uhrzeit der letzten Änderung von Zustand, ``link`` oder ``link_reason`` je AirPlay-Ausgang (erste
+        Beobachtung zählt mit)."""
+        stamp = self.ctx.clock().strftime("%H:%M:%S")
+        for s in sinks:
+            if not s.airplay:
+                continue
+            sig = (s.pw_state, s.link, s.link_reason)
+            if self._sig.get(s.name) != sig:
+                self._sig[s.name] = sig
+                self._changed_at[s.name] = stamp
+        return dict(self._changed_at)
 
     def _with_pending(self, sinks: Sequence[SinkInfo], now: float) -> tuple[SinkInfo, ...]:
         self._pending = {k: v for k, v in self._pending.items() if now - v[1] < PENDING_VOLUME_S}

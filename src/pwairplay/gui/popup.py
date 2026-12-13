@@ -49,7 +49,9 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
         self.set_size_request(POPUP_WIDTH, -1)
         self._actions = actions
         self._model: PopupModel | None = None
-        self._items: tuple[PopupItem, ...] | None = None
+        self._items: tuple[tuple[PopupItem, ...], bool] | None = None
+        #: Zielliste: Schlüssel → Knopf „Neu verbinden“ der Zeile
+        self.item_reconnect: dict[str, Any] = {}
         self._updating = False
         self._volume_source = 0
         self._play_icon: bool | None = None
@@ -107,7 +109,14 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
         self.scale.get_accessible().set_name(_("Lautstärke"))
         self.vol_text = _label("", "pa-mono", xalign=1.0)
         self.vol_text.set_size_request(40, -1)
-        for w in (self.play, self.disc):
+        # RECONNECT_ALWAYS: aktiver Ausgang → „Neu verbinden“ prominent neben „Trennen“
+        self.np_reconnect = add(Gtk.Button(label=RECONNECT_LABEL), "pa-pill")
+        self.np_reconnect.set_tooltip_text(_("Verbindung zum Gerät neu aufbauen (nur dieser Ausgang)"))
+        self.np_reconnect.connect("clicked", self._on_np_reconnect)
+        self.np_reconnect.set_no_show_all(True)
+        self.np_reconnect_spinner = Gtk.Spinner()
+        self.np_reconnect_spinner.set_no_show_all(True)
+        for w in (self.play, self.disc, self.np_reconnect, self.np_reconnect_spinner):
             ctl.pack_start(w, False, False, 0)
         ctl.pack_start(self.scale, True, True, 0)
         ctl.pack_start(self.vol_text, False, False, 0)
@@ -212,6 +221,11 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
         """Zielliste beim nächsten ``update`` neu aufbauen (z. B. nach einem Fehler)."""
         self._items = None
 
+    def _on_np_reconnect(self, _b: Any) -> None:
+        rec = self._model.np_reconnect if self._model is not None else None
+        if rec is not None and not rec.running:
+            self._actions.reconnect(rec.key)
+
     def _on_play(self, _b: Any) -> None:
         if self._model is not None and self._model.play_bus is not None:
             self._actions.play_pause(self._model.play_bus)
@@ -278,9 +292,16 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
             self.problems.set_text("\n".join(notes))
             self.problems.set_visible(bool(notes))
             self._update_reconnect(model.reconnect, model.reconnect_sensitive)
-            if model.items != self._items:
-                self._items = model.items
-                self._rebuild(model.items)
+            rec = model.np_reconnect
+            self.np_reconnect.set_visible(rec is not None)
+            self.np_reconnect.set_sensitive(rec is not None and model.reconnect_sensitive and not rec.running)
+            running = rec is not None and rec.running
+            self.np_reconnect_spinner.set_visible(running)
+            (self.np_reconnect_spinner.start if running else self.np_reconnect_spinner.stop)()
+            items_key = (model.items, model.reconnect_sensitive)
+            if items_key != self._items:
+                self._items = items_key
+                self._rebuild(model.items, model.reconnect_sensitive)
         finally:
             self._updating = False
 
@@ -311,9 +332,10 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
             self.reconnect_buttons[e.key] = (btn, spinner)
         self.reconnect_box.set_visible(bool(entries))
 
-    def _rebuild(self, items: tuple[PopupItem, ...]) -> None:
+    def _rebuild(self, items: tuple[PopupItem, ...], reconnect_sensitive: bool = True) -> None:
         for child in self.items_box.get_children():
             self.items_box.remove(child)
+        self.item_reconnect = {}
         for it in items:
             b = add(Gtk.Button(), "pa-item")
             if it.active:
@@ -337,7 +359,27 @@ class PopupPanel(Gtk.Box):  # type: ignore[misc]
             b.set_tooltip_text(_("Standardausgang") if it.active else _("Als Standardausgang wählen"))
             if not it.active:
                 b.connect("clicked", lambda _b, k=it.key: self._actions.select_output(k))
-            self.items_box.pack_start(b, False, False, 0)
+            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            line.pack_start(b, True, True, 0)
+            if (
+                it.reconnect_key is not None
+            ):  # eigener airplay.*-Ausgang: kleiner Knopf (nicht im Zeilen-Knopf)
+                if it.reconnecting:
+                    spin = Gtk.Spinner()
+                    spin.start()
+                    spin.set_valign(Gtk.Align.CENTER)
+                    line.pack_start(spin, False, False, 0)
+                else:
+                    rb = add(Gtk.Button(), "pa-link")
+                    rb.set_image(Gtk.Image.new_from_icon_name("view-refresh-symbolic", Gtk.IconSize.MENU))
+                    rb.set_tooltip_text(_("{name} neu verbinden").format(name=it.name))
+                    rb.get_accessible().set_name(_("{name} neu verbinden").format(name=it.name))
+                    rb.set_valign(Gtk.Align.CENTER)
+                    rb.set_sensitive(reconnect_sensitive)
+                    rb.connect("clicked", lambda _b, k=it.reconnect_key: self._actions.reconnect(k))
+                    line.pack_start(rb, False, False, 0)
+                    self.item_reconnect[it.reconnect_key] = rb
+            self.items_box.pack_start(line, False, False, 0)
         self.items_box.show_all()
 
 

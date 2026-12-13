@@ -16,6 +16,7 @@ import pytest
 from pwairplay.model import OutputState
 from pwairplay.monitor import repair
 from pwairplay.monitor import tray as T
+from pwairplay.monitor import window as W
 from pwairplay.monitor.tray import IconState, TrayMonitor, TrayState
 from pwairplay.monitor.window import build_popup, build_window
 from pwairplay.services import hide_now, linkstate
@@ -199,7 +200,7 @@ def test_diag_not_connected_but_sleeping_is_idle(tmp_path: Path) -> None:
     row = next(r for r in build_window(idle).rows if r.sink_key == ONKYO)
     step = next(s for s in row.steps if s.label == "Gerät")
     assert step.kind == "idle" and step.detail == "keine Sitzung (schläft)"
-    assert not row.zombie and row.reconnect_key is None
+    assert not row.zombie and row.reconnect_key == ONKYO  # RECONNECT_ALWAYS: Knopf trotzdem
     row = next(r for r in build_window(_zombie(st)).rows if r.sink_key == ONKYO)
     assert next(s for s in row.steps if s.label == "Gerät").kind == "bad"
 
@@ -211,7 +212,7 @@ def test_unknown_or_missing_link_shows_as_before(tmp_path: Path, link: str | Non
     assert T.icon_state(st) == IconState.STREAMING
     assert T.build_menu(st).reconnect == () and build_popup(st).np_label == "streamt"
     row = next(r for r in build_window(st).rows if r.sink_key == ONKYO)
-    assert row.dot == "live" and row.reconnect_key is None
+    assert row.dot == "live" and row.reconnect_key == ONKYO  # RECONNECT_ALWAYS
     assert not any(s.label == "Gerät" for s in row.steps)
 
 
@@ -773,7 +774,8 @@ def test_gtk_reconnect_buttons(tmp_path: Path) -> None:
     win.update(build_window(replace(st, reconnecting=key, reconnect_free=False)))
     assert not row.reconnect_btn.get_sensitive() and row.reconnect_spinner.get_visible()
     win.update(build_window(_zombie(st, "unknown")))
-    assert not row.reconnect_line.get_visible() and not win.diag_reconnect.get_visible()
+    # RECONNECT_ALWAYS: auch ohne Zombie bleibt der Knopf
+    assert row.reconnect_line.get_visible() and win.diag_reconnect.get_visible()
     win.destroy()
 
 
@@ -900,3 +902,191 @@ def test_missing_link_reason_behaves_as_before(tmp_path: Path) -> None:
     assert build_popup(st).np_label == "Gerät nicht verbunden" and build_popup(st).np_target.startswith("→ ")
     st2 = _unreachable(st, "no_session")
     assert T.build_menu(st2).problems == m.problems
+
+
+# ---------------------------------------------------------------- Julian 13.12.: Knopf immer, Diagnose „Live“
+
+
+def test_reconnect_button_always_for_connected_output(tmp_path: Path) -> None:
+    assert T.RECONNECT_ALWAYS is True
+    st = _zombie(refreshed(tray_ctx(tmp_path)).state, "connected")
+    m = T.build_menu(st)
+    assert m.reconnect == ()  # keine Warnleiste ohne Zombie
+    keys = [e.key for e in m.reconnect_all]
+    assert keys and keys[0] == ONKYO and all(k.startswith("airplay.") for k in keys)  # aktiver zuerst
+    assert m.reconnect_active == ONKYO and m.reconnect_sensitive
+    pm = build_popup(st)
+    assert pm.np_reconnect is not None and pm.np_reconnect.key == ONKYO
+    assert next(i for i in pm.items if i.key == ONKYO).reconnect_key == ONKYO
+    assert next(i for i in pm.items if i.key == LOCAL).reconnect_key is None
+    row = next(r for r in build_window(st).rows if r.sink_key == ONKYO)
+    assert row.reconnect_key == ONKYO and not row.zombie
+
+
+def test_reconnect_always_skips_raop_sink_and_can_be_switched_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    st = _zombie(refreshed(tray_ctx(tmp_path)).state, "connected")
+    legacy = "raop_sink.onkyo.local.192.168.188.197.7000"
+    raop = replace(st, sinks=tuple(replace(s, name=legacy) if s.name == ONKYO else s for s in st.sinks))
+    assert all(e.key != legacy for e in T.build_menu(raop).reconnect_all)
+    assert next(i for i in build_popup(raop).items if i.key == legacy).reconnect_key is None
+    monkeypatch.setattr(T, "RECONNECT_ALWAYS", False)  # später: nur bei Zombie/unsicher (S3-14)
+    m = T.build_menu(st)
+    assert m.reconnect_all == () and m.reconnect_active is None and build_popup(st).np_reconnect is None
+    assert next(r for r in build_window(st).rows if r.sink_key == ONKYO).reconnect_key is None
+
+
+def test_click_on_connected_output_reconnects_without_if_zombie(tmp_path: Path) -> None:
+    mon = refreshed(tray_ctx(tmp_path))
+    mon.state = _zombie(mon.state, "connected")
+    r: Any = mon.ctx.runner
+    r.add(_argv(ONKYO), _out(True))
+    op = mon.reconnect(ONKYO)
+    assert op is not None and T.build_menu(mon.state).reconnect_all[0].running
+    assert run_sync(op, mon.ctx.loop, timeout=10).ok
+    assert [c for c in r.calls if c[1:2] == ("reconnect",)] == [tuple(_argv(ONKYO))]
+    assert any("Neu verbinden: " in e for e in mon.events) and any("neu verbunden" in e for e in mon.events)
+    loop: Any = mon.ctx.loop
+    for _n in range(5):  # verbunden: die Automatik tut nichts
+        assert mon.auto_reconnect() is None
+        loop.time += T.RECONNECT_THROTTLE_S
+
+
+def _tcp(remote: tuple[str, int], *, q: int = 0, timer: int = 0, n: int = 0) -> linkstate.TcpConn:
+    return linkstate.TcpConn(("192.168.188.3", 50000), remote, 1, 1, tx_queue=q, timer=timer, retrnsmt=n)
+
+
+def test_conns_by_output_matches_port_or_ip() -> None:
+    def tgt(tid: str, port: int, ip: str, pid: int = 10) -> Any:
+        return SimpleNamespace(
+            id=tid,
+            port=port,
+            address=SimpleNamespace(used=ip, reported=()),
+            outputs=[SimpleNamespace(node_name=f"airplay.{tid}", client_pid=pid)],
+        )
+
+    report: Any = SimpleNamespace(
+        targets=[
+            tgt("onkyo", 7000, "192.168.188.197"),
+            tgt("kueche", 5000, "192.168.188.77"),
+            tgt("x", 1, "1.1.1.1", 99),
+        ]
+    )
+    conns = [
+        _tcp(("192.168.188.197", 7000), q=1234, timer=1, n=6),
+        _tcp(("192.168.188.197", 7001)),
+        _tcp(("192.168.188.50", 5000)),
+    ]
+    out = T.conns_by_output(report, {}, conns, 10)
+    assert [c.remote for c in out["airplay.onkyo"]] == ["192.168.188.197:7000"]  # Port + IP vor nur-IP
+    c = out["airplay.onkyo"][0]
+    assert c.tx_queue == 1234 and c.retrnsmt == 6 and c.retransmit_timer and c.dead
+    assert out["airplay.kueche"] == ()  # keine Verbindung
+    assert "airplay.x" not in out  # fremder Client
+    assert T.conn_info(_tcp(("fe80::1", 7000))).remote == "[fe80::1]:7000"
+
+
+def test_live_lines_for_selected_target(tmp_path: Path) -> None:
+    st = _unreachable(refreshed(tray_ctx(tmp_path)).state)
+    onkyo = st.sink_by_name(ONKYO)
+    assert onkyo is not None
+    tid = str(onkyo.target_id)
+    conn = T.ConnInfo("192.168.188.197:7000", 1234, 6, True, True)
+    live = replace(st, conns={ONKYO: (conn,)}, conns_known=True, changed_at={ONKYO: "13:02:47"})
+    lines = dict(T_live := W.live_lines(live, tid))
+    assert lines["Zustand"] == onkyo.pw_state == "running"
+    assert lines["Verbindung"] == "nicht erreichbar (peer_unreachable)"
+    assert lines["TCP"] == (
+        "192.168.188.197:7000 · unbestätigt 1234 B · Wiederholungen 6 · Retransmit-Timer ja · antwortet nicht"
+    )
+    assert "Google Chrome (läuft)" in lines["Programme"] and lines["Letzte Änderung"] == "13:02:47"
+    assert T_live == next(r for r in build_window(live).rows if r.id == tid).live
+    # mehrere Verbindungen: alle; nicht gelesen bzw. connected
+    two = replace(live, conns={ONKYO: (conn, replace(conn, remote="192.168.188.197:7001", dead=False))})
+    assert sum(k == "TCP" for k, _v in W.live_lines(two, tid)) == 2
+    unread = dict(W.live_lines(replace(_zombie(st, "connected"), conns_known=False), tid))
+    assert unread["TCP"] == "nicht gelesen" and unread["Verbindung"] == "verbunden"
+    assert dict(W.live_lines(replace(live, conns={ONKYO: ()}), tid))["TCP"] == "keine Verbindung zum Gerät"
+    assert (
+        dict(W.live_lines(_unreachable(st, "no_session"), tid))["Verbindung"] == "keine Sitzung (no_session)"
+    )
+    assert W.RTSP_WATCH_HINT.endswith("rtsp-watch.py (braucht sudo)") and "sudo" not in W.RTSP_WATCH_CMD
+
+
+def test_refresh_reads_tcp_and_change_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mon = TrayMonitor(tray_ctx(tmp_path), airplayctl=CTL)
+    current = {"link": "connected"}
+
+    def annotate(report: Any, _l: Any) -> Any:
+        link = current["link"]
+        ts = tuple(
+            replace(t, outputs=tuple(replace(o, link=link) for o in t.outputs)) for t in report.targets
+        )
+        return replace(report, targets=ts)
+
+    asked: list[int | None] = []
+
+    def tcp(pid: int | None) -> list[linkstate.TcpConn]:
+        asked.append(pid)
+        return []
+
+    monkeypatch.setattr(T.linkstate, "annotate", annotate)
+    monkeypatch.setattr(
+        T, "conns_by_output", lambda *_a: {ONKYO: (T.ConnInfo("1.2.3.4:7000", 0, 0, False, False),)}
+    )
+    mon.link_reader = lambda pid, pending: linkstate.LinkContext(pid, frozenset(), {}, pending=pending)
+    mon.tcp_reader = tcp
+    st = run_sync(mon.refresh(full=True), mon.ctx.loop, timeout=60)
+    assert asked == [10] and st.conns_known and st.conns[ONKYO][0].remote == "1.2.3.4:7000"
+    assert ONKYO in st.changed_at
+    first_sig = mon._sig[ONKYO]
+    current["link"] = "not_connected"
+    st = run_sync(mon.refresh(full=True), mon.ctx.loop, timeout=60)
+    assert mon._sig[ONKYO] != first_sig and ONKYO in st.changed_at
+    assert TrayMonitor(tray_ctx(tmp_path), airplayctl=CTL).tcp_reader is None  # Fakes: kein /proc
+
+
+def test_gtk_reconnect_always_and_live_box(tmp_path: Path) -> None:
+    _gtk()
+    from pwairplay.gui.popup import PopupPanel
+    from pwairplay.gui.tray.menu import build_menu as gtk_menu
+    from pwairplay.gui.window import MainWindow
+
+    st = _zombie(refreshed(tray_ctx(tmp_path)).state, "connected")
+    acts = _Actions()
+    menu = gtk_menu(T.build_menu(st), acts, mnemonic=True)  # type: ignore[arg-type]
+    parent = [i for i in menu.get_children() if i.get_label() == "Neu verbinden"]
+    assert len(parent) == 1 and parent[0].get_submenu() is menu.reconnect_menu
+    subs = menu.reconnect_menu.get_children()
+    assert len(subs) == len(T.build_menu(st).reconnect_all)
+    subs[0].activate()
+    assert acts.calls == [("reconnect", (ONKYO,))]  # aktiver zuerst
+    panel = PopupPanel(acts)  # type: ignore[arg-type]
+    panel.update(build_popup(st))
+    assert panel.np_reconnect.get_visible() and panel.np_reconnect.get_sensitive()
+    panel.np_reconnect.clicked()
+    assert acts.calls[-1] == ("reconnect", (ONKYO,))
+    assert ONKYO in panel.item_reconnect and LOCAL not in panel.item_reconnect
+    panel.item_reconnect[ONKYO].clicked()
+    assert acts.calls[-1] == ("reconnect", (ONKYO,))
+    panel.update(build_popup(replace(st, reconnecting=ONKYO, reconnect_free=False)))
+    assert not panel.np_reconnect.get_sensitive() and panel.np_reconnect_spinner.get_visible()
+    assert ONKYO not in panel.item_reconnect  # läuft: Spinner statt Knopf
+    win = MainWindow(None, acts, no_tray=False)  # type: ignore[arg-type]
+    onkyo = st.sink_by_name(ONKYO)
+    assert onkyo is not None
+    conn = T.ConnInfo("192.168.188.197:7000", 0, 0, False, False)
+    live = replace(st, conns={ONKYO: (conn,)}, conns_known=True, changed_at={ONKYO: "13:02:47"})
+    win.update(build_window(live))
+    win.select_diag(str(onkyo.target_id))
+    assert win.diag_reconnect.get_visible() and win.diag_reconnect_btn.get_sensitive()
+    win.diag_reconnect_btn.clicked()
+    assert acts.calls[-1] == ("reconnect", (ONKYO,))
+    texts = [c.get_text() for c in win.live_grid.get_children()]
+    assert "192.168.188.197:7000 · unbestätigt 0 B · Wiederholungen 0 · Retransmit-Timer nein" in texts
+    assert "13:02:47" in texts and "verbunden" in texts
+    assert win.rtsp_hint.get_text() == W.RTSP_WATCH_HINT
+    win.update(build_window(replace(live, changed_at={ONKYO: "13:03:07"})))  # nächster Takt
+    assert "13:03:07" in [c.get_text() for c in win.live_grid.get_children()]
+    win.destroy()

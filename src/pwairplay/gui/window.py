@@ -25,6 +25,8 @@ from pwairplay.gui.tray import TrayActions  # noqa: E402
 from pwairplay.i18n import _  # noqa: E402
 from pwairplay.monitor.tray import ADOPT_LABEL, RECONNECT_LABEL, clean_text  # noqa: E402
 from pwairplay.monitor.window import (  # noqa: E402
+    RTSP_WATCH_CMD,
+    RTSP_WATCH_HINT,
     STEP_ICON,
     Check,
     TargetRow,
@@ -699,17 +701,34 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
         self.verdict.pack_start(self.verdict_text, False, False, 0)
         self.diag_card.pack_end(self.verdict, False, False, 0)
         # S3-11: Zombie-Ausgang des gewählten Ziels → „Neu verbinden“ direkt in der Diagnose
-        self.diag_reconnect = _hbox(6)
-        self.diag_reconnect_btn = _button(RECONNECT_LABEL, "pa-btn-primary")
+        self.diag_reconnect = _hbox(6)  # sitzt neben „Neu einlesen“ (Julian 13.12.)
+        self.diag_reconnect_btn = _button(RECONNECT_LABEL, "pa-btn")
         self.diag_reconnect_btn.connect("clicked", self._on_diag_reconnect)
         self.diag_reconnect_spinner = Gtk.Spinner()
         self.diag_reconnect.pack_start(self.diag_reconnect_btn, False, False, 0)
         self.diag_reconnect.pack_start(self.diag_reconnect_spinner, False, False, 0)
         self.diag_reconnect.set_no_show_all(True)
         self.diag_reconnect_btn.show()
-        self.diag_card.pack_end(self.diag_reconnect, False, False, 0)
         mid.pack_start(self.diag_card, True, True, 0)
         page.pack_start(mid, False, False, 0)
+
+        # „Live“: gewähltes Ziel, bei jedem Einlesen (5 s) neu – Zustand, Verbindung, TCP, Programme, Änderung
+        live = add(_vbox(4), "pa-card")
+        add(live, "pa-pad")
+        live.pack_start(_label(_("LIVE"), "pa-colhead"), False, False, 0)
+        self.live_grid = Gtk.Grid(column_spacing=12, row_spacing=2)
+        live.pack_start(self.live_grid, False, False, 0)
+        self._live_key: tuple[tuple[str, str], ...] | None = None
+        hint = _hbox(8)
+        self.rtsp_hint = _label(RTSP_WATCH_HINT, "pa-small", wrap=True)
+        self.rtsp_hint.set_selectable(True)
+        hint.pack_start(self.rtsp_hint, True, True, 0)
+        self.rtsp_copy = _button(_("Befehl kopieren"), "pa-link")
+        self.rtsp_copy.set_tooltip_text(_("Kopiert nur den Befehl; gestartet wird nichts."))
+        self.rtsp_copy.connect("clicked", self._on_copy_rtsp)
+        hint.pack_start(self.rtsp_copy, False, False, 0)
+        live.pack_start(hint, False, False, 0)
+        page.pack_start(live, False, False, 0)
 
         tools = _hbox(10)
         tools.set_homogeneous(True)
@@ -761,7 +780,10 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
         b = _button(_("Neu einlesen"), "pa-btn-primary")
         b.set_halign(Gtk.Align.START)
         b.connect("clicked", lambda _b: self._actions.reapply())
-        card.pack_start(b, False, False, 0)
+        brow = _hbox(8)
+        brow.pack_start(b, False, False, 0)
+        brow.pack_start(self.diag_reconnect, False, False, 0)  # „Neu verbinden“ für das gewählte Ziel
+        card.pack_start(brow, False, False, 0)
         tools.pack_start(card, True, True, 0)
         page.pack_start(tools, False, False, 0)
 
@@ -844,6 +866,23 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
         if self._model is None or not self._model.rows:
             return None
         return next((r for r in self._model.rows if r.id == self._diag_sel), self._model.rows[0])
+
+    def _on_copy_rtsp(self, _b: Any) -> None:
+        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(RTSP_WATCH_CMD, -1)
+
+    def update_live(self, row: TargetRow | None) -> None:
+        """Live-Box (nur ``set_text``, Fremdtexte nie als Markup)."""
+        lines = row.live if row is not None else ()
+        if lines == self._live_key:
+            return
+        self._live_key = lines
+        _clear(self.live_grid)
+        if not lines:
+            self.live_grid.attach(_label(_("Kein eigener Ausgang für dieses Ziel."), "pa-small"), 0, 0, 2, 1)
+        for i, (k, v) in enumerate(lines):
+            self.live_grid.attach(_label(k, "pa-small"), 0, i, 1, 1)
+            self.live_grid.attach(_label(v, "pa-mono", wrap=True), 1, i, 1, 1)
+        self.live_grid.show_all()
 
     def _on_diag_reconnect(self, _b: Any) -> None:
         row = self._selected_row()
@@ -1010,6 +1049,7 @@ class MainWindow(Gtk.ApplicationWindow):  # type: ignore[misc]
             self.diag_list.show_all()
         row = self._selected_row()
         _set_reconnect(self.diag_reconnect, self.diag_reconnect_btn, self.diag_reconnect_spinner, row)
+        self.update_live(row)
         steps_key = (row.steps, row.verdict) if row is not None else None
         if steps_key != getattr(self, "_steps_key", 0):
             self._steps_key = steps_key

@@ -159,6 +159,9 @@ class Output:
     #: S3-2/S3-11: RTSP-Verbindung des Suchdienstes zum Gerät (``connected`` | ``not_connected`` | ``unknown``),
     #: gesetzt von ``services.linkstate.annotate``. Neues Feld ohne Erhöhung von schema_version.
     link: str = "unknown"
+    #: bei ``link = not_connected``: ``no_session`` (keine Verbindung) | ``peer_unreachable`` (Verbindung steht,
+    #: Gerät antwortet nicht mehr, z. B. ohne Strom); sonst None
+    link_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

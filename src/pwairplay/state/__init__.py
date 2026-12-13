@@ -536,6 +536,7 @@ def _target_json(t: Target) -> dict[str, Any]:
                 "is_default": o.is_default,
                 # S3-11: connected | not_connected | unknown (services.linkstate.annotate)
                 "link": o.link,
+                "link_reason": o.link_reason,
             }
             for o in t.outputs
         ],

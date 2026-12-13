@@ -175,7 +175,7 @@ class TrayApp(Gtk.Application):  # type: ignore[misc]
         if retried is not None:
             retried.add_done(lambda _o: self.refresh(full=True))
             return
-        # S3-11: Zombie-Ausgang ≥ 15 s → einmal neu verbinden (gedrosselt, höchstens 3 Versuche in Folge)
+        # S3-11: Zombie-Ausgang ≥ 30 s (ZOMBIE_GRACE_S) → einmal neu verbinden (gedrosselt, höchstens 3 Versuche in Folge)
         healed = mon.auto_reconnect()
         if healed is not None:
             self._watch_reconnect(healed)

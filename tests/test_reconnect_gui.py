@@ -1,5 +1,5 @@
 """S3-11 (GUI): Zombie-Ausgang (Sink RUNNING, ``link`` = not_connected) ehrlich anzeigen, Knopf „Neu verbinden“,
-automatisches Neuverbinden mit Gnadenfrist 15 s, Drossel 120 s und Abbruch nach 3 Versuchen. Nur Fakes, kein
+automatisches Neuverbinden mit Gnadenfrist 30 s, Drossel 120 s und Abbruch nach 3 Versuchen. Nur Fakes, kein
 Live-System (nie ein echtes reconnect/apply)."""
 
 from __future__ import annotations
@@ -775,3 +775,128 @@ def test_gtk_reconnect_buttons(tmp_path: Path) -> None:
     win.update(build_window(_zombie(st, "unknown")))
     assert not row.reconnect_line.get_visible() and not win.diag_reconnect.get_visible()
     win.destroy()
+
+
+# ---------------------------------------------------------------- Live-Befunde 13.12.: Standby, Gerät aus
+
+
+def test_grace_covers_standby_wakeup_of_20s(tmp_path: Path) -> None:
+    """Onkyo aus dem Standby: frischer Sink ~20 s running + not_connected, bis die Sitzung steht – das darf die
+    Automatik nicht unterbrechen (Gnadenfrist 30 s)."""
+    assert T.ZOMBIE_GRACE_S == 30.0
+    mon, r, loop, key = _mon(tmp_path)
+    zombie = mon.state
+    for _t in range(0, 21, 5):  # 5-s-Takte über 20 s
+        assert mon.auto_reconnect() is None
+        loop.time += 5
+    mon.state = _zombie(zombie, "connected")  # Sitzung steht
+    assert mon.auto_reconnect() is None
+    assert not any(c[1:2] == ("reconnect",) for c in r.calls)
+    mon.state = zombie  # später echter Zombie: erst nach vollen 30 s
+    assert mon.auto_reconnect() is None
+    loop.time += T.ZOMBIE_GRACE_S - 1
+    assert mon.auto_reconnect() is None
+    loop.time += 1
+    r.add(_auto(key), _out(True))
+    assert mon.auto_reconnect() is not None
+
+
+def _unreachable(st: TrayState, reason: str | None = "peer_unreachable") -> TrayState:
+    return replace(
+        st,
+        sinks=tuple(
+            replace(s, link="not_connected", link_reason=reason) if s.name == ONKYO else s for s in st.sinks
+        ),
+    )
+
+
+def test_sinks_from_reads_link_reason(tmp_path: Path) -> None:
+    mon = refreshed(tray_ctx(tmp_path))
+    rep = mon.state.report
+    assert rep is not None
+    targets = tuple(
+        replace(
+            t,
+            outputs=tuple(
+                replace(o, link="not_connected", link_reason="peer_unreachable") for o in t.outputs
+            ),
+        )
+        for t in rep.targets
+    )
+    sinks = T.sinks_from(mon._snap.graph, replace(rep, targets=targets))  # type: ignore[union-attr]
+    onkyo = next(s for s in sinks if s.name == ONKYO)
+    assert onkyo.link_reason == "peer_unreachable" and T.peer_unreachable(onkyo)
+    old = SimpleNamespace(node_id=onkyo.node_id, link="not_connected")  # Backend ohne link_reason
+    t0 = next(t for t in rep.targets if any(o.node_id == onkyo.node_id for o in t.outputs))
+    sinks = T.sinks_from(
+        mon._snap.graph,  # type: ignore[union-attr]
+        replace(rep, targets=(replace(t0, outputs=(old,)),)),  # type: ignore[arg-type]
+    )
+    onkyo = next(s for s in sinks if s.name == ONKYO)
+    assert onkyo.link_reason is None and T.is_zombie(onkyo) and not T.peer_unreachable(onkyo)
+
+
+def test_peer_unreachable_display_without_stream_arrow(tmp_path: Path) -> None:
+    mon = refreshed(tray_ctx(tmp_path))
+    st = _unreachable(mon.state)
+    name = st.sink_by_name(ONKYO).display  # type: ignore[union-attr]
+    m = T.build_menu(st)
+    assert f"{name}: Gerät nicht erreichbar (ausgeschaltet?)" in m.problems
+    assert not any(p.endswith("Gerät nicht verbunden") for p in m.problems)
+    assert "→" not in m.header and "Gerät nicht erreichbar (ausgeschaltet?)" in m.header
+    assert "streamt" not in m.tooltip and m.tooltip.endswith("Gerät nicht erreichbar (ausgeschaltet?)")
+    assert next(e for e in m.outputs if e.key == ONKYO).label.endswith(
+        "– Gerät nicht erreichbar (ausgeschaltet?)"
+    )
+    assert m.reconnect  # Knopf wie bei jedem Zombie
+    pm = build_popup(st)
+    assert pm.np_label == "Gerät nicht erreichbar (ausgeschaltet?)" and pm.np_kind == "warn"
+    assert "→" not in pm.np_target and pm.np_target
+    assert next(i for i in pm.items if i.key == ONKYO).chip == "nicht erreichbar"
+    row = next(x for x in build_window(st).rows if x.sink_key == ONKYO)
+    assert row.label_text == "Gerät nicht erreichbar (ausgeschaltet?)" and row.zombie and not row.playing
+    assert row.state_line.startswith("Gerät nicht erreichbar (ausgeschaltet?)")
+    step = next(s for s in row.steps if s.label == "Gerät")
+    assert step.kind == "bad" and "nicht erreichbar" in step.detail
+
+
+def test_no_streamt_event_to_unconnected_device(tmp_path: Path) -> None:
+    """Kein „streamt … → Gerät“ im Ereignislog, solange das Gerät nicht verbunden bzw. nicht erreichbar ist."""
+    for reason in ("peer_unreachable", None):
+        mon = refreshed(tray_ctx(tmp_path))
+        mon._logged_streams.clear()
+        mon._good = None
+        before = len(mon.events)
+        st = mon.state
+        mon._diff_events(replace(st, streams=()), _unreachable(st, reason))
+        assert not any("streamt" in e for e in list(mon.events)[before:]), reason
+        mon._diff_events(replace(st, streams=()), _zombie(st, "connected"))  # verbunden: wie bisher
+        assert any("streamt" in e for e in list(mon.events)[before:])
+
+
+def test_peer_unreachable_automatic_like_any_zombie(tmp_path: Path) -> None:
+    mon, r, loop, key = _mon(tmp_path)
+    mon.state = _unreachable(mon.state)
+    r.add(_auto(key), _out(False, error="Gerät antwortet nicht", link="not_connected"), returncode=1)
+    assert mon.auto_reconnect() is None
+    loop.time += T.ZOMBIE_GRACE_S - 1
+    assert mon.auto_reconnect() is None
+    loop.time += 1
+    for _n in range(3):
+        op = mon.auto_reconnect()
+        assert op is not None
+        run_sync(op, loop, timeout=10)
+        loop.time += T.RECONNECT_THROTTLE_S
+    assert mon.auto_reconnect() is None and key in mon._given_up
+    name = mon.state.sink_by_name(ONKYO).display  # type: ignore[union-attr]
+    probs = T.build_menu(mon.state).problems
+    assert f"{name}: Gerät antwortet nicht – eingeschaltet? Neu verbinden" in probs
+
+
+def test_missing_link_reason_behaves_as_before(tmp_path: Path) -> None:
+    st = _unreachable(refreshed(tray_ctx(tmp_path)).state, None)
+    m = T.build_menu(st)
+    assert any(p.endswith(": Gerät nicht verbunden") for p in m.problems) and "→" in m.header
+    assert build_popup(st).np_label == "Gerät nicht verbunden" and build_popup(st).np_target.startswith("→ ")
+    st2 = _unreachable(st, "no_session")
+    assert T.build_menu(st2).problems == m.problems

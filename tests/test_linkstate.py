@@ -364,13 +364,13 @@ def test_reconnect_success_waits_for_connection(monkeypatch: pytest.MonkeyPatch)
     dev = Dev(connect_after=3.0)
     res = run_reconnect(dev)
     assert res.ok and res.error is None and res.code is None
-    assert res.before == ls.LinkSnapshot("running", ls.NOT_CONNECTED)
+    assert res.before == ls.LinkSnapshot("running", ls.NOT_CONNECTED, "no_session")
     assert res.after == ls.LinkSnapshot("running", ls.CONNECTED)
     assert 3.0 <= res.waited_s <= 3.5
     j = res.to_json()
     assert set(j) >= {"ok", "target", "sink", "before", "after", "waited_s", "error"}
     assert j["target"] == "onkyo" and j["sink"] == "airplay.onkyo"
-    assert j["before"] == {"state": "running", "link": "not_connected"}
+    assert j["before"] == {"state": "running", "link": "not_connected", "link_reason": "no_session"}
     assert "neu verbunden" in format_reconnect(res)
 
 
@@ -380,7 +380,7 @@ def test_reconnect_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     res = run_reconnect(dev)
     assert not res.ok and res.code == "not_connected"
     assert res.waited_s == pytest.approx(ls.RECONNECT_WAIT_S, abs=0.6)
-    assert res.after == ls.LinkSnapshot("running", ls.NOT_CONNECTED)
+    assert res.after == ls.LinkSnapshot("running", ls.NOT_CONNECTED, "no_session")
     assert res.error and "nicht verbunden" in res.error
 
 
@@ -595,3 +595,93 @@ def test_cmd_reconnect_if_zombie_flag(monkeypatch: pytest.MonkeyPatch, tmp_path:
     assert cmd_reconnect(args, out, io.StringIO(), make_ctx=lambda: dev.ctx(), proc_root=root) == 0
     data = json.loads(out.getvalue())
     assert data["ok"] is True and data["code"] == "not_zombie" and dev.suspended_at is None
+
+
+# ---------------------------------------------------------------- Live-Test 13.12.: Gerät ohne Strom (kein FIN/RST)
+
+#: Zeile aus dem Live-Test 13.12. 13:04 mit den gemessenen Werten (tx_queue 0x17F4, Timer 01, retrnsmt 9);
+#: nur die Adressen sind durch Platzhalter ersetzt (192.0.2.1 → 192.0.2.10:5000).
+DEAD_LINE = (
+    "   5: 010200C0:D082 0A0200C0:1388 01 000017F4:00000000 01:0000112E 00000009  1000        0 530900 1 "
+    "0000000000000000 51456 4 30 10 -1"
+)
+
+
+def _variant(retrnsmt: int, tx: str = "000017F4", timer: str = "01") -> str:
+    return DEAD_LINE.replace("01 000017F4:", f"01 {tx}:").replace(
+        "01:0000112E 00000009", f"{timer}:0000112E {retrnsmt:08X}"
+    )
+
+
+def test_parse_dead_connection_fields() -> None:
+    (c,) = ls.parse_proc_net_tcp(DEAD_LINE, byteorder="little")
+    assert c.remote == (ONKYO_IP, 5000) and c.established
+    assert (c.tx_queue, c.timer, c.retrnsmt) == (0x17F4, 1, 9)
+    assert c.dead and not c.alive
+    for n in (0, 1):  # normales kurzes Retransmit: lebendig
+        (c,) = ls.parse_proc_net_tcp(_variant(n), byteorder="little")
+        assert c.retrnsmt == n and not c.dead and c.alive
+    (c,) = ls.parse_proc_net_tcp(_variant(9, tx="00000000"), byteorder="little")
+    assert not c.dead  # nichts unbestätigt
+    (c,) = ls.parse_proc_net_tcp(_variant(9, timer="02"), byteorder="little")
+    assert not c.dead  # Keepalive-Timer, kein Retransmit
+
+
+def test_connections_split_live_and_dead(tmp_path: Path) -> None:
+    tcp = DEAD_LINE + "\n" + line4(1, "192.0.2.1", 40001, OTHER_IP, 7000, "01", 531)
+    root = fake_proc(tmp_path, PID, tcp=tcp, inodes=(530900, 531))
+    conns = ls.connections(PID, root)
+    assert conns == ls.Conns(frozenset({(OTHER_IP, 7000)}), frozenset({(ONKYO_IP, 5000)}))
+    assert ls.established_remotes(PID, root) == frozenset({(OTHER_IP, 7000)})  # tote zählen nicht
+
+
+def test_link_info_peer_unreachable() -> None:
+    eps = frozenset({(ONKYO_IP, 5000)})
+    dead = ls.Conns(frozenset(), frozenset({(ONKYO_IP, 5000)}))
+    assert ls.link_info(eps, dead) == (ls.NOT_CONNECTED, "peer_unreachable")
+    # „irgendein Port zur Ziel-IP“ zählt tote Verbindungen ebenfalls nicht als verbunden
+    stale = frozenset({(ONKYO_IP, 1234)})
+    assert ls.link_info(stale, dead) == (ls.NOT_CONNECTED, "peer_unreachable")
+    assert ls.link_info(eps, ls.Conns()) == (ls.NOT_CONNECTED, "no_session")
+    assert ls.link_info(eps, ls.Conns(frozenset({(ONKYO_IP, 5000)}))) == (ls.CONNECTED, None)
+    assert ls.link_info(eps, None) == (ls.UNKNOWN, None)
+    # tote Verbindung gehört einem anderen eigenen Ausgang mit derselben IP → hier nur no_session
+    assert ls.link_info(stale, dead, [(ONKYO_IP, 5000)]) == (ls.NOT_CONNECTED, "no_session")
+
+
+def test_status_json_link_reason(tmp_path: Path) -> None:
+    lctx = ls.LinkContext(
+        PID, ls.Conns(frozenset({(ONKYO_IP, MA_PORT)}), frozenset({(ONKYO_IP, DIRECT_PORT)})), {}
+    )
+    data = to_json(ls.annotate(small_report(), lctx))
+    got = [(o["node_name"], o["link"], o["link_reason"]) for t in data["targets"] for o in t["outputs"]]
+    assert got == [
+        ("airplay.onkyo", "not_connected", "peer_unreachable"),
+        ("airplay.onkyo-ma", "connected", None),
+        ("airplay.fremd", "unknown", None),
+    ]
+
+
+def test_reconnect_peer_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gerät ohne Strom: vorher ESTABLISHED, aber tot → Zombie; Suspend wie gehabt, danach keine Verbindung."""
+    _rule_ips(monkeypatch)
+    dev = Dev(connect_after=None)
+
+    def remotes(_pid: int | None) -> ls.Conns:
+        if dev.suspended_at is None:
+            return ls.Conns(frozenset(), frozenset({(ONKYO_IP, DIRECT_PORT)}))
+        return ls.Conns()  # Socket nach dem Suspend zu, neuer Aufbau scheitert
+
+    res = ls.reconnect(
+        dev.ctx(), "airplay.onkyo", ports={"onkyo": DIRECT_PORT}, main_pid=PID, if_zombie=True, pending=False,
+        remotes_reader=remotes,
+    )  # fmt: skip
+    assert dev.suspended_at is not None
+    assert res.before == ls.LinkSnapshot("running", ls.NOT_CONNECTED, "peer_unreachable")
+    assert not res.ok and res.code == "not_connected"
+    assert res.error and "Gerät nicht erreichbar (ausgeschaltet?)" in res.error
+    assert res.to_json()["before"] == {
+        "state": "running",
+        "link": "not_connected",
+        "link_reason": "peer_unreachable",
+    }

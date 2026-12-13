@@ -1197,7 +1197,11 @@ def _target_lines(t: Target) -> list[str]:
         )
         if o.pw_state == "running" and o.link == "not_connected":
             # S3-11 Zombie: Sink läuft, aber keine RTSP-Verbindung zum Gerät
-            lines.append("    " + _("Gerät nicht verbunden – airplayctl reconnect {id}").format(id=t.id))
+            if o.link_reason == "peer_unreachable":
+                hint = _("Gerät nicht erreichbar (ausgeschaltet?) – airplayctl reconnect {id}")
+            else:
+                hint = _("Gerät nicht verbunden – airplayctl reconnect {id}")
+            lines.append("    " + hint.format(id=t.id))
     for p in t.programs:
         media = f" – {p.media_name}" if p.media_name else ""
         lines.append(

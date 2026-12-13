@@ -62,6 +62,15 @@ UNKNOWN = "unknown"
 #: ``st`` in /proc/net/tcp: 01 = TCP_ESTABLISHED (include/net/tcp_states.h)
 TCP_ESTABLISHED = 0x01
 
+#: ``tr`` in /proc/net/tcp: 1 = Retransmit-Timer
+TIMER_RETRANSMIT = 1
+#: ab so vielen Retransmit-Timeouts (mit Daten in der Warteschlange) gilt eine Verbindung als tot
+DEAD_RETRANSMITS = 3
+
+#: ``link_reason`` bei ``not_connected``: keine Verbindung bzw. Verbindung steht, Gegenstelle antwortet nicht
+REASON_NO_SESSION = "no_session"
+REASON_PEER_UNREACHABLE = "peer_unreachable"
+
 #: Höchstens so lange wartet ``reconnect`` auf die neue Verbindung (Onkyo: bis 9 s bis RECORD).
 RECONNECT_WAIT_S = 12.0
 POLL_S = 0.5
@@ -91,10 +100,27 @@ class TcpConn:
     remote: Endpoint
     state: int
     inode: int
+    #: Bytes in der Sendewarteschlange (unbestätigt), ``tx_queue`` aus ``tx_queue:rx_queue``
+    tx_queue: int = 0
+    #: aktiver Timer (``tr`` aus ``tr:tm->when``): 0 keiner, 1 Retransmit, 2 Keepalive, 3 TIME_WAIT, 4 Zero-Window-Probe
+    timer: int = 0
+    #: Zahl der Retransmit-Timeouts (``retrnsmt``) ohne Antwort der Gegenstelle
+    retrnsmt: int = 0
 
     @property
     def established(self) -> bool:
         return self.state == TCP_ESTABLISHED
+
+    @property
+    def dead(self) -> bool:
+        """Gegenstelle antwortet nicht mehr (Live-Test 13.12.: Gerät per Steckdose aus, kein FIN/RST, Linux gibt
+        erst nach ~15 min auf): Retransmit-Timer läuft, mindestens :data:`DEAD_RETRANSMITS` Timeouts, Daten
+        unbestätigt. Kurzes, normales Retransmit (``retrnsmt`` 0–2) zählt nicht."""
+        return self.timer == TIMER_RETRANSMIT and self.retrnsmt >= DEAD_RETRANSMITS and self.tx_queue > 0
+
+    @property
+    def alive(self) -> bool:
+        return self.established and not self.dead
 
 
 def norm_ip(text: str) -> str | None:
@@ -145,11 +171,14 @@ def parse_proc_net_tcp(text: str, *, byteorder: str = sys.byteorder) -> list[Tcp
         local, remote = _endpoint(f[1], byteorder), _endpoint(f[2], byteorder)
         try:
             state, inode = int(f[3], 16), int(f[9])
+            tx_queue = int(f[4].partition(":")[0], 16)
+            timer = int(f[5].partition(":")[0], 16)
+            retrnsmt = int(f[6], 16)
         except ValueError:
             continue
         if local is None or remote is None:
             continue
-        out.append(TcpConn(local, remote, state, inode))
+        out.append(TcpConn(local, remote, state, inode, tx_queue, timer, retrnsmt))
     return out
 
 
@@ -190,15 +219,24 @@ def _same_process(pid: int, root: Path, read: Callable[[], T | None]) -> T | Non
     return value if _starttime(pid, root) == before else None
 
 
-def established_remotes(pid: int | None, root: Path = PROC) -> frozenset[Endpoint] | None:
-    """Gegenstellen (IP, Port) aller ESTABLISHED-TCP-Verbindungen des Prozesses ``pid`` selbst.
+@dataclass(frozen=True, slots=True)
+class Conns:
+    """ESTABLISHED-Verbindungen eines Prozesses: ``live`` (Gegenstelle antwortet) und ``dead``
+    (:attr:`TcpConn.dead`: ESTABLISHED, aber Gegenstelle antwortet nicht)."""
+
+    live: frozenset[Endpoint] = frozenset()
+    dead: frozenset[Endpoint] = frozenset()
+
+
+def connections(pid: int | None, root: Path = PROC) -> Conns | None:
+    """ESTABLISHED-TCP-Verbindungen des Prozesses ``pid`` selbst (Inodes aus ``/proc/<pid>/fd``).
 
     None = nicht bestimmbar (keine PID, /proc nicht lesbar, PID während des Lesens gewechselt). Fehlt nur ``tcp6``
     (IPv6 aus), reicht ``tcp``."""
     if not pid or pid <= 0:
         return None
 
-    def read() -> frozenset[Endpoint] | None:
+    def read() -> Conns | None:
         assert pid is not None
         inodes = socket_inodes(pid, root)
         if inodes is None:
@@ -211,11 +249,17 @@ def established_remotes(pid: int | None, root: Path = PROC) -> frozenset[Endpoin
                 )
         if not texts:
             return None
-        return frozenset(
-            c.remote for t in texts for c in parse_proc_net_tcp(t) if c.established and c.inode in inodes
-        )
+        conns = [c for t in texts for c in parse_proc_net_tcp(t) if c.established and c.inode in inodes]
+        live = frozenset(c.remote for c in conns if not c.dead)
+        return Conns(live, frozenset(c.remote for c in conns if c.dead) - live)
 
     return _same_process(pid, root, read)
+
+
+def established_remotes(pid: int | None, root: Path = PROC) -> frozenset[Endpoint] | None:
+    """Gegenstellen (IP, Port) der **lebenden** ESTABLISHED-Verbindungen von ``pid`` (tote zählen nicht)."""
+    c = connections(pid, root)
+    return c.live if c is not None else None
 
 
 def config_path_of(pid: int | None, root: Path = PROC) -> Path | None:
@@ -301,29 +345,44 @@ def endpoints_for(
     return frozenset((ip, port) for ip in ips)
 
 
+def _matches(eps: frozenset[Endpoint], remotes: Iterable[Endpoint], claimed: frozenset[Endpoint]) -> bool:
+    ips = {ip for ip, _port in eps}
+    return any(r in eps or (r[0] in ips and r not in claimed) for r in remotes)
+
+
+def link_info(
+    endpoints: Iterable[Endpoint],
+    remotes: frozenset[Endpoint] | Conns | None,
+    others: Iterable[Endpoint] = (),
+) -> tuple[str, str | None]:
+    """(``link``, ``link_reason``) eines Ausgangs (Review S3-11 B1: lieber „verbunden“ als ein falscher Zombie).
+
+    - ``unknown`` ohne Ziele oder ohne /proc (Grund None).
+    - ``connected``, wenn eine **lebende** Verbindung genau zu einem Ziel (IP und Port) besteht oder zu einer
+      Ziel-IP auf irgendeinem Port eine, die keinem anderen eigenen Ausgang gehört (``others`` = Ziele der übrigen
+      eigenen Ausgänge). Ein veralteter Port macht also keinen funktionierenden Ausgang zum Zombie; der Port trennt
+      nur Ausgänge mit derselben IP.
+    - sonst ``not_connected`` mit Grund ``peer_unreachable``, wenn nach derselben Regel eine **tote** Verbindung
+      passt (:attr:`TcpConn.dead`, Gerät ohne Strom), sonst ``no_session``."""
+    eps = frozenset(endpoints)
+    conns = Conns(remotes) if isinstance(remotes, frozenset) else remotes
+    if conns is None or not eps:
+        return UNKNOWN, None
+    claimed = frozenset(others) - eps
+    if _matches(eps, conns.live, claimed):
+        return CONNECTED, None
+    if _matches(eps, conns.dead, claimed):
+        return NOT_CONNECTED, REASON_PEER_UNREACHABLE
+    return NOT_CONNECTED, REASON_NO_SESSION
+
+
 def link_state(
     endpoints: Iterable[Endpoint],
-    remotes: frozenset[Endpoint] | None,
+    remotes: frozenset[Endpoint] | Conns | None,
     others: Iterable[Endpoint] = (),
 ) -> str:
-    """Verbindungszustand eines Ausgangs (Review S3-11 B1: lieber „verbunden“ als ein falscher Zombie).
-
-    - ``unknown`` ohne Ziele oder ohne /proc.
-    - ``connected``, wenn eine Verbindung genau zu einem Ziel (IP **und** Port) besteht, **oder** wenn zu einer
-      Ziel-IP auf irgendeinem Port eine Verbindung besteht, die keinem anderen eigenen Ausgang gehört
-      (``others`` = Ziele der übrigen eigenen Ausgänge). So macht ein veralteter Port (state.json, mDNS) keinen
-      funktionierenden Ausgang zum Zombie; der Port trennt nur Ausgänge mit derselben IP.
-    - sonst ``not_connected``."""
-    eps = frozenset(endpoints)
-    if remotes is None or not eps:
-        return UNKNOWN
-    if eps & remotes:
-        return CONNECTED
-    ips = {ip for ip, _port in eps}
-    claimed = frozenset(others) - eps
-    if any(r[0] in ips and r not in claimed for r in remotes):
-        return CONNECTED
-    return NOT_CONNECTED
+    """Nur ``link`` aus :func:`link_info`."""
+    return link_info(endpoints, remotes, others)[0]
 
 
 def is_zombie(pw_state: str | None, link: str) -> bool:
@@ -339,7 +398,7 @@ class LinkContext:
     ist dann nicht die laufende, alle Ausgänge bekommen ``unknown``."""
 
     main_pid: int | None
-    remotes: frozenset[Endpoint] | None
+    remotes: frozenset[Endpoint] | Conns | None
     rule_ips: Mapping[str, str]
     pending: bool = False
 
@@ -348,7 +407,7 @@ def read_context(main_pid: int | None, root: Path = PROC, *, pending: bool = Fal
     """Nur lesend aus /proc; ohne laufenden Suchdienst alles unbekannt."""
     if pending:
         return LinkContext(main_pid, None, {}, pending=True)
-    return LinkContext(main_pid, established_remotes(main_pid, root), rule_ips_of(main_pid, root))
+    return LinkContext(main_pid, connections(main_pid, root), rule_ips_of(main_pid, root))
 
 
 def _report_addresses(report: StatusReport) -> tuple[dict[str, int], dict[str, list[str]]]:
@@ -377,9 +436,10 @@ def annotate(report: StatusReport, lctx: LinkContext) -> StatusReport:
 
     def one(o: Output) -> Output:
         if o.node_name not in own or o.client_pid != lctx.main_pid:
-            return replace(o, link=UNKNOWN)
+            return replace(o, link=UNKNOWN, link_reason=None)
         others = [ep for name, eps in own.items() if name != o.node_name for ep in eps]
-        return replace(o, link=link_state(own[o.node_name], lctx.remotes, others))
+        link, reason = link_info(own[o.node_name], lctx.remotes, others)
+        return replace(o, link=link, link_reason=reason)
 
     targets = tuple(replace(t, outputs=tuple(one(o) for o in t.outputs)) for t in report.targets)
     return replace(report, targets=targets)
@@ -392,9 +452,11 @@ def annotate(report: StatusReport, lctx: LinkContext) -> StatusReport:
 class LinkSnapshot:
     state: str | None  # pw-Zustand des Sinks (running/idle/suspended) oder None = fehlt
     link: str
+    #: bei ``not_connected``: ``no_session`` | ``peer_unreachable``; sonst None
+    link_reason: str | None = None
 
     def to_json(self) -> dict[str, object]:
-        return {"state": self.state, "link": self.link}
+        return {"state": self.state, "link": self.link, "link_reason": self.link_reason}
 
 
 @dataclass(frozen=True, slots=True)
@@ -476,7 +538,7 @@ def reconnect(
     proc_root: Path = PROC,
     wait_s: float = RECONNECT_WAIT_S,
     graph_reader: Callable[[SystemContext], PwGraph | None] = routing.read_graph,
-    remotes_reader: Callable[[int | None], frozenset[Endpoint] | None] | None = None,
+    remotes_reader: Callable[[int | None], frozenset[Endpoint] | Conns | None] | None = None,
 ) -> ReconnectResult:
     """Eigenen Ausgang neu verbinden: prüfen (eigener ``airplay.*``-Ausgang des laufenden Suchdienstes), dann
     ``routing.reconnect_output`` (suspend → TEARDOWN). Lief der Sink vorher, bis ``wait_s`` (``ctx.loop``) auf
@@ -518,12 +580,12 @@ def reconnect(
     rule_ips = {} if pending else rule_ips_of(main_pid, proc_root)
     eps = frozenset() if pending else endpoints_for(sink_name, rule_ips=rule_ips, ports=ports)
 
-    def remotes() -> frozenset[Endpoint] | None:
+    def remotes() -> frozenset[Endpoint] | Conns | None:
         if pending:
             return None
         if remotes_reader is not None:
             return remotes_reader(main_pid)
-        return established_remotes(main_pid, proc_root)
+        return connections(main_pid, proc_root)
 
     def others(g: PwGraph) -> list[Endpoint]:
         return [
@@ -538,7 +600,8 @@ def reconnect(
         if g is None:
             return None, None
         node = _sink_node(g, sink_name)
-        return g, LinkSnapshot(node.state if node else None, link_state(eps, remotes(), others(g)))
+        link, reason = link_info(eps, remotes(), others(g))
+        return g, LinkSnapshot(node.state if node else None, link, reason)
 
     graph, before = look()
     if graph is None:
@@ -625,6 +688,10 @@ def reconnect(
                 note=_("neu verbunden; Verbindung nicht prüfbar (/proc des Suchdienstes nicht lesbar)"),
             )
     waited = ctx.loop.now() - start
+    unreachable = REASON_PEER_UNREACHABLE in (
+        before.link_reason if before else None,
+        after.link_reason if after else None,
+    )
     if after is not None and after.state != "running":
         return ReconnectResult(
             True,
@@ -642,9 +709,13 @@ def reconnect(
         before,
         after,
         waited_s=waited,
-        error=_(
-            "Gerät nach {s:g} s nicht verbunden. Ist es eingeschaltet und im Netz? Sonst am Gerät AirPlay "
-            "neu starten (Strom kurz trennen)."
+        error=(
+            _("Gerät nicht erreichbar (ausgeschaltet?): nach {s:g} s keine Verbindung.")
+            if unreachable
+            else _(
+                "Gerät nach {s:g} s nicht verbunden. Ist es eingeschaltet und im Netz? Sonst am Gerät AirPlay "
+                "neu starten (Strom kurz trennen)."
+            )
         ).format(s=round(waited)),
         code="not_connected",
     )

@@ -73,7 +73,7 @@ EVENTS_MAX = 200
 #: S3-1: aufgeschobenes ``ensure --refresh`` höchstens so oft nachholen (seit dem letzten Aufruf)
 DEFERRED_RETRY_S = 60.0
 #: S3-11: so lange muss ein Ausgang ununterbrochen Zombie sein (über mehrere Takte), bevor der Tray neu verbindet
-ZOMBIE_GRACE_S = 15.0
+ZOMBIE_GRACE_S = 30.0  # Live 13.12.: Onkyo aus dem Standby braucht ~20 s bis zur Sitzung
 #: S3-11: höchstens ein automatischer Versuch je Ausgang in dieser Zeit
 RECONNECT_THROTTLE_S = 120.0
 #: S3-11: nach so vielen erfolglosen automatischen Versuchen in Folge keine Automatik mehr für den Ausgang
@@ -140,6 +140,8 @@ class SinkInfo:
     hidden: bool = False
     #: S3-11: ``link`` des Ausgangs (connected | not_connected | unknown); None = älteres Backend ohne das Feld
     link: str | None = None
+    #: S3-11: Grund zu not_connected: "peer_unreachable" (Gerät antwortet nicht, TCP hängt) | "no_session" | None
+    link_reason: str | None = None
 
     @property
     def display(self) -> str:
@@ -394,11 +396,14 @@ def sinks_from(graph: PwGraph, report: StatusReport | None = None) -> tuple[Sink
     """Alle Audio-Ausgänge (AirPlay und lokal) mit Ziel aus dem Statusbericht."""
     by_node: dict[int, Target] = {}
     links: dict[int, str | None] = {}
+    reasons: dict[int, str | None] = {}
     if report is not None:
         for tgt in report.targets:
             for o in tgt.outputs:
                 by_node[o.node_id] = tgt
                 links[o.node_id] = link_value(getattr(o, "link", None))
+                raw_reason = getattr(o, "link_reason", None)
+                reasons[o.node_id] = str(raw_reason) if raw_reason else None
     out: list[SinkInfo] = []
     for node in sorted(graph.nodes.values(), key=lambda n: n.id):
         if node.media_class != "Audio/Sink":
@@ -422,6 +427,7 @@ def sinks_from(graph: PwGraph, report: StatusReport | None = None) -> tuple[Sink
                 label=t.label if t is not None else None,
                 hidden=bool(t.hidden) if t is not None else False,
                 link=links.get(node.id),
+                link_reason=reasons.get(node.id),
             )
         )
     return tuple(out)
@@ -464,6 +470,18 @@ def can_reconnect(sink: SinkInfo) -> bool:
 #: S3-11: Anzeige statt „streamt“, wenn der Ausgang läuft, das Gerät aber nicht verbunden ist
 NOT_CONNECTED_TEXT = _("Gerät nicht verbunden")
 RECONNECT_LABEL = _("Neu verbinden")
+#: S3-11: ``link_reason = peer_unreachable`` (Gerät aus, TCP-Verbindung hängt noch)
+UNREACHABLE_TEXT = _("Gerät nicht erreichbar (ausgeschaltet?)")
+PEER_UNREACHABLE = "peer_unreachable"
+
+
+def peer_unreachable(sink: SinkInfo | None) -> bool:
+    return is_zombie(sink) and sink is not None and sink.link_reason == PEER_UNREACHABLE
+
+
+def zombie_text(sink: SinkInfo | None) -> str:
+    """Anzeige statt „streamt“: „Gerät nicht erreichbar (ausgeschaltet?)“ bzw. „Gerät nicht verbunden“."""
+    return UNREACHABLE_TEXT if peer_unreachable(sink) else NOT_CONNECTED_TEXT
 
 
 LEGACY_ZOMBIE_TEXT = _("{name}: Gerät nicht verbunden – „Neu einlesen“ hilft")
@@ -745,7 +763,9 @@ def output_entries(state: TrayState) -> tuple[OutputEntry, ...]:
             label = (
                 _("{name} – {state}").format(name=name, state=text(LABEL_TEXTS, t.label.value))
                 if bad
-                else _("{name} – {state}").format(name=name, state=NOT_CONNECTED_TEXT)
+                else _("{name} – {state}").format(
+                    name=name, state=zombie_text(next(s for s in sinks if is_zombie(s)))
+                )
                 if any(is_zombie(s) for s in sinks)
                 else name
             )
@@ -771,6 +791,8 @@ def _header(state: TrayState, np: NowPlaying | None) -> str:
         app = clean_text(player.process if player and player.process else "?", 30)
     title = clean_text(player.title, 45) if player is not None and player.title else ""
     target = _sink_label(state, np.sink)
+    if peer_unreachable(np.sink):  # Gerät aus: kein Pfeil zum Gerät
+        return _("{target}: {state} · {app}").format(target=target, state=UNREACHABLE_TEXT, app=app)
     if is_zombie(np.sink):  # S3-11: Ton geht ins Leere – nicht „Jetzt läuft“
         return _("{state}: {app} → {target}").format(state=NOT_CONNECTED_TEXT, app=app, target=target)
     paused = (player is not None and player.status == "Paused") or (
@@ -801,7 +823,7 @@ def _problems(state: TrayState) -> tuple[str, ...]:
         if not can_reconnect(z):  # raop_sink.*: kein Einzel-Neuverbinden
             out.append(LEGACY_ZOMBIE_TEXT.format(name=clean_text(z.display)))
         elif reconnect_key(z) not in state.reconnect_notes:
-            out.append(_("{name}: {state}").format(name=clean_text(z.display), state=NOT_CONNECTED_TEXT))
+            out.append(_("{name}: {state}").format(name=clean_text(z.display), state=zombie_text(z)))
     out.extend(state.reconnect_notes.values())
     act = active_airplay_sink(state)
     if act is not None and act.label in (Label.UNREACHABLE, Label.BUSY, Label.MISSING):
@@ -838,7 +860,7 @@ def build_menu(state: TrayState) -> MenuModel:
             IconState.ERROR: problems[0] if problems else _("Fehler"),
         }.get(icon, _("bereit"))
         if is_zombie(act):  # S3-11: das aktive Ziel selbst ist nicht verbunden
-            st = NOT_CONNECTED_TEXT
+            st = zombie_text(act)
         tooltip = _("{target}: {state}").format(target=clean_text(act.display), state=st)
     elif problems:
         tooltip = problems[0]
@@ -2348,8 +2370,8 @@ class TrayMonitor:
         new_s = {s.node_id: s for s in new.streams}
         for sid, st in new_s.items():
             sink = new.sink(st.sink_id)
-            if sink is None or not sink.airplay or not st.running:
-                continue
+            if sink is None or not sink.airplay or not st.running or is_zombie(sink):
+                continue  # S3-11: kein „streamt → Gerät“, solange das Gerät nicht verbunden ist
             if self._logged_streams.get(sid) != sink.node_id:
                 self._logged_streams[sid] = sink.node_id
                 self.log_event(_("streamt"), f"{st.app_name} → {sink.display}")

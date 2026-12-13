@@ -17,7 +17,6 @@ from pwairplay.model import AddressState, Found, Label, OutputState, Target
 from pwairplay.monitor.tray import (
     LINK_CONNECTED,
     LINK_NOT_CONNECTED,
-    NOT_CONNECTED_TEXT,
     MenuModel,
     ReconnectEntry,
     SinkInfo,
@@ -28,7 +27,9 @@ from pwairplay.monitor.tray import (
     clean_text,
     is_legacy_sink,
     is_zombie,
+    peer_unreachable,
     reconnect_key,
+    zombie_text,
 )
 from pwairplay.services.visibility import is_music_assistant
 from pwairplay.state.messages import LABEL_TEXTS, REASON_TEXTS, text
@@ -522,7 +523,8 @@ def _enrich(state: TrayState, t: Target, r: TargetRow, bus_known: bool = False) 
     elif t.hidden:
         dot, line = "hidden", _("verborgen")
     elif zombie:  # S3-11: nie „streamt“, wenn das Gerät nicht verbunden ist
-        dot, line = "warn", NOT_CONNECTED_TEXT + (f" · {apps}" if apps else "")
+        ztext = zombie_text(next(s for s in sinks if is_zombie(s)))
+        dot, line = "warn", ztext + (f" · {apps}" if apps else "")
     else:
         dot = {
             "streaming": "live",
@@ -535,7 +537,7 @@ def _enrich(state: TrayState, t: Target, r: TargetRow, bus_known: bool = False) 
     has_stream = r.active and bool(t.programs) and t.label in (Label.STREAMING, Label.PAUSED)
     steps, verdict = _steps(state, t, sinks, r, bus_known)
     if zombie:
-        r = replace(r, label_text=NOT_CONNECTED_TEXT, level="warn")
+        r = replace(r, label_text=zombie_text(next(s for s in sinks if is_zombie(s))), level="warn")
     return replace(
         r,
         zombie=zombie,
@@ -603,7 +605,12 @@ def _steps(
     links = {s.link for s in sinks}
     if not t.hidden:  # S3-11: nur bei bekanntem ``link`` (unknown/fehlend: Anzeige wie bisher)
         if any(is_zombie(s) for s in sinks):  # bad nur, wenn der Sink läuft (Review S4)
-            out.append(DiagStep("bad", _("Gerät"), _("nicht verbunden (keine RTSP-Sitzung)")))
+            if any(peer_unreachable(s) for s in sinks):
+                out.append(
+                    DiagStep("bad", _("Gerät"), _("nicht erreichbar (ausgeschaltet?, antwortet nicht)"))
+                )
+            else:
+                out.append(DiagStep("bad", _("Gerät"), _("nicht verbunden (keine RTSP-Sitzung)")))
         elif LINK_NOT_CONNECTED in links:
             out.append(DiagStep("idle", _("Gerät"), _("keine Sitzung (schläft)")))
         elif LINK_CONNECTED in links:
@@ -784,10 +791,12 @@ def build_popup(
     player = np.player if np is not None else None
     target = clean_text(np.sink.display, 50) if np is not None and np.sink is not None else ""
     no_output = False
+    no_arrow = False
     if m.icon == IconState.ERROR:
         kind, label = "bad", (m.problems[0] if m.problems else _("Fehler"))
     elif np is not None and is_zombie(np.sink):  # S3-11: läuft ins Leere – nicht „streamt“
-        kind, label = "warn", NOT_CONNECTED_TEXT
+        kind, label = "warn", zombie_text(np.sink)
+        no_arrow = peer_unreachable(np.sink)  # Gerät aus: Name ohne „→“ (kein Streamen-Pfeil)
     elif m.icon == IconState.WARNING:
         kind, label = "warn", (m.problems[0] if m.problems else _("nicht erreichbar"))
     elif (
@@ -840,7 +849,7 @@ def build_popup(
     if spare is not None and kind in ("local", "off"):  # pausierter Player bleibt per ▶ erreichbar
         who = clean_text(spare.title or spare.process or "?", 40)
         app = (app + " · " if app else "") + _("▶ pausiert: {who}").format(who=who)
-    np_target = ("→ " + target) if target else ""
+    np_target = (target if no_arrow else "→ " + target) if target else ""
     pend = pending_text(state, busy_outputs, wait)
     if no_output:
         np_target = _("kein AirPlay-Ausgang verbunden")
@@ -918,7 +927,7 @@ def _chip(state: TrayState, sink: SinkInfo | None, t: Target) -> tuple[str, str]
     if sink.state == OutputState.ERROR:
         return "bad", text(LABEL_TEXTS, "error")
     if is_zombie(sink):
-        return "warn", _("nicht verbunden")
+        return "warn", _("nicht erreichbar") if peer_unreachable(sink) else _("nicht verbunden")
     on_sink = [st for st in state.streams if st.sink_id == sink.node_id]
     if any(st.running for st in on_sink):
         return "live", text(LABEL_TEXTS, "streaming")

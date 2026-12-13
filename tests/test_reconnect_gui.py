@@ -1199,6 +1199,41 @@ def test_refresh_reads_traffic_file(tmp_path: Path) -> None:
     assert T.active_rate(st) == "1,0 Mbit/s"
 
 
+def test_refresh_traffic_with_mono_uses_boottime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Live 13.12.: Der Zähldienst schreibt ``mono`` (CLOCK_BOOTTIME). Das Tray darf das Alter dann nicht gegen die
+    Uhrzeit (Epoche) rechnen – sonst ist jeder Stand „stale“ und das Popup zeigt nie eine Rate."""
+    ctx = tray_ctx(tmp_path)
+    r: Any = ctx.runner
+    r.add(
+        show_argv(),
+        "LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\nMainPID=951234\n",
+    )
+    mon = TrayMonitor(ctx, airplayctl=CTL)
+    ip = "192.168.188.197"
+    monkeypatch.setattr(traffic, "boottime", lambda: 20001.5)
+
+    def sample(at: float, mono: float, tx: int, rx: int) -> traffic.ReadResult:
+        return traffic.ReadResult(
+            traffic.Sample(
+                at,
+                {ip: traffic.Counter(tx * 1000, tx)},
+                {ip: traffic.Counter(rx * 100, rx)},
+                uids=(os.getuid(),),
+                mono=mono,
+            ),
+            None,
+        )
+
+    wall = ctx.clock().timestamp()
+    results = iter([sample(wall - 2, 19999.0, 0, 0), sample(wall - 1, 20000.0, 125, 1)])
+    mon.traffic_reader = lambda: next(results)
+    run_sync(mon.refresh(full=True), ctx.loop, timeout=60)
+    st = run_sync(mon.refresh(full=True), ctx.loop, timeout=60)
+    tr = st.sink_by_name(ONKYO).traffic  # type: ignore[union-attr]
+    assert tr is not None and tr.available, tr
+    assert tr.tx_kbps == 1000.0 and T.active_rate(st) == "1,0 Mbit/s"
+
+
 def test_gtk_popup_rate_and_heartbeat(tmp_path: Path) -> None:
     _gtk()
     from pwairplay.gui.popup import PopupPanel

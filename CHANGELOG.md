@@ -5,6 +5,11 @@ Alle nennenswerten Änderungen an pipewire-airplay-gui. Format nach
 
 ## [Unveröffentlicht]
 
+### Behoben
+- **Tray zeigte keine Übertragungsrate** (0.1.4): Das Tray verglich den Zeitstempel des Zähldienstes (Zeit seit dem
+  Rechnerstart) mit der Uhrzeit und hielt deshalb jeden Stand für veraltet. Jetzt erscheint die Rate in der Karte
+  „Jetzt läuft“ und in der Diagnose-Box LIVE. `airplayctl status` war nicht betroffen.
+
 ## [0.1.4] – 2026-12-13
 
 ### Neu

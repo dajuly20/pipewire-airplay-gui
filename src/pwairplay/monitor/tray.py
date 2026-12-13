@@ -1765,12 +1765,15 @@ class TrayMonitor:
             # S3-14: Rate und Antworten des Empfängers; fehlt die Datei (pipx, kein root-Teil): nur „nicht verfügbar“
             with contextlib.suppress(OSError, ValueError, PwairplayError):
                 self.traffic_tracker.observe(self.traffic_reader())
+                # Zeitbasis des Stands: mit ``mono`` (Zähldienst ab 0.1.4) CLOCK_BOOTTIME über tracker.now(),
+                # nur ohne ``mono`` die Uhrzeit. Sonst gilt jeder echte Stand als „stale“ (Live 13.12.).
+                cur = self.traffic_tracker.cur
                 report = traffic.annotate(
                     report,
                     self.traffic_tracker,
                     rule_ips=rule_ips,
                     main_pid=info.main_pid if info is not None and info.active else None,
-                    now=ctx.clock().timestamp(),
+                    now=None if cur is not None and cur.mono is not None else ctx.clock().timestamp(),
                 )
         graph = snap.graph or PwGraph()
         sinks = sinks_from(graph, report)

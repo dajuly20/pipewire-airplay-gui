@@ -33,6 +33,12 @@ Zwei Aufrufer:
      Brücken-Duplikate (AirCast), startet nichts neu; die Config wird geschrieben, der Neustart als ausstehend
      gemerkt (``refresh_deferred``). Ein späteres ``ensure --refresh`` in Ruhe holt ihn nach – auch wenn dann keine
      neuen Ausgänge mehr gemeldet werden, aber ein Neustart (außer für Brücken) aussteht.
+  6. Live-Bug 13.12. (Netzwechsel): fehlen eigene Ausgänge, für die die Config eine Regel hat (``node.name =
+     "airplay.<id>"``), im Graphen, ruft ``--refresh`` ebenfalls ``apply(auto=True)``; apply prüft dann mit
+     frischer Gerätesuche, ob sie wirklich erwartet sind (``restart_reason = "outputs_missing"``). Damit nicht jede
+     Runde eine Avahi-Suche kostet, während ein Gerät im Standby ist, merkt sich ``ensure`` (MainPID, fehlende
+     Namen) in ``$XDG_RUNTIME_DIR/pipewire-airplay-gui/outputs-missing-checked`` und prüft dieselbe Lage nicht
+     erneut.
 
 Nie: pipewire, pipewire-pulse oder wireplumber anfassen (ADR-0005), WirePlumber-Dateien schreiben, sudo.
 
@@ -48,6 +54,8 @@ Brücken-Duplikate – warten auf den Neustart), ``bridge_outputs`` (node.name d
 ``bridge_hidden`` (eben ausgeblendete Ziel-IDs), ``in_use`` (``[{kind: stream|default|unreadable, node_name, name,
 app, stream_state}]``), ``routing_restored``/``routing_failed`` (``[{kind, node_name, app, serial, action, reason,
 detail, sink_state}]``, nur nach einem Neustart), ``routing_gone`` (``[{stream_id, serial, app, node_name}]``).
+Live-Bug 13.12.: ``restart_reason`` (``config_changed`` | ``not_running`` | ``pending`` | ``outputs_missing`` |
+``null``) und ``missing_before`` (aus dem apply dieser Runde).
 """
 
 from __future__ import annotations
@@ -252,6 +260,8 @@ def to_json(res: EnsureResult) -> dict[str, Any]:
         "routing_restored": [o.to_json() for o in res.applied.routing_restored] if res.applied else [],
         "routing_failed": [o.to_json() for o in res.applied.routing_failed] if res.applied else [],
         "routing_gone": [r.to_json() for r in res.applied.routing_gone] if res.applied else [],
+        "restart_reason": res.applied.restart_reason if res.applied is not None else None,
+        "missing_before": list(res.applied.missing_before) if res.applied is not None else [],
         "warnings": list(res.warnings),
         "hints": list(res.hints),
     }
@@ -572,7 +582,13 @@ def _finish(ctx: SystemContext, res: EnsureResult, *, refresh: bool) -> EnsureRe
             and apply_pending(ctx, info.main_pid)
             and not (pending_reason(ctx) or "").startswith(BRIDGE_PENDING)
         )
-    if (res.unmapped or waiting) and refresh and res.ok:
+    missing_check = False  # Live-Bug 13.12.: eigene Ausgänge fehlen bei unveränderter Config
+    if refresh and res.ok and not res.unmapped and not waiting:
+        info = unit_info(ctx)
+        if info.active and info.main_pid:
+            missing = configured_missing(ctx, graph)
+            missing_check = bool(missing) and _checked(ctx) != (info.main_pid, missing)
+    if (res.unmapped or waiting or missing_check) and refresh and res.ok:
         try:
             applied = apply(ctx, yes=True, auto=True)
         except BusyStreaming:
@@ -588,6 +604,10 @@ def _finish(ctx: SystemContext, res: EnsureResult, *, refresh: bool) -> EnsureRe
             return res
         res.applied = applied
         g2 = read_graph(ctx)
+        if missing_check:
+            after = unit_info(ctx)
+            if after.active and after.main_pid:
+                _remember_checked(ctx, after.main_pid, configured_missing(ctx, g2) if g2 is not None else [])
         if applied.ok:
             res.refreshed = applied.deferred_reason is None
             res.unmapped = unmapped_outputs(g2) if g2 is not None else res.unmapped
@@ -614,6 +634,51 @@ def _finish(ctx: SystemContext, res: EnsureResult, *, refresh: bool) -> EnsureRe
             )
         )
     return res
+
+
+CHECKED_NAME = "outputs-missing-checked"
+
+
+def configured_missing(ctx: SystemContext, graph: PwGraph) -> list[str]:
+    """Eigene Ausgänge mit Regel in der benutzten Config (Übergangs-Config, falls vorhanden, sonst
+    ``discover.conf``), die im Graphen fehlen. Billig (nur Dateien und Graph, keine Gerätesuche)."""
+    from pwairplay.services.apply import files_for
+    from pwairplay.services.linkstate import parse_rule_ips
+
+    files = files_for(ctx)
+    path = (
+        files.transition_conf
+        if files.transition_conf is not None and files.transition_conf.is_file()
+        else files.discover_conf
+    )
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    present = {n.name for n in graph.nodes.values()}
+    return sorted(set(parse_rule_ips(text)) - present)
+
+
+def _checked_path(ctx: SystemContext) -> Path | None:
+    return ctx.paths.runtime_dir / CHECKED_NAME if ctx.paths.runtime_dir else None
+
+
+def _checked(ctx: SystemContext) -> tuple[int, list[str]] | None:
+    path = _checked_path(ctx)
+    if path is None:
+        return None
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        return int(lines[0].removeprefix("pid=")), lines[1].split() if len(lines) > 1 else []
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _remember_checked(ctx: SystemContext, main_pid: int, missing: list[str]) -> None:
+    path = _checked_path(ctx)
+    if path is not None:
+        with contextlib.suppress(OSError):
+            atomic_write_bytes(path, f"pid={main_pid}\n{' '.join(sorted(missing))}\n".encode(), mode=0o600)
 
 
 def _node(graph: PwGraph, name: str) -> Any:

@@ -26,6 +26,13 @@ Ablauf mit ``yes=True``:
    (``rules.hide_ids`` in settings.yaml, ★ aus; einblenden wie jedes andere Ziel).
 11. Fehlende Ausgänge (Gerät im Standby) sind nur Warnungen. Startlautstärke: neue eigene Ausgänge einmalig auf
    30 % (``wpctl set-volume``), gemerkt in ``state.json`` (``volume_initialized``); über 100 % → 100 %.
+12. Fehlende Ausgänge bei unveränderter Config (Live-Bug 13.12.: Netzwechsel WLAN → LAN, raop-discover 1.0.5 baut
+   bei „removed“ auf einer Schnittstelle alle Sinks ab und legt sie nicht neu an, obwohl Avahi die Dienste weiter
+   sieht): läuft der Suchdienst und fehlen erwartete eigene Ausgänge (``plan.expected_nodes()``, ohne
+   ausgeblendete) im Graphen, gilt ``need_restart`` (``restart_reason = "outputs_missing"``, ``missing_before``).
+   Belegt-Prüfung wie gehabt (``auto``: nur in Ruhe, sonst aufgeschoben; Klick: hörbarer Ton). ``auto`` startet
+   für dieselbe fehlende Menge höchstens alle :data:`MISSING_RETRY_S` Sekunden neu (kein Neustart-Kreislauf, wenn
+   das Modul einen Ausgang nie anlegt).
 
 Nie (ADR-0005): pipewire, pipewire-pulse oder wireplumber anfassen, WirePlumber-Dateien schreiben.
 """
@@ -111,6 +118,9 @@ POLL_S = 0.5
 WAIT_S = 15.0
 LOCK_NAME = "apply.lock"
 RESTART_MARKER = "restart-expected"
+#: Punkt 12: letzter Neustart wegen fehlender Ausgänge (Zeit + Namen), gegen einen Neustart-Kreislauf bei ``auto``
+MISSING_MARKER = "outputs-missing-restart"
+MISSING_RETRY_S = 600.0
 #: Grund im Marker ``apply-pending``, wenn nur Brücken-Duplikate auf den Neustart warten (S3-1).
 BRIDGE_PENDING = "auto bridge_only"
 #: Auf gemerkte Ausgänge, die nach ``wait_for_outputs`` noch fehlen, nicht noch einmal lange warten.
@@ -247,6 +257,11 @@ class ApplyResult:
     #: S3-1: Grund für den aufgeschobenen Neustart bei ``auto``: ``airplay_in_use`` | ``bridge_only`` | None
     #: (beim Ausblenden ohne Neustart, S2-16, bleibt er None, ``deferred`` ist dann trotzdem True)
     deferred_reason: str | None = None
+    #: Warum ein Neustart nötig ist (auch wenn er dann aufgeschoben wird): ``config_changed`` | ``not_running`` |
+    #: ``pending`` | ``outputs_missing`` | None (kein Neustart nötig)
+    restart_reason: str | None = None
+    #: Punkt 12: erwartete eigene Ausgänge, die **vor** apply im Graphen fehlten (nur bei unveränderter Config)
+    missing_before: list[str] = field(default_factory=list)
     #: S3-1: Belegungen der eigenen Ausgänge (nur bei ``auto`` geprüft)
     in_use: list[InUse] = field(default_factory=list)
     #: S3-1: neu ausgeblendete Brücken-Duplikate (Ziel-IDs) und Ausgänge aller Brücken-Duplikate (node.name)
@@ -672,6 +687,43 @@ def _restore(path: Path, data: bytes | None) -> None:
         atomic_write_bytes(path, data, mode=0o644)
 
 
+def missing_outputs_now(graph: PwGraph | None, plan: RulePlan, hide_ids: Collection[str] = ()) -> list[str]:
+    """Punkt 12: erwartete eigene Ausgänge (``plan.expected_nodes()`` ohne ausgeblendete Ziel-IDs), die im Graphen
+    fehlen. Graph nicht lesbar → leer (nichts raten)."""
+    if graph is None:
+        return []
+    hidden = {OWN_PREFIX + str(i) for i in hide_ids}
+    expected = set(plan.expected_nodes()) - hidden
+    present = {n.name for n in graph.nodes.values()}
+    return sorted(expected - present)
+
+
+def _missing_path(ctx: SystemContext) -> Path | None:
+    return ctx.paths.runtime_dir / MISSING_MARKER if ctx.paths.runtime_dir else None
+
+
+def _note_missing_restart(ctx: SystemContext, names: Sequence[str]) -> None:
+    path = _missing_path(ctx)
+    if path is not None:
+        text = ctx.clock().isoformat(timespec="seconds") + "\n" + " ".join(sorted(names)) + "\n"
+        with contextlib.suppress(OSError):
+            atomic_write_bytes(path, text.encode(), mode=0o600)
+
+
+def _missing_recently_restarted(ctx: SystemContext, names: Sequence[str]) -> bool:
+    """Wurde für genau diese fehlenden Ausgänge in den letzten :data:`MISSING_RETRY_S` s schon neu gestartet?"""
+    raw = _read(_missing_path(ctx))
+    if not raw:
+        return False
+    lines = raw.decode("utf-8", "replace").splitlines()
+    try:
+        at = datetime.fromisoformat(lines[0].strip())
+    except (IndexError, ValueError):
+        return False
+    same = (lines[1].split() if len(lines) > 1 else []) == sorted(names)
+    return same and timedelta(0) <= ctx.clock() - at < timedelta(seconds=MISSING_RETRY_S)
+
+
 def _marker(ctx: SystemContext) -> Path | None:
     return ctx.paths.runtime_dir / RESTART_MARKER if ctx.paths.runtime_dir else None
 
@@ -721,9 +773,26 @@ def apply(
     info = unit_info(ctx)
     # Ausblenden ohne Neustart: Neustart steht noch aus (S2-16); gilt nur für denselben Suchdienst-Prozess.
     pending = apply_pending(ctx, info.main_pid if info.active else 0)
-    need_restart = (
-        active_changed or dropin_changed or (info.usable and not info.active) or (pending and info.active)
-    )
+    restart_reason: str | None = None
+    if active_changed or dropin_changed:
+        restart_reason = "config_changed"
+    elif info.usable and not info.active:
+        restart_reason = "not_running"
+    elif pending and info.active:
+        restart_reason = "pending"
+    missing_before: list[str] = []
+    missing_warning: str | None = None
+    if restart_reason is None and info.usable and info.active:
+        missing_before = missing_outputs_now(read_graph(ctx), p.plan, p.cfg.rules.hide_ids)
+        if missing_before:
+            if auto and _missing_recently_restarted(ctx, missing_before):
+                missing_warning = _(
+                    "Eigene Ausgänge fehlen weiterhin ({names}); der Suchdienst wurde dafür eben erst neu gestartet, "
+                    "nächster automatischer Versuch frühestens in {min:g} min (sofort: Neu einlesen)."
+                ).format(names=", ".join(missing_before), min=MISSING_RETRY_S / 60)
+            else:
+                restart_reason = "outputs_missing"
+    need_restart = restart_reason is not None
     result = ApplyResult(
         dry_run=not yes,
         transition=p.transition,
@@ -740,7 +809,11 @@ def apply(
         warnings=list(p.warnings),
         bridge_hidden=list(new_bridges),
         bridge_outputs=sorted({o.node_name for t in bridges for o in t.outputs}),
+        restart_reason=restart_reason if info.usable else None,
+        missing_before=missing_before,
     )
+    if missing_warning is not None:
+        result.warnings.append(missing_warning)
     hide_ids = frozenset(str(i) for i in hide_now)
     # S2-17b: Ausgänge der alten Einrichtung zu ausgeblendeten Zielen (bei jedem apply entfernen)
     legacy_hidden = hidden_legacy_outputs(p.report.targets)
@@ -972,6 +1045,8 @@ def apply(
             result.restarted = info.active
             result.started = not info.active
             result.pid = pid
+            if restart_reason == "outputs_missing":
+                _note_missing_restart(ctx, missing_before)
             if marker is not None:
                 remove_entry(marker)
             clear_pending(ctx)

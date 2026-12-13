@@ -562,6 +562,13 @@ def format_apply(res: ApplyResult, *, show_conf: bool = True) -> str:
     )
     if res.transition and res.full_changed:
         lines.append("  " + _("volle Config für nach dem Rechnerstart wird ebenfalls geschrieben"))
+    if res.missing_before:
+        lines.append(
+            "  "
+            + _("eigene Ausgänge fehlen (Config unverändert, z. B. nach Netzwechsel): {names}").format(
+                names=", ".join(res.missing_before)
+            )
+        )
     if res.need_restart:
         verb = "restart" if res.unit.active else "start"
         lines.append(
@@ -893,7 +900,9 @@ def apply_json(
     ``routing_restored``/``routing_failed`` (``[{kind: default|stream, node_name, app, serial, action:
     restored|unchanged, reason: sink_missing|sink_not_expected|no_serial|command_failed|not_confirmed|unreadable,
     detail, sink_state}]``), ``routing_gone`` (``[{stream_id, serial, app, node_name}]``: Stream nach dem Neustart
-    nicht mehr da, kein Fehler)."""
+    nicht mehr da, kein Fehler). Live-Bug 13.12.: ``restart_reason`` (``config_changed`` | ``not_running`` |
+    ``pending`` | ``outputs_missing`` | ``null``), ``missing_before`` (erwartete eigene Ausgänge, die vor apply bei
+    unveränderter Config fehlten)."""
     blocked = applied is None and bool(busy_outputs)  # BusyStreaming: nicht angewendet
     outs = list(busy_outputs) if applied is None else list(applied.busy_outputs)  # mit --force: trotzdem
     return {
@@ -915,6 +924,8 @@ def apply_json(
         "rolled_back": bool(applied and applied.rolled_back),
         "missing_outputs": list(applied.missing_outputs) if applied else [],
         "deferred_reason": applied.deferred_reason if applied else None,
+        "restart_reason": applied.restart_reason if applied else None,
+        "missing_before": list(applied.missing_before) if applied else [],
         "in_use": [u.to_json() for u in applied.in_use] if applied else [],
         "bridge_hidden": list(applied.bridge_hidden) if applied else [],
         "bridge_outputs": list(applied.bridge_outputs) if applied else [],

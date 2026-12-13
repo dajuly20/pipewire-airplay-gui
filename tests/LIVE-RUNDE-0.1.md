@@ -249,6 +249,6 @@ Vorher Prozessnummern notieren. Onkyo direkt (nicht über Music Assistant) als A
 | 7 Autostart | A-1 | [ ] | |
 | 8 Abschluss (PIDs, Chrome, Claude) | harte Regel | [ ] | |
 | 9 Neue Geräte ohne Tonabbruch | S3-1 | [x] | 13.12.: Direktweg Onkyo hörbar; vorher Zombie-Ausgang nach Stromtrennung (→ S3-11), Lautstärke sehr leise (→ S3-12) |
-| 10 Gerät war aus – Neu verbinden | S3-11 | [ ] | 13.12. (Testbuild db719d4): Ton kam nach Strom aus/an von selbst zurück, Ausgang zweimal neu angelegt (14:28, 14:32), PIDs unverändert. Offen: Tray-Anzeige nicht festgehalten, Gegenprobe Knopf (Schritt 3) nicht gemacht |
+| 10 Gerät war aus – Neu verbinden | S3-11 | [ ] | 13.12. (Testbuild db719d4): Ton kam nach Strom aus/an von selbst zurück, Ausgang zweimal vom Suchdienst neu angelegt (14:28, 14:32; mDNS hatte das Gerät verloren, nicht die Automatik von S3-11), PIDs unverändert. Offen: Tray-Anzeige nicht festgehalten, Gegenprobe Knopf (Schritt 3) nicht gemacht |
 
 Datum: ________  Beginn: ______  Ende: ______  Durchgeführt von: Julian + Koordinator

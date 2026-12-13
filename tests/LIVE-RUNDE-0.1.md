@@ -235,6 +235,6 @@ Vorher Prozessnummern wie in Block 0 notieren. Lautstärke am Onkyo leise (20 %)
 | 6 Küche-Hörtest | S2-4 | [ ] | |
 | 7 Autostart | A-1 | [ ] | |
 | 8 Abschluss (PIDs, Chrome, Claude) | harte Regel | [ ] | |
-| 9 Neue Geräte ohne Tonabbruch | S3-1 | [ ] | |
+| 9 Neue Geräte ohne Tonabbruch | S3-1 | [x] | 13.12.: Direktweg Onkyo hörbar; vorher Zombie-Ausgang nach Stromtrennung (→ S3-11), Lautstärke sehr leise (→ S3-12) |
 
 Datum: ________  Beginn: ______  Ende: ______  Durchgeführt von: Julian + Koordinator

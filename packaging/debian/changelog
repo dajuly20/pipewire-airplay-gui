@@ -1,3 +1,19 @@
+pipewire-airplay-gui (0.1.4) unstable; urgency=medium
+
+  * Hängende AirPlay-Ausgänge erkennen (Gerät ohne Strom oder im Standby):
+    Tray zeigt „Gerät nicht verbunden“ bzw. „nicht erreichbar“, verbindet
+    gedrosselt von selbst neu; neuer Befehl airplayctl reconnect.
+  * „Neu verbinden“ für jeden eigenen AirPlay-Ausgang; Diagnose mit Box LIVE.
+  * Neuer Systemdienst pipewire-airplay-gui-counters (nftables, zählt nur,
+    DynamicUser mit CAP_NET_ADMIN): Übertragungsrate und Empfänger-Herzschlag
+    je Lautsprecher; wird bei der Installation eingeschaltet, nftables
+    empfohlen. prerm/postrm entfernen die Tabelle inet pwairplay.
+  * Neu einlesen startet den Suchdienst neu, wenn nach einem Netzwechsel
+    erwartete Ausgänge fehlen.
+  * Ausgang wählen gibt gemerkte Stream-Ziele wieder frei (pw-metadata --).
+
+ -- Julian Wiche <7774238+dajuly20@users.noreply.github.com>  Sun, 13 Dec 2026 18:00:00 +0100
+
 pipewire-airplay-gui (0.1.3) unstable; urgency=medium
 
   * Suchdienst startet nicht mehr von selbst neu, solange etwas über AirPlay

@@ -495,12 +495,12 @@ Klick das Menü. Ohne Tray-Bereich öffnet sich ein Fenster.
 - **Lautstärke:** Regler im Popup oder Mausrad über dem Symbol, nur für AirPlay-Ziele, höchstens 100 %.
 - **Neu einlesen** (`airplayctl apply --yes --json`, nur der eigene Suchdienst; fehlen erwartete Ausgänge, etwa nach
   einem Wechsel zwischen WLAN und LAN, startet es den Suchdienst neu), **Fenster öffnen …**, **Beenden**.
-- **Gerät nicht verbunden (S3-11, kommt in 0.1.4):** War ein Lautsprecher ohne Strom oder im Standby, kann sein Ausgang
+- **Gerät nicht verbunden (S3-11, ab 0.1.4):** War ein Lautsprecher ohne Strom oder im Standby, kann sein Ausgang
   weiter „laufen“, ohne dass etwas ankommt. Das Tray zeigt dann „Gerät nicht verbunden“ bzw. „Gerät nicht erreichbar
   (ausgeschaltet?)“ statt „streamt“, verbindet nach 30 s einmal von selbst neu (gedrosselt); nach drei Fehlversuchen: „antwortet nicht“.
   „Neu verbinden“ steht bei jedem eigenen AirPlay-Ausgang immer zur Verfügung, auch wenn das Tray nichts erkennt
   (z. B. wenn Music Assistant auf dem Gerät inzwischen etwas anderes spielt).
-- **Übertragung und Herzschlag (S3-15, kommt in 0.1.4, nur `.deb`):** Je Lautsprecher zeigen Tray, Fenster und
+- **Übertragung und Herzschlag (S3-15, ab 0.1.4, nur `.deb`):** Je Lautsprecher zeigen Tray, Fenster und
   `airplayctl status`, wie viel gesendet wird und ob das Gerät noch antwortet („Empfänger antwortet seit 14 s nicht
   mehr“). Die Zahlen liefert der Systemdienst `pipewire-airplay-gui-counters` (nftables, zählt nur). Music-Assistant-
   Ziele teilen sich die Adresse des MA-Rechners, dort gelten die Zahlen gemeinsam. Ohne den Dienst (pipx, kein

@@ -5,6 +5,8 @@ Alle nennenswerten Änderungen an pipewire-airplay-gui. Format nach
 
 ## [Unveröffentlicht]
 
+## [0.1.4] – 2026-12-13
+
 ### Neu
 - **Hängende AirPlay-Ausgänge werden erkannt und neu verbunden** (S3-11, Live-Befund 13.12.): War ein Gerät ohne
   Strom oder im Standby, blieb sein Ausgang „läuft“, ohne Verbindung zum Gerät. Jetzt zeigt das Tray „Gerät nicht
@@ -151,6 +153,9 @@ PipeWire 1.0.5), auf anderen Systemen noch wenig erprobt.
 - Programme, die Pegel aller Ausgänge mitlesen (z. B. pavucontrol), wecken alle AirPlay-Lautsprecher.
 - Tray und Fenster sind ein erster Stand; „Kein Ton? Reparieren“, Programme- und Regeln-Seite fehlen noch.
 
-[Unveröffentlicht]: https://github.com/dajuly20/pipewire-airplay-gui/compare/v0.1.1...HEAD
+[Unveröffentlicht]: https://github.com/dajuly20/pipewire-airplay-gui/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/dajuly20/pipewire-airplay-gui/compare/v0.1.3...v0.1.4
+[0.1.3]: https://github.com/dajuly20/pipewire-airplay-gui/compare/v0.1.2...v0.1.3
+[0.1.2]: https://github.com/dajuly20/pipewire-airplay-gui/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/dajuly20/pipewire-airplay-gui/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/dajuly20/pipewire-airplay-gui/releases/tag/v0.1.0

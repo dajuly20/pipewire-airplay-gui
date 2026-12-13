@@ -59,6 +59,7 @@ Ziel (Julian): „eine Version 0.1 veröffentlichen, dass man die installieren k
 | R-8 | Fehler aus R-1 beheben | gui-entwickler/backend-entwickler (GUI-Sitzung) | offen |
 | R-10 | **0.1.1 – Julian 06.12.:** nach `apt install` startet alles von selbst (Paket-Unit global, Einrichtung beim ersten Start, kein `airplayctl install` nötig) + Befunde Paketbau (__version__, Paketnamen je Distro in check, .desktop Categories/TryExec, Auffangregel-Namen, Fixtures anonymisieren) | backend + gui (GUI-Sitzung) | fertig: v0.1.1 am 06.12. veröffentlicht (80a5a6b) |
 | R-11 | **0.1.2 – Julians Eilauftrag:** Reparatur-Knopf (`repair`), Notfall-Neustart (`restart-pipewire`, nur über control/emergency.py nach Rückfrage, P-4), Pegelmessung wartet auf echte Daten (auch busy), Wieder-Einschalten nach Neuinstallation (Uninstall-Masken-Bug, Julian 06.12. live gefunden) | backend + gui (GUI-Sitzung) + Koordinator (Doku) | fertig: v0.1.2 am 06.12. veröffentlicht (Vorabversion, Tag auf 620b7b4), deb + Wheel + sdist |
+| R-12 | **0.1.4:** S3-11 (hängende Ausgänge erkennen, `reconnect`), „Neu verbinden“ immer, Diagnose LIVE, S3-15 (Zähldienst, Systempaket mit enable --now, nftables Recommends), S3-16 (Netzwechsel), pw-metadata-Fix. Version in pyproject, debian/changelog, metainfo, CHANGELOG | release-manager | vorbereitet 13.12.; Tag erst nach Julians OK |
 | R-9 | Push, Tag `v0.1.0`, GitHub-Release mit .deb – **nur nach Julians OK** | Koordinator | fertig: v0.1.0 am 06.12. veröffentlicht (Vorabversion), deb + Wheel + sdist |
 
 ## Sprint 2 – „Es läuft“ (gestartet 05.12.2026 abends)

@@ -79,6 +79,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.1.4" date="2026-12-13" type="development">
+      <url type="details">https://github.com/dajuly20/pipewire-airplay-gui/releases/tag/v0.1.4</url>
+      <description>
+        <p>Speakers that lost power or went to standby are detected and reconnected; a reconnect button for every AirPlay output; an optional system service counts AirPlay traffic per speaker (nftables, count only) so the tray shows the transfer rate and whether the speaker still answers; outputs come back after switching between Wi-Fi and LAN.</p>
+      </description>
+    </release>
     <release version="0.1.3" date="2026-12-13" type="development">
       <url type="details">https://github.com/dajuly20/pipewire-airplay-gui/releases/tag/v0.1.3</url>
       <description>

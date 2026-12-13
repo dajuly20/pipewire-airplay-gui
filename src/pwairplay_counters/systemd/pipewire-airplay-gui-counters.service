@@ -1,0 +1,69 @@
+# Vorlage für Systempakete (ADR-0007, S3-2/S3-14): Zähldienst für den AirPlay-Verkehr.
+# Läuft NICHT als root: DynamicUser mit nur CAP_NET_ADMIN (belegt im Wegwerf-Namensraum, uid≠0 + nur diese Capability).
+# MUSS: Code nur aus root-eigenen Systempfaden (Systempaket), nie aus pipx/venv, nie mit PYTHONPATH.
+# Ziel: /usr/lib/systemd/system/pipewire-airplay-gui-counters.service (System-Unit, nicht --user),
+# im Paket eingeschaltet und gestartet (enable --now). prerm (remove/deconfigure, nicht upgrade):
+# /usr/bin/python3 -I -m pwairplay_counters --remove ; postrm-Rückfall siehe ADR-0007.
+#
+# Zählt mit nftables (Tabelle inet pwairplay, nur policy accept, nur Zähler) die Pakete aus bzw. an die cgroup
+# von pipewire-airplay-gui-discover.service je Benutzer und schreibt alle 2 s
+# /run/pipewire-airplay-gui/traffic.json (0644). Kein Netz-Socket, keine Konfiguration von außen.
+# Beim Stoppen bleibt die Tabelle stehen (Zähler überleben einen Neustart); /run/pipewire-airplay-gui verschwindet
+# mit dem Dienst (RuntimeDirectory), Leser zeigen dann „nicht verfügbar“.
+[Unit]
+Description=PipeWire AirPlay GUI (RAOP): Verkehrszähler für AirPlay-Ziele (nftables, nur zählen)
+Documentation=https://github.com/dajuly20/pipewire-airplay-gui
+After=nftables.service
+# nft fehlt → nicht starten statt Fehlerschleife
+ConditionPathExists=/usr/sbin/nft
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I -m pwairplay_counters
+Restart=on-failure
+RestartSec=10
+
+# /run/pipewire-airplay-gui: gehört dem DynamicUser, 0755 (traffic.json 0644 für alle lesbar, ohne Geheimnisse)
+RuntimeDirectory=pipewire-airplay-gui
+RuntimeDirectoryMode=0755
+UMask=0022
+
+# Rechte: eigener, flüchtiger Benutzer mit nur CAP_NET_ADMIN (nftables über Netlink). /sys/fs/cgroup ist für
+# alle lesbar, /run/pipewire-airplay-gui gehört dem DynamicUser.
+DynamicUser=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+NoNewPrivileges=yes
+# Dateisystem: alles nur lesbar außer dem eigenen Laufzeitordner
+ProtectSystem=strict
+ReadWritePaths=/run/pipewire-airplay-gui
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+# /sys/fs/cgroup bleibt lesbar (nur schreibgeschützt), das reicht für Pfadprüfung und nft
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+# Netz: nur Netlink (nftables) und Unix (Journal); keine IP-Sockets. NICHT PrivateNetwork/PrivateUsers setzen,
+# sonst landen die Regeln in einem eigenen Netz-Namensraum bzw. CAP_NET_ADMIN gilt nicht im Host-Namensraum.
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+IPAddressDeny=any
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+DevicePolicy=closed
+KeyringMode=private
+RemoveIPC=yes
+
+[Install]
+WantedBy=multi-user.target

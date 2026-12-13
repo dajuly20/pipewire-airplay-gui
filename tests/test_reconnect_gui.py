@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,13 +14,13 @@ from typing import Any
 
 import pytest
 
-from pwairplay.model import OutputState
+from pwairplay.model import OutputState, OutputTraffic
 from pwairplay.monitor import repair
 from pwairplay.monitor import tray as T
 from pwairplay.monitor import window as W
 from pwairplay.monitor.tray import IconState, TrayMonitor, TrayState
 from pwairplay.monitor.window import build_popup, build_window
-from pwairplay.services import hide_now, linkstate
+from pwairplay.services import hide_now, linkstate, traffic
 from pwairplay.services.discover import show_argv
 from pwairplay.system.command import CommandResult
 from pwairplay.system.fake import fake_paths
@@ -1090,3 +1091,163 @@ def test_gtk_reconnect_always_and_live_box(tmp_path: Path) -> None:
     win.update(build_window(replace(live, changed_at={ONKYO: "13:03:07"})))  # nächster Takt
     assert "13:03:07" in [c.get_text() for c in win.live_grid.get_children()]
     win.destroy()
+
+
+# ---------------------------------------------------------------- S3-14: Verkehr (Zähldienst, Variante 2)
+
+
+def _tr(**kw: Any) -> OutputTraffic:
+    base: dict[str, Any] = {
+        "available": True,
+        "ip": "192.168.188.197",
+        "tx_kbps": 1410.0,
+        "tx_pps": 125.0,
+        "rx_pps": 0.4,
+        "rx_last_s": 1.0,
+    }
+    base.update(kw)
+    return OutputTraffic(**base)
+
+
+def _with_traffic(st: TrayState, tr: OutputTraffic | None) -> TrayState:
+    return replace(st, sinks=tuple(replace(s, traffic=tr) if s.name == ONKYO else s for s in st.sinks))
+
+
+def test_traffic_texts() -> None:
+    assert T.traffic_text(_tr()) == (
+        "Übertragung",
+        "1,41 Mbit/s raus · Antworten 0,4/s · letzte Antwort vor 1 s",
+    )
+    assert T.traffic_text(_tr(shared=True))[1].endswith(
+        "(gemeinsam für alle Ziele dieses Music-Assistant-Rechners)"
+    )
+    assert T.traffic_text(_tr(rx_last_s=None))[1].endswith("noch keine Antwort gesehen")
+    assert T.traffic_text(_tr(tx_kbps=None, rx_pps=None)) == ("Übertragung", "Messung läuft …")
+    na = OutputTraffic(available=False, reason="no_data")
+    assert T.traffic_text(na) == ("Übertragungsrate", "nicht verfügbar (Zähldienst nicht installiert)")
+    for reason, part in (("stale", "keine neuen Werte"), ("ipv6", "IPv4"), ("not_own", "kein eigener")):
+        assert part in T.traffic_text(OutputTraffic(available=False, reason=reason))[1]
+    assert T.short_rate(1410.0) == "1,4 Mbit/s" and T.short_rate(96.0) == "96 kbit/s"
+
+
+def test_traffic_in_live_box_card_and_heartbeat(tmp_path: Path) -> None:
+    st = _zombie(refreshed(tray_ctx(tmp_path)).state, "connected")
+    onkyo = st.sink_by_name(ONKYO)
+    assert onkyo is not None
+    tid = str(onkyo.target_id)
+    assert "Übertragung" not in dict(W.live_lines(st, tid))  # nicht gemessen: keine Zeile
+    live = _with_traffic(st, _tr())
+    assert dict(W.live_lines(live, tid))["Übertragung"].startswith("1,41 Mbit/s raus")
+    pm = build_popup(live)
+    assert pm.np_rate == "1,4 Mbit/s" and pm.np_silent is None and pm.np_label == "streamt"
+    na = _with_traffic(st, OutputTraffic(available=False, reason="no_data"))
+    assert dict(W.live_lines(na, tid))["Übertragungsrate"] == "nicht verfügbar (Zähldienst nicht installiert)"
+    assert build_popup(na).np_rate is None
+    assert not any("Zähldienst" in p for p in T.build_menu(na).problems)  # keine Fehlermeldung
+    silent = _with_traffic(st, _tr(rx_last_s=14.0, receiver_silent=True))
+    note = f"{onkyo.display} antwortet seit 14 s nicht – spielt es etwas anderes? Neu verbinden"
+    assert T.build_menu(silent).silent_note == note and build_popup(silent).np_silent == note
+    assert build_popup(silent).np_reconnect is not None  # Knopf vorhanden
+    assert any(h.text == note and h.level == "warn" for h in build_window(silent).hints)
+    no_rx = _with_traffic(st, _tr(rx_last_s=None, receiver_silent=True))
+    assert T.silent_note(no_rx) == f"{onkyo.display} antwortet nicht – spielt es etwas anderes? Neu verbinden"
+
+
+def test_heartbeat_triggers_no_automatic_reconnect(tmp_path: Path) -> None:
+    mon = refreshed(tray_ctx(tmp_path))
+    mon.state = _with_traffic(_zombie(mon.state, "connected"), _tr(rx_last_s=60.0, receiver_silent=True))
+    loop: Any = mon.ctx.loop
+    for _n in range(5):
+        assert mon.auto_reconnect() is None
+        loop.time += T.RECONNECT_THROTTLE_S
+    assert not any(c[1:2] == ("reconnect",) for c in mon.ctx.runner.calls)  # type: ignore[attr-defined]
+
+
+def test_refresh_reads_traffic_file(tmp_path: Path) -> None:
+    """Tray liest die Datei bei jedem Takt; fehlt sie, steht nur „nicht verfügbar“ da."""
+    ctx = tray_ctx(tmp_path)
+    r: Any = ctx.runner
+    r.add(  # MainPID = Client des Onkyo-Ausgangs in der Fixture → eigener Ausgang
+        show_argv(),
+        "LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\nMainPID=951234\n",
+    )
+    mon = TrayMonitor(ctx, airplayctl=CTL)
+    assert mon.traffic_reader is None  # Fakes lesen nie /run
+    now = ctx.clock().timestamp()
+    ip = "192.168.188.197"
+
+    def sample(at: float, tx: int, rx: int) -> traffic.ReadResult:
+        return traffic.ReadResult(
+            traffic.Sample(
+                at,
+                {ip: traffic.Counter(tx * 1000, tx)},
+                {ip: traffic.Counter(rx * 100, rx)},
+                uids=(os.getuid(),),  # ADR-0007 S4: sonst not_counted
+            ),
+            None,
+        )
+
+    results = iter([traffic.ReadResult(None, "no_data"), sample(now - 2, 0, 0), sample(now - 1, 125, 1)])
+    mon.traffic_reader = lambda: next(results)
+    st = run_sync(mon.refresh(full=True), ctx.loop, timeout=60)
+    tr = st.sink_by_name(ONKYO).traffic  # type: ignore[union-attr]
+    assert tr is not None and not tr.available and tr.reason == "no_data"
+    run_sync(mon.refresh(full=True), ctx.loop, timeout=60)
+    st = run_sync(mon.refresh(full=True), ctx.loop, timeout=60)
+    tr = st.sink_by_name(ONKYO).traffic  # type: ignore[union-attr]
+    assert tr is not None and tr.available and tr.tx_kbps == 1000.0 and tr.rx_pps == 1.0
+    assert T.active_rate(st) == "1,0 Mbit/s"
+
+
+def test_gtk_popup_rate_and_heartbeat(tmp_path: Path) -> None:
+    _gtk()
+    from pwairplay.gui.popup import PopupPanel
+
+    st = _zombie(refreshed(tray_ctx(tmp_path)).state, "connected")
+    acts = _Actions()
+    panel = PopupPanel(acts)  # type: ignore[arg-type]
+    panel.update(build_popup(_with_traffic(st, _tr())))
+    assert panel.np_rate.get_visible() and panel.np_rate.get_text() == "1,4 Mbit/s"
+    assert not panel.np_silent.get_visible()
+    panel.update(build_popup(_with_traffic(st, _tr(rx_last_s=14.0, receiver_silent=True))))
+    assert panel.np_silent.get_visible() and "antwortet seit 14 s nicht" in panel.np_silent.get_text()
+    assert panel.np_reconnect.get_visible()
+    panel.update(build_popup(_with_traffic(st, OutputTraffic(available=False, reason="no_data"))))
+    assert not panel.np_rate.get_visible() and not panel.np_silent.get_visible()
+    assert acts.calls == []
+
+
+def test_counter_reasons_never_show_a_rate(tmp_path: Path) -> None:
+    st = _zombie(refreshed(tray_ctx(tmp_path)).state, "connected")
+    onkyo = st.sink_by_name(ONKYO)
+    assert onkyo is not None
+    tid = str(onkyo.target_id)
+    for reason, text_ in (
+        ("not_counted", "nicht verfügbar (Zähldienst zählt diesen Benutzer nicht)"),
+        ("counter_error", "nicht verfügbar (Zähldienst meldet einen Fehler)"),
+    ):
+        for available in (False, True):  # auch mit available=True nie „0 kbit/s“
+            tr = _tr(available=available, reason=reason, tx_kbps=0.0, rx_pps=0.0, receiver_silent=True)
+            live = _with_traffic(st, tr)
+            assert dict(W.live_lines(live, tid))["Übertragungsrate"] == text_
+            assert build_popup(live).np_rate is None and T.silent_note(live) is None
+            assert "kbit/s" not in str(W.live_lines(live, tid))
+
+
+def test_shared_silence_only_subtle_in_live_box(tmp_path: Path) -> None:
+    """K4: mehrere Ziele auf einer IP (Music Assistant): still nur dezent in der LIVE-Box."""
+    st = _zombie(refreshed(tray_ctx(tmp_path)).state, "connected")
+    onkyo = st.sink_by_name(ONKYO)
+    assert onkyo is not None
+    live = _with_traffic(st, _tr(shared=True, rx_last_s=30.0, receiver_silent=True))
+    assert T.build_menu(live).silent_note is None
+    pm = build_popup(live)
+    assert pm.np_silent is None and pm.np_rate == "1,4 Mbit/s"
+    assert not any("antwortet" in h.text for h in build_window(live).hints)
+    line = dict(W.live_lines(live, str(onkyo.target_id)))["Übertragung"]
+    assert line.endswith("· Empfänger still (gemeinsame Adresse, nicht eindeutig)")
+    alone = _with_traffic(st, _tr(rx_last_s=30.0, receiver_silent=True))
+    assert dict(W.live_lines(alone, str(onkyo.target_id)))["Übertragung"].endswith(
+        "· Empfänger antwortet nicht"
+    )
+    assert T.build_menu(alone).silent_note is not None

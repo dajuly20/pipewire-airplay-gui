@@ -142,6 +142,43 @@ class AddressInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class OutputTraffic:
+    """S3-2/S3-14: gemessener Verkehr zum Ziel eines eigenen Ausgangs (``services.traffic``, ADR-0007).
+
+    Quelle: ``/run/pipewire-airplay-gui/traffic.json`` vom root-Zähldienst; Raten aus der Differenz zweier
+    Stände. ``available`` = False: ``reason`` sagt warum (``no_data`` Datei fehlt, ``invalid``, ``stale`` älter
+    als 10 s, ``counter_error`` Zähldienst meldet ok=false, ``not_counted`` eigene uid wird nicht gezählt,
+    ``not_own`` fremder Ausgang, ``no_ip`` Ziel-IP unbekannt, ``ipv6`` nur IPv4 wird gezählt).
+    Raten/``rx_last_s`` sind None, solange nur ein Stand vorliegt bzw. noch kein Anstieg gesehen wurde."""
+
+    available: bool
+    reason: str | None = None
+    ip: str | None = None
+    #: mehrere eigene Ausgänge zeigen auf dieselbe IP (z. B. mehrere Music-Assistant-Ziele): Zahlen gemeinsam
+    shared: bool = False
+    tx_kbps: float | None = None
+    tx_pps: float | None = None
+    rx_pps: float | None = None
+    rx_last_s: float | None = None
+    receiver_silent: bool = False
+    updated_at: float | None = None
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "available": self.available,
+            "reason": self.reason,
+            "ip": self.ip,
+            "shared": self.shared,
+            "tx_kbps": self.tx_kbps,
+            "tx_pps": self.tx_pps,
+            "rx_pps": self.rx_pps,
+            "rx_last_s": self.rx_last_s,
+            "receiver_silent": self.receiver_silent,
+            "updated_at": self.updated_at,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class Output:
     node_id: int
     node_name: str
@@ -162,6 +199,9 @@ class Output:
     #: bei ``link = not_connected``: ``no_session`` (keine Verbindung) | ``peer_unreachable`` (Verbindung steht,
     #: Gerät antwortet nicht mehr, z. B. ohne Strom); sonst None
     link_reason: str | None = None
+    #: S3-2/S3-14: Übertragungsrate und Antworten des Empfängers (``services.traffic.annotate``); None = nicht
+    #: ermittelt. Neues Feld ohne Erhöhung von schema_version.
+    traffic: OutputTraffic | None = None
 
 
 @dataclass(frozen=True, slots=True)

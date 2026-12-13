@@ -314,11 +314,14 @@ def cmd_status(
     make_ctx: Callable[[], SystemContext] = _live_context,
     *,
     proc_root: Path = Path("/proc"),
+    traffic_file: Path | None = None,
 ) -> int:
     from pwairplay.config import status_config
-    from pwairplay.services import linkstate
+    from pwairplay.services import linkstate, traffic
     from pwairplay.state import build_status, to_json
     from pwairplay.system.ops import run_sync
+
+    tfile = traffic.TRAFFIC_FILE if traffic_file is None else traffic_file
 
     try:
         ctx = make_ctx()
@@ -337,6 +340,10 @@ def cmd_status(
 
     cfg, cfg_issues = status_config(ctx.paths)
     state = program_state.load(ctx.paths)
+    # S3-2/S3-14 (ADR-0007): Zählerstand vor und nach dem Bericht – dauert der länger als 2 s, gibt es schon beim
+    # ersten Aufruf eine Rate; sonst aus dem Verlauf der vorigen Abfrage.
+    tracker = traffic.load_tracker(ctx.paths)
+    tracker.observe(traffic.read_sample(tfile))
     report = run_sync(
         build_status(ctx, cfg, known=state.targets, config_issues=cfg_issues, timeout=args.timeout),
         ctx.loop,
@@ -352,7 +359,11 @@ def cmd_status(
 
     pid = report.discover.pid
     pending = bool(pid) and apply_pending(ctx, pid)
-    report = linkstate.annotate(report, linkstate.read_context(pid, proc_root, pending=pending))
+    lctx = linkstate.read_context(pid, proc_root, pending=pending)
+    report = linkstate.annotate(report, lctx)
+    tracker.observe(traffic.read_sample(tfile))
+    report = traffic.annotate(report, tracker, rule_ips=lctx.rule_ips, main_pid=pid)
+    traffic.save_tracker(ctx.paths, tracker)
     if args.json:
         dump_json(to_json(report), out)
     else:
@@ -1213,6 +1224,12 @@ def _target_lines(t: Target) -> list[str]:
             else:
                 hint = _("Gerät nicht verbunden – airplayctl reconnect {id}")
             lines.append("    " + hint.format(id=t.id))
+        if o.traffic is not None:
+            from pwairplay.services.traffic import format_line
+
+            tline = format_line(o.traffic)
+            if tline:
+                lines.append("    " + tline)
     for p in t.programs:
         media = f" – {p.media_name}" if p.media_name else ""
         lines.append(

@@ -194,7 +194,7 @@ def test_json_schema_fields() -> None:
         assert set(t["address"]) == ADDRESS
         assert all(isinstance(v, str) for v in t["address"]["rejected"].values())
         for o in t["outputs"]:
-            assert set(o) >= OUTPUT and set(o) - OUTPUT == {"volume_raw", "link", "link_reason"}
+            assert set(o) >= OUTPUT and set(o) - OUTPUT == {"volume_raw", "link", "link_reason", "traffic"}
             assert o["link"] in ("connected", "not_connected", "unknown")
         for p in t["programs"]:
             assert set(p) == PROGRAM

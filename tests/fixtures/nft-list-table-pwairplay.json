@@ -1,0 +1,351 @@
+{
+ "nftables": [
+  {
+   "metainfo": {
+    "version": "1.0.9",
+    "release_name": "Old Doc Yak #3",
+    "json_schema_version": 1
+   }
+  },
+  {
+   "table": {
+    "family": "inet",
+    "name": "pwairplay",
+    "handle": 1
+   }
+  },
+  {
+   "set": {
+    "family": "inet",
+    "name": "tx",
+    "table": "pwairplay",
+    "type": [
+     "ipv4_addr",
+     "inet_proto"
+    ],
+    "handle": 1,
+    "size": 1024,
+    "flags": [
+     "timeout",
+     "dynamic"
+    ],
+    "timeout": 600,
+    "elem": [
+     {
+      "elem": {
+       "val": {
+        "concat": [
+         "192.0.2.197",
+         "tcp"
+        ]
+       },
+       "expires": 599,
+       "counter": {
+        "packets": 6,
+        "bytes": 322
+       }
+      }
+     },
+     {
+      "elem": {
+       "val": {
+        "concat": [
+         "192.0.2.50",
+         "tcp"
+        ]
+       },
+       "expires": 599,
+       "counter": {
+        "packets": 10,
+        "bytes": 1546
+       }
+      }
+     },
+     {
+      "elem": {
+       "val": {
+        "concat": [
+         "192.0.2.197",
+         "udp"
+        ]
+       },
+       "expires": 599,
+       "counter": {
+        "packets": 9,
+        "bytes": 902
+       }
+      }
+     },
+     {
+      "elem": {
+       "val": {
+        "concat": [
+         "192.0.2.77",
+         "udp"
+        ]
+       },
+       "expires": 599,
+       "counter": {
+        "packets": 10,
+        "bytes": 1030
+       }
+      }
+     }
+    ],
+    "stmt": [
+     {
+      "counter": null
+     }
+    ]
+   }
+  },
+  {
+   "set": {
+    "family": "inet",
+    "name": "rx",
+    "table": "pwairplay",
+    "type": [
+     "ipv4_addr",
+     "inet_proto"
+    ],
+    "handle": 2,
+    "size": 1024,
+    "flags": [
+     "timeout",
+     "dynamic"
+    ],
+    "timeout": 600,
+    "elem": [
+     {
+      "elem": {
+       "val": {
+        "concat": [
+         "192.0.2.197",
+         "tcp"
+        ]
+       },
+       "expires": 599,
+       "counter": {
+        "packets": 3,
+        "bytes": 156
+       }
+      }
+     },
+     {
+      "elem": {
+       "val": {
+        "concat": [
+         "192.0.2.50",
+         "tcp"
+        ]
+       },
+       "expires": 599,
+       "counter": {
+        "packets": 4,
+        "bytes": 226
+       }
+      }
+     },
+     {
+      "elem": {
+       "val": {
+        "concat": [
+         "192.0.2.197",
+         "udp"
+        ]
+       },
+       "expires": 599,
+       "counter": {
+        "packets": 4,
+        "bytes": 512
+       }
+      }
+     },
+     {
+      "elem": {
+       "val": {
+        "concat": [
+         "192.0.2.77",
+         "udp"
+        ]
+       },
+       "expires": 599,
+       "counter": {
+        "packets": 5,
+        "bytes": 390
+       }
+      }
+     }
+    ],
+    "stmt": [
+     {
+      "counter": null
+     }
+    ]
+   }
+  },
+  {
+   "chain": {
+    "family": "inet",
+    "table": "pwairplay",
+    "name": "out",
+    "handle": 3,
+    "type": "filter",
+    "hook": "output",
+    "prio": 0,
+    "policy": "accept"
+   }
+  },
+  {
+   "chain": {
+    "family": "inet",
+    "table": "pwairplay",
+    "name": "in",
+    "handle": 4,
+    "type": "filter",
+    "hook": "input",
+    "prio": 0,
+    "policy": "accept"
+   }
+  },
+  {
+   "rule": {
+    "family": "inet",
+    "table": "pwairplay",
+    "chain": "out",
+    "handle": 6,
+    "comment": "pwairplay-counters uid=1000 slice=session.slice cgid=4242",
+    "expr": [
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "meta": {
+         "key": "l4proto"
+        }
+       },
+       "right": {
+        "set": [
+         "tcp",
+         "udp"
+        ]
+       }
+      }
+     },
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "socket": {
+         "key": "cgroupv2"
+        }
+       },
+       "right": "user.slice/user-1000.slice/user@1000.service/session.slice/pipewire-airplay-gui-discover.service"
+      }
+     },
+     {
+      "set": {
+       "op": "update",
+       "elem": {
+        "concat": [
+         {
+          "payload": {
+           "protocol": "ip",
+           "field": "daddr"
+          }
+         },
+         {
+          "meta": {
+           "key": "l4proto"
+          }
+         }
+        ]
+       },
+       "set": "@tx"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "inet",
+    "table": "pwairplay",
+    "chain": "in",
+    "handle": 8,
+    "comment": "pwairplay-counters uid=1000 slice=session.slice cgid=4242",
+    "expr": [
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "meta": {
+         "key": "l4proto"
+        }
+       },
+       "right": {
+        "set": [
+         "tcp",
+         "udp"
+        ]
+       }
+      }
+     },
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "concat": [
+         {
+          "payload": {
+           "protocol": "ip",
+           "field": "saddr"
+          }
+         },
+         {
+          "meta": {
+           "key": "l4proto"
+          }
+         }
+        ]
+       },
+       "right": "@tx"
+      }
+     },
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "socket": {
+         "key": "cgroupv2"
+        }
+       },
+       "right": "user.slice/user-1000.slice/user@1000.service/session.slice/pipewire-airplay-gui-discover.service"
+      }
+     },
+     {
+      "set": {
+       "op": "update",
+       "elem": {
+        "concat": [
+         {
+          "payload": {
+           "protocol": "ip",
+           "field": "saddr"
+          }
+         },
+         {
+          "meta": {
+           "key": "l4proto"
+          }
+         }
+        ]
+       },
+       "set": "@rx"
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

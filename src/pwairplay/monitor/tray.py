@@ -34,10 +34,10 @@ from pwairplay.control.audio import Move
 from pwairplay.control.mpris import MprisPlayer
 from pwairplay.errors import PipeWireUnavailable, PwairplayError
 from pwairplay.i18n import _
-from pwairplay.model import Label, OutputState, StatusReport, StrEnum, Target, TargetId
+from pwairplay.model import Label, OutputState, OutputTraffic, StatusReport, StrEnum, Target, TargetId
 from pwairplay.monitor import repair
 from pwairplay.monitor.repair import RepairReport, RestartReport
-from pwairplay.services import hide_now, linkstate, program_state
+from pwairplay.services import hide_now, linkstate, program_state, traffic
 from pwairplay.services import visibility as vis
 from pwairplay.services.discover import UnitInfo, parse_show, show_argv
 from pwairplay.services.ensure import unmapped_outputs
@@ -148,6 +148,8 @@ class SinkInfo:
     link_reason: str | None = None
     #: roher PipeWire-Zustand (running/idle/suspended …) für die Live-Box der Diagnose
     pw_state: str = ""
+    #: S3-14: gemessener Verkehr zum Ziel (``services.traffic``); None = nicht gemessen
+    traffic: OutputTraffic | None = None
 
     @property
     def display(self) -> str:
@@ -369,6 +371,8 @@ class MenuModel:
     reconnect_all: tuple[ReconnectEntry, ...] = ()
     #: Schlüssel des aktiven Ausgangs, wenn er sich neu verbinden lässt (Knopf neben „Trennen“)
     reconnect_active: str | None = None
+    #: S3-14 Herzschlag: aktiver Ausgang sendet, der Empfänger antwortet nicht (Hinweis, keine Automatik)
+    silent_note: str | None = None
 
 
 # ---------------------------------------------------------------- Texte
@@ -424,6 +428,7 @@ def sinks_from(graph: PwGraph, report: StatusReport | None = None) -> tuple[Sink
     by_node: dict[int, Target] = {}
     links: dict[int, str | None] = {}
     reasons: dict[int, str | None] = {}
+    traffics: dict[int, OutputTraffic | None] = {}
     if report is not None:
         for tgt in report.targets:
             for o in tgt.outputs:
@@ -431,6 +436,8 @@ def sinks_from(graph: PwGraph, report: StatusReport | None = None) -> tuple[Sink
                 links[o.node_id] = link_value(getattr(o, "link", None))
                 raw_reason = getattr(o, "link_reason", None)
                 reasons[o.node_id] = str(raw_reason) if raw_reason else None
+                raw_traffic = getattr(o, "traffic", None)
+                traffics[o.node_id] = raw_traffic if isinstance(raw_traffic, OutputTraffic) else None
     out: list[SinkInfo] = []
     for node in sorted(graph.nodes.values(), key=lambda n: n.id):
         if node.media_class != "Audio/Sink":
@@ -456,6 +463,7 @@ def sinks_from(graph: PwGraph, report: StatusReport | None = None) -> tuple[Sink
                 link=links.get(node.id),
                 link_reason=reasons.get(node.id),
                 pw_state=node.state,
+                traffic=traffics.get(node.id),
             )
         )
     return tuple(out)
@@ -923,7 +931,91 @@ def build_menu(state: TrayState) -> MenuModel:
         reconnect_sensitive=state.reconnect_free,
         reconnect_all=(all_ := reconnect_targets(state)),
         reconnect_active=_active_reconnect(state, all_),
+        silent_note=silent_note(state),
     )
+
+
+# ---------------------------------------------------------------- S3-14: Verkehr (Zähldienst)
+
+
+def _de(x: float, digits: int) -> str:
+    return f"{x:.{digits}f}".replace(".", ",")
+
+
+def short_rate(kbps: float) -> str:
+    """Rate klein für die Karte „Jetzt läuft“: 1410 → „1,4 Mbit/s“, 96 → „96 kbit/s“."""
+    if kbps >= 1000:
+        return _("{v} Mbit/s").format(v=_de(kbps / 1000, 1))
+    return _("{v} kbit/s").format(v=_de(kbps, 0))
+
+
+TRAFFIC_REASONS: Mapping[str, str] = {
+    "no_data": _("Zähldienst nicht installiert"),
+    "stale": _("Zähldienst liefert keine neuen Werte"),
+    "invalid": _("Daten des Zähldienstes unlesbar"),
+    "not_own": _("kein eigener Ausgang"),
+    "no_ip": _("Ziel-Adresse unbekannt"),
+    "ipv6": _("nur IPv4 wird gezählt"),
+    "not_counted": _("Zähldienst zählt diesen Benutzer nicht"),
+    "counter_error": _("Zähldienst meldet einen Fehler"),
+}
+#: Gründe, bei denen nie eine Rate gezeigt wird (auch nicht „0 kbit/s“), selbst wenn ``available`` gesetzt wäre
+TRAFFIC_NO_RATE = frozenset({"not_counted", "counter_error"})
+
+
+def traffic_ok(tr: OutputTraffic | None) -> bool:
+    """Zahlen des Zähldienstes vorhanden und verwertbar?"""
+    return tr is not None and tr.available and tr.reason not in TRAFFIC_NO_RATE
+
+
+def traffic_text(tr: OutputTraffic) -> tuple[str, str]:
+    """Zeile der Live-Box: (Bezeichnung, Wert)."""
+    if not traffic_ok(tr):
+        why = TRAFFIC_REASONS.get(tr.reason or "no_data", clean_text(tr.reason or "?", 40))
+        return _("Übertragungsrate"), _("nicht verfügbar ({why})").format(why=why)
+    if tr.tx_kbps is None or tr.rx_pps is None:
+        value = _("Messung läuft …")
+    else:
+        value = _("{rate} raus · Antworten {rx}/s").format(
+            rate=traffic.format_rate(tr.tx_kbps), rx=_de(tr.rx_pps, 1)
+        )
+        value += " · " + (
+            _("letzte Antwort vor {s} s").format(s=_de(tr.rx_last_s, 0))
+            if tr.rx_last_s is not None
+            else _("noch keine Antwort gesehen")
+        )
+    if tr.shared:
+        value += " " + _("(gemeinsam für alle Ziele dieses Music-Assistant-Rechners)")
+    if tr.receiver_silent:  # bei shared nur hier, dezent (K4: ein lebendes Ziel verdeckt ein totes)
+        value += " · " + (
+            _("Empfänger still (gemeinsame Adresse, nicht eindeutig)")
+            if tr.shared
+            else _("Empfänger antwortet nicht")
+        )
+    return _("Übertragung"), value
+
+
+def active_rate(state: TrayState) -> str | None:
+    """Rate des aktiven AirPlay-Ausgangs für die Karte „Jetzt läuft“; None = nicht gemessen."""
+    act = active_airplay_sink(state)
+    tr = act.traffic if act is not None else None
+    if tr is None or not traffic_ok(tr) or tr.tx_kbps is None:
+        return None
+    return short_rate(tr.tx_kbps)
+
+
+def silent_note(state: TrayState) -> str | None:
+    """Herzschlag: aktiver Ausgang sendet, der Empfänger antwortet nicht (z. B. spielt er schon etwas anderes)."""
+    act = active_airplay_sink(state)
+    tr = act.traffic if act is not None else None
+    if act is None or tr is None or not traffic_ok(tr) or not tr.receiver_silent or tr.shared:
+        return None  # shared (Music Assistant): nur dezent in der LIVE-Box (K4)
+    name = clean_text(act.display)
+    if tr.rx_last_s is not None:
+        return _("{name} antwortet seit {s} s nicht – spielt es etwas anderes? Neu verbinden").format(
+            name=name, s=_de(tr.rx_last_s, 0)
+        )
+    return _("{name} antwortet nicht – spielt es etwas anderes? Neu verbinden").format(name=name)
 
 
 def reconnect_targets(state: TrayState) -> tuple[ReconnectEntry, ...]:
@@ -1598,6 +1690,11 @@ class TrayMonitor:
         self.tcp_reader: Callable[[int | None], Sequence[linkstate.TcpConn] | None] | None = (
             _live_tcp_conns if isinstance(ctx.proc, LiveProc) else None
         )
+        #: S3-14: Verkehrszähler (root-Zähldienst, Datei ohne root lesbar); None = nicht lesen (Fakes)
+        self.traffic_reader: Callable[[], traffic.ReadResult] | None = (
+            traffic.read_sample if isinstance(ctx.proc, LiveProc) else None
+        )
+        self.traffic_tracker = traffic.TrafficTracker()
         self._sig: dict[str, tuple[str, str | None, str | None]] = {}
         self._changed_at: dict[str, str] = {}
 
@@ -1649,6 +1746,7 @@ class TrayMonitor:
         configured = service_configured(info, ctx.paths.discover_conf.is_file())
         conns: dict[str, tuple[ConnInfo, ...]] = {}
         conns_known = False
+        rule_ips: Mapping[str, str] = {}
         if self.link_reader is not None and snap.graph is not None:
             # S3-11: ``link`` je eigenem Ausgang bei jedem Takt frisch (Zombie-Erkennung, Gnadenfrist)
             main_pid = info.main_pid if info is not None and info.active else None
@@ -1656,12 +1754,24 @@ class TrayMonitor:
                 # Neustart des Suchdienstes steht an → Config auf der Platte passt nicht: alles unknown (wie status)
                 pending = bool(main_pid) and hide_now.apply_pending(ctx, main_pid)
                 lctx = self.link_reader(main_pid, pending)
+                rule_ips = lctx.rule_ips
                 report = linkstate.annotate(report, lctx)
                 if self.tcp_reader is not None and not pending:
                     raw = self.tcp_reader(main_pid)
                     if raw is not None:
                         conns = conns_by_output(report, lctx.rule_ips, raw, main_pid)
                         conns_known = True
+        if self.traffic_reader is not None and snap.graph is not None:
+            # S3-14: Rate und Antworten des Empfängers; fehlt die Datei (pipx, kein root-Teil): nur „nicht verfügbar“
+            with contextlib.suppress(OSError, ValueError, PwairplayError):
+                self.traffic_tracker.observe(self.traffic_reader())
+                report = traffic.annotate(
+                    report,
+                    self.traffic_tracker,
+                    rule_ips=rule_ips,
+                    main_pid=info.main_pid if info is not None and info.active else None,
+                    now=ctx.clock().timestamp(),
+                )
         graph = snap.graph or PwGraph()
         sinks = sinks_from(graph, report)
         sinks = self._with_pending(sinks, ctx.loop.now())

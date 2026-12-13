@@ -537,6 +537,8 @@ def _target_json(t: Target) -> dict[str, Any]:
                 # S3-11: connected | not_connected | unknown (services.linkstate.annotate)
                 "link": o.link,
                 "link_reason": o.link_reason,
+                # S3-2/S3-14: services.traffic.annotate (ADR-0007); null = nicht ermittelt
+                "traffic": o.traffic.to_json() if o.traffic is not None else None,
             }
             for o in t.outputs
         ],

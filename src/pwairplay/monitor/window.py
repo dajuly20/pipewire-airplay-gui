@@ -29,6 +29,7 @@ from pwairplay.monitor.tray import (
     is_zombie,
     peer_unreachable,
     reconnect_key,
+    traffic_text,
     zombie_text,
 )
 from pwairplay.services.visibility import is_music_assistant
@@ -446,6 +447,8 @@ def build_window(state: TrayState, busy_outputs: Sequence[str] = (), wait: str |
         hints = [Check("warn", note), *hints]
     if state.routing_note:  # S3-1: nach dem Neustart nicht zurückgeholt
         hints = [Check("warn", state.routing_note), *hints]
+    if menu.silent_note:  # S3-14 Herzschlag
+        hints = [Check("warn", menu.silent_note), *hints]
     service, service_level = _service(state)
     pend = pending_text(state, busy_outputs, wait)
     return WindowModel(
@@ -611,6 +614,8 @@ def live_lines(state: TrayState, target_id: str) -> tuple[tuple[str, str], ...]:
             if st.sink_id == s.node_id
         ]
         out.append((_("Programme"), ", ".join(dict.fromkeys(apps)) or _("keine")))
+        if s.traffic is not None:  # S3-14: Zähldienst (fehlt er: „nicht verfügbar“, keine Fehlermeldung)
+            out.append(traffic_text(s.traffic))
         out.append((_("Letzte Änderung"), state.changed_at.get(s.name, "–")))
     return tuple(out)
 
@@ -842,6 +847,10 @@ class PopupModel:
     reconnect_sensitive: bool = True
     #: aktiver Ausgang lässt sich neu verbinden → prominenter Knopf neben „Trennen“ (None = keiner)
     np_reconnect: ReconnectEntry | None = None
+    #: S3-14: Rate des aktiven AirPlay-Ausgangs („1,4 Mbit/s“), None = nicht gemessen
+    np_rate: str | None = None
+    #: S3-14 Herzschlag: „<Gerät> antwortet seit N s nicht – …“ (Knopf „Neu verbinden“ daneben)
+    np_silent: str | None = None
 
 
 def build_popup(
@@ -850,7 +859,13 @@ def build_popup(
     busy_outputs: Sequence[str] = (),
     wait: str | None = None,
 ) -> PopupModel:
-    from pwairplay.monitor.tray import IconState, now_playing, output_entries, spare_paused_player
+    from pwairplay.monitor.tray import (
+        IconState,
+        active_rate,
+        now_playing,
+        output_entries,
+        spare_paused_player,
+    )
 
     m = menu or build_menu(state)
     report = state.report
@@ -984,6 +999,8 @@ def build_popup(
         reconnect=m.reconnect,
         reconnect_sensitive=m.reconnect_sensitive,
         np_reconnect=np_rec,
+        np_rate=active_rate(state),
+        np_silent=m.silent_note,
     )
 
 

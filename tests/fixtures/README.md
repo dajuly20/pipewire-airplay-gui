@@ -115,3 +115,9 @@ Live-Tests (Konzept Abschnitt 10, nicht ausgeführt): siehe `../LIVE-TESTS.md`.
 | `default-nodes` | `~/.local/state/wireplumber/` | vollständig; 5 `raop_sink.`-Werte in der Sink-Liste, Standard zeigt auf einen davon. |
 | `restore-stream` | `~/.local/state/wireplumber/` | **Auszug** (32 Zeilen inkl. Gruppenzeile, Original ~185): RAOP-Einträge mit Umlaut und `\s`, `squeezeplay:` mit Doppelpunkten im Namen, fremde Einträge mit `\o…\c`. |
 
+
+## nftables (S3-2/S3-14, root-Zähldienst, 2026-12-13)
+
+| Datei | Befehl | Besonderheiten |
+|---|---|---|
+| `nft-list-table-pwairplay.json` | `nft -j list table inet pwairplay` (nftables 1.0.9, Kernel 7.0) | Aufgenommen in einem unprivilegierten Wegwerf-Namensraum (`unshare -rn`), Tabelle aus `pwairplay_counters.rules_script`, Verkehr über `lo`. Danach ersetzt: Adressen 127.0.0.x → 192.0.2.x (RFC 5737), cgroup-Pfad und Kommentar auf den Suchdienst (`session.slice`, `cgid=4242`). Struktur sonst unverändert (Sets mit `size 1024`, `elem`/`counter`; in-Regel mit Lookup `@tx`; Regeln mit `comment`). Neu aufgenommen nach dem Sicherheits-Review (S3). |

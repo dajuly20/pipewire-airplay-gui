@@ -47,3 +47,11 @@ def _no_host_package_unit(monkeypatch: pytest.MonkeyPatch) -> None:
             return None if Path(fs_root) == Path("/") else _orig(fs_root)
 
         monkeypatch.setattr(discover, name, only_test_root)
+
+
+@pytest.fixture(autouse=True)
+def _no_host_traffic_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """ADR-0007: Tests lesen nie das echte ``/run/pipewire-airplay-gui/traffic.json`` des Rechners."""
+    from pwairplay.services import traffic
+
+    monkeypatch.setattr(traffic, "TRAFFIC_FILE", tmp_path / "keine-traffic.json")

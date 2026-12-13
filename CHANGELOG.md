@@ -5,6 +5,20 @@ Alle nennenswerten Änderungen an pipewire-airplay-gui. Format nach
 
 ## [Unveröffentlicht]
 
+### Neu
+- **Hängende AirPlay-Ausgänge werden erkannt und neu verbunden** (S3-11, Live-Befund 13.12.): War ein Gerät ohne
+  Strom oder im Standby, blieb sein Ausgang „läuft“, ohne Verbindung zum Gerät. Jetzt zeigt das Tray „Gerät nicht
+  verbunden“ statt „streamt“ und bietet „Neu verbinden“ (nur eigene AirPlay-Ausgänge). Automatisch wird nach 15 s
+  neu verbunden, höchstens einmal je 120 s und fünfmal je Stunde und Ausgang; erfolgreich gilt es erst nach 60 s
+  stabiler Verbindung, nach drei Fehlversuchen kommt die Warnung „antwortet nicht“.
+- `airplayctl reconnect <id> [--if-zombie] [--json]`: verbindet einen Ausgang neu (kurz trennen, neue Sitzung zum
+  Gerät) und wartet bis 12 s auf die Verbindung. PipeWire und der Suchdienst laufen weiter.
+- `status --json`: Feld `link` je Ausgang (`connected`, `not_connected`, `unknown`); die Textausgabe zeigt „Gerät
+  nicht verbunden – airplayctl reconnect <id>“.
+
+### Geändert
+- ADR-0005, Nachtrag „S3-6 Zombie-Sinks“.
+
 ## [0.1.3] – 2026-12-13
 
 ### Behoben

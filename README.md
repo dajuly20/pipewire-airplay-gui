@@ -16,6 +16,7 @@ selbst.
 3. Im Tray „Alle Ziele …“ öffnet das Fenster mit allen Lautsprechern, Ausblenden (★) und Diagnose.
 4. `airplayctl status` – zeigt Lautsprecher, Adressen, Ausgänge und was gerade wohin spielt.
 5. Kein Ton oder Mikro tot? `airplayctl repair --yes` (oder im Tray „Mikro/Ton reparieren“) – ohne PipeWire-Neustart.
+   Lautsprecher war aus oder im Standby und spielt nicht mehr? `airplayctl reconnect <id>` (oder im Tray „Neu verbinden“).
    Nur im Notfall: `airplayctl restart-pipewire --yes` (Ton und Mikro brechen kurz ab, danach automatisch repair).
 
 > **Installieren:** `.deb` aus den GitHub-Releases, `pipx` oder klonen + `make install` – siehe [Installation](#installation) · Ausführlich: [INSTALL.md](INSTALL.md).
@@ -493,6 +494,9 @@ Klick das Menü. Ohne Tray-Bereich öffnet sich ein Fenster.
   **nicht** (auf Cinnamon heißt Mittelklick „stumm“).
 - **Lautstärke:** Regler im Popup oder Mausrad über dem Symbol, nur für AirPlay-Ziele, höchstens 100 %.
 - **Neu einlesen** (`airplayctl apply --yes --json`, nur der eigene Suchdienst), **Fenster öffnen …**, **Beenden**.
+- **Gerät nicht verbunden (S3-11, kommt in 0.1.4):** War ein Lautsprecher ohne Strom oder im Standby, kann sein Ausgang
+  weiter „laufen“, ohne dass etwas ankommt. Das Tray zeigt dann „Gerät nicht verbunden“ statt „streamt“, verbindet
+  nach 15 s einmal von selbst neu (gedrosselt) und bietet „Neu verbinden“; nach drei Fehlversuchen: „antwortet nicht“.
 - **Neue Geräte (ab 0.1.3):** Taucht ein neues Gerät auf, während etwas über AirPlay verbunden ist (auch pausiert)
   oder ein AirPlay-Ziel Standardausgang ist, startet der Suchdienst **nicht** neu. Stattdessen erscheint die blaue
   Leiste „Neue Geräte gefunden … Jetzt übernehmen“; ohne Klick wird übernommen, sobald Ruhe ist. Bei jedem Neustart
@@ -541,6 +545,7 @@ nicht plötzlich aus dem Laptop.
 | `airplayctl status [--json]` | Lautsprecher, Adressen, Ausgänge, Programme, Suchdienst anzeigen | nein |
 | `airplayctl install [--yes] [--force]` | einrichten und starten (nach dem `.deb` ab 0.1.1 optional) | nur mit `--yes` |
 | `airplayctl ensure [--refresh] [--json]` | Einrichtung sicherstellen: fehlende Config erzeugen, eigenen Dienst einschalten und starten (nie neu starten); ohne Unit wie `install --yes`; `--refresh` holt für neue Geräte eigene Ausgänge nach, aber nur in Ruhe (sonst `refresh_deferred`, ab 0.1.3) | ja, idempotent |
+| `airplayctl reconnect <id> [--if-zombie] [--json]` | einen hängenden AirPlay-Ausgang neu verbinden (kurz trennen, neue Sitzung zum Gerät, wartet bis 12 s); `--if-zombie` greift nur ein, wenn er läuft und keine Verbindung hat; PipeWire und Suchdienst laufen weiter | ja |
 | `airplayctl apply [--yes] [--force] [--quiet] [--json]` | Regeln neu erzeugen, nur den eigenen Suchdienst neu starten | nur mit `--yes` |
 | `airplayctl uninstall [--yes] [--force] [--restore …] [--json]` | Einrichtung entfernen bzw. zurückholen | nur mit `--yes` |
 | `airplayctl hide <id>… \| --direct [--yes] [--no-apply] [--force] [--json]` | Ziele ausblenden (kein Ausgang); `--direct` = nur Ziele über Music Assistant behalten | nur mit `--yes` |

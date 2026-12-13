@@ -252,6 +252,7 @@ Nach dem nächsten Rechnerstart ist die alte Suche weg, und der neue Suchdienst 
 | `airplayctl uninstall [--yes] [--force] [--restore …] [--json]` | Einrichtung entfernen bzw. zurückholen | nur mit `--yes` |
 | `airplayctl hide <id>… \| --direct [--yes] [--no-apply] [--force] [--json]` | Ziele ausblenden (kein Ausgang); `--direct` = nur Ziele über Music Assistant behalten | nur mit `--yes` |
 | `airplayctl show <id>… \| --all [--yes] [--no-apply] [--force] [--json]` | ausgeblendete Ziele wieder einblenden | nur mit `--yes` |
+| `airplayctl reconnect <id> [--if-zombie] [--json]` | hängenden AirPlay-Ausgang neu verbinden (z. B. nach Strom aus/Standby am Gerät), wartet bis 12 s; PipeWire und Suchdienst laufen weiter | ja |
 | `airplayctl repair [--yes]` | Mikro/Ton reparieren **ohne** PipeWire-Neustart: misst alle Mikrofone (bis 5 s); liefert eines keine Samples, wird das Kartenprofil aus- und wieder eingeschaltet; alte Audio-Dienste von Chrome/Claude werden genau per PID beendet (starten von selbst neu). Ohne `--yes` nur Probelauf | nur mit `--yes` |
 | `airplayctl restart-pipewire --yes` | **Notfall:** startet pipewire, pipewire-pulse und wireplumber neu (Ton und Mikro brechen kurz ab), danach automatisch `repair`. In der GUI nur nach Rückfrage | ja |
 

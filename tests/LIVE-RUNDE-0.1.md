@@ -222,6 +222,19 @@ Vorher Prozessnummern wie in Block 0 notieren. Lautstärke am Onkyo leise (20 %)
 
 ---
 
+## 10 Gerät war aus – Neu verbinden (S3-11, 0.1.4) – ca. 4 Min
+
+Vorher Prozessnummern notieren. Onkyo direkt (nicht über Music Assistant) als Ausgang, leise Musik aus Chrome.
+1. Onkyo-Steckdose 30 s aus, dann wieder an. Erwartet: Das Tray zeigt nach wenigen Sekunden „Gerät nicht
+   verbunden“ statt „streamt“. `[ ] ok  [ ] Fehler: ____`
+2. Ohne Klick abwarten. Erwartet: nach mindestens 15 s verbindet das Tray von selbst neu, der Ton kommt zurück
+   (Lautstärke am Onkyo prüfen, siehe S3-12). `[ ] ok  [ ] Fehler: ____`  Dauer bis Ton: ____ s
+3. Gegenprobe Knopf: Steckdose noch einmal kurz aus/an, dann im Tray „Neu verbinden“ klicken. `[ ] ok  [ ] Fehler: ____`
+4. `airplayctl status` zeigt für den Onkyo keine Meldung „Gerät nicht verbunden“ mehr. `[ ] ok  [ ] Fehler: ____`
+5. Prozessnummern von pipewire, pipewire-pulse, wireplumber unverändert. `[ ] ok  [ ] Fehler: ____`
+
+---
+
 ## Ergebnis
 
 | Block | Backlog | ok | Fehler (Uhrzeit + Kurzbeschreibung) |
@@ -236,5 +249,6 @@ Vorher Prozessnummern wie in Block 0 notieren. Lautstärke am Onkyo leise (20 %)
 | 7 Autostart | A-1 | [ ] | |
 | 8 Abschluss (PIDs, Chrome, Claude) | harte Regel | [ ] | |
 | 9 Neue Geräte ohne Tonabbruch | S3-1 | [x] | 13.12.: Direktweg Onkyo hörbar; vorher Zombie-Ausgang nach Stromtrennung (→ S3-11), Lautstärke sehr leise (→ S3-12) |
+| 10 Gerät war aus – Neu verbinden | S3-11 | [ ] | |
 
 Datum: ________  Beginn: ______  Ende: ______  Durchgeführt von: Julian + Koordinator

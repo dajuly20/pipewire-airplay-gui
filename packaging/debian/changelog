@@ -6,9 +6,12 @@ pipewire-airplay-gui (0.1.3) unstable; urgency=medium
   * Vor jedem Neustart des Suchdienstes eigene Ausgänge sauber trennen,
     danach Standardausgang und Streams zurückholen; Fehler meldet das Tray.
   * AirCast-Brücken-Duplikate erkennen und standardmäßig ausblenden.
+  * repair erkennt hängende Audio-Dienste von Chrome/Electron wieder
+    (Befehlszeile als ein einziger Eintrag); Prüfung vor dem Signal
+    unverändert.
   * „Neu einlesen“ über apply --json; neue JSON-Felder, siehe CHANGELOG.md.
 
- -- Julian Wiche <7774238+dajuly20@users.noreply.github.com>  Sun, 06 Dec 2026 23:00:00 +0100
+ -- Julian Wiche <7774238+dajuly20@users.noreply.github.com>  Sun, 13 Dec 2026 13:00:00 +0100
 
 pipewire-airplay-gui (0.1.2) unstable; urgency=medium
 

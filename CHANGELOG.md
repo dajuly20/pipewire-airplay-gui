@@ -5,7 +5,7 @@ Alle nennenswerten Änderungen an pipewire-airplay-gui. Format nach
 
 ## [Unveröffentlicht]
 
-## [0.1.3] – 2026-12-06
+## [0.1.3] – 2026-12-13
 
 ### Behoben
 - **Ton bricht nicht mehr weg, wenn ein neues Gerät auftaucht** (S3-1, Julians Fehlermeldung vom 06.12.): Der
@@ -17,6 +17,9 @@ Alle nennenswerten Änderungen an pipewire-airplay-gui. Format nach
   dieselben Ausgänge zurück; was nicht klappt, meldet das Tray.
 - AirCast-Brücken, die einen Receiver ein zweites Mal anbieten (Name mit „+“), werden erkannt und standardmäßig
   ausgeblendet. Genau so ein Duplikat hatte den Neustart ausgelöst.
+- **„Mikro/Ton reparieren“ findet hängende Audio-Dienste von Chrome und der Claude-App wieder** (S3-9): Diese
+  Programme melden ihre Befehlszeile als einen einzigen Text; die Erkennung zerlegt ihn jetzt. Vor dem Beenden gilt
+  weiter die strenge Prüfung von Programmpfad und Elternprozess.
 
 ### Geändert
 - „Neu einlesen“ im Tray läuft über `apply --json` und zeigt das Ergebnis.
